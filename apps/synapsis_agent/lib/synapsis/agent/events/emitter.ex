@@ -103,7 +103,9 @@ defmodule Synapsis.Agent.Events.Emitter do
   end
 
   defp broadcast_typed(session_id, event) do
-    Phoenix.PubSub.broadcast(Synapsis.PubSub, topic(session_id), {:run_event, event})
+    with :ok <- Phoenix.PubSub.broadcast(Synapsis.PubSub, topic(session_id), {:run_event, event}) do
+      Synapsis.Agent.Diagnostics.observe({:session, event})
+    end
   end
 
   defp broadcast_ui(session_id, event, payload) do

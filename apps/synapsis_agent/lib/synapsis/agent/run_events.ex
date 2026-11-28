@@ -37,6 +37,7 @@ defmodule Synapsis.Agent.RunEvents do
 
   @doc false
   def observe_critical(%AgentRun{} = run, %RunEvent{} = event) do
+    Synapsis.Agent.Diagnostics.observe({:critical, run, event})
     append_observational(run, event.type, Map.merge(base_payload(run), RunEvent.to_map(event)))
   end
 

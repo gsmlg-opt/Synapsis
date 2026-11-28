@@ -1122,6 +1122,12 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
         end
       end
 
+    if match?({:ok, _}, reply) do
+      Synapsis.Agent.Diagnostics.observe(
+        {:handoff, state.session_id, parent.run_id, run_id, parent.child.attempt_id}
+      )
+    end
+
     GenServer.reply(from, reply)
     {:noreply, state}
   end
@@ -1773,7 +1779,8 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
                history_projection: context.agent[:history_projection]
              }
            }
-           |> Map.merge(state.fixture_context),
+           |> Map.merge(state.fixture_context)
+           |> Map.put(:diagnostics_session_id, state.session_id),
          {:ok, native} <- native_bundles(state, ceiling, selection, child?),
          {:ok, local} <-
            NativeLocal.bundles(local_context(state, context, run_id, child?), ceiling, selection),

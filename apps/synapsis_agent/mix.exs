@@ -42,6 +42,13 @@ defmodule SynapsisAgent.MixProject do
       {:synapsis_sandbox, in_umbrella: true, only: :test},
       {:formata, "~> 0.4"},
       {:http_fetch, "~> 1.0.0-rc.20"}
-    ]
+    ] ++ diagnostics_deps()
+  end
+
+  defp diagnostics_deps do
+    case System.get_env("BACKPLANE_DIAGNOSTICS_CLIENT_PATH") do
+      path when path in [nil, ""] -> []
+      path -> [{:backplane_diagnostics_client, path: Path.expand(path), optional: true}]
+    end
   end
 end
