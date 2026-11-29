@@ -857,6 +857,16 @@ defmodule SynapsisWeb.CoreComponents do
       <button
         :if={@deletable}
         type="button"
+        phx-click="edit_session_title"
+        phx-value-id={@session.id}
+        aria-label={"Rename #{session_title(@session)}"}
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-inherit hover:bg-surface-container-high focus:outline-none focus:ring-2 focus:ring-primary/60"
+      >
+        <.dm_mdi name="pencil-outline" class="w-3.5 h-3.5" />
+      </button>
+      <button
+        :if={@deletable}
+        type="button"
         phx-click="confirm_delete_session"
         phx-value-id={@session.id}
         aria-label={"Delete #{session_title(@session)}"}

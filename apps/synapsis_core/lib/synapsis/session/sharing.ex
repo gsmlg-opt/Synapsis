@@ -16,6 +16,7 @@ defmodule Synapsis.Session.Sharing do
           exported_at: DateTime.utc_now() |> DateTime.to_iso8601(),
           session: %{
             title: session.title,
+            title_source: session.title_source,
             agent: session.agent,
             provider: session.provider,
             model: session.model,
@@ -82,9 +83,8 @@ defmodule Synapsis.Session.Sharing do
         }
       end)
 
-    with :ok <- Message.persist_list(session.id, messages, Session.to_meta(session)) do
-      {:ok, session}
-    end
+    with :ok <- Message.persist_list(session.id, messages, Session.to_meta(session)),
+         do: Sessions.get(session.id)
   end
 
   defp export_message(message) do

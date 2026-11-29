@@ -65,6 +65,10 @@ defmodule Synapsis.Session.Worker do
     runtime_run_id: nil,
     runtime_active: false,
     runtime_task: nil,
+    title_task: nil,
+    title_timer: nil,
+    title_owner: nil,
+    title_claimed: nil,
     runtime_phase: nil,
     runtime_cancelled: false,
     # Set at a run terminal; `session_status: idle` is published once the state is :idle.
@@ -455,9 +459,11 @@ defmodule Synapsis.Session.Worker do
   def handle_event({:call, from}, {:public_status, deadline}, state, data) do
     result =
       with :ok <- public_status_remaining(deadline),
+           {:ok, title_meta} <-
+             Synapsis.Session.Titles.project(Synapsis.Session.to_meta(data.session)),
            {:ok, session} <-
              Synapsis.SessionStatus.project(
-               Synapsis.Session.to_meta(data.session),
+               title_meta,
                data.session_id
              ),
            result = %{
@@ -748,6 +754,50 @@ defmodule Synapsis.Session.Worker do
 
   def handle_event(:info, {:pending_input_timeout, _ref}, _state, data), do: keep(data)
 
+  def handle_event(
+        :info,
+        {:title_cache_refresh, epoch, projected},
+        _state,
+        %{epoch: epoch} = data
+      ) do
+    if (is_nil(data.session.title_incarnation) or
+          data.session.title_incarnation == projected[:title_incarnation]) and
+         projected.title_revision > (data.session.title_revision || 0) do
+      session =
+        struct(
+          data.session,
+          Map.take(projected, [:title, :title_source, :title_revision, :title_incarnation])
+        )
+
+      keep(%{data | session: session})
+    else
+      keep(data)
+    end
+  end
+
+  def handle_event(:info, {:title_claimed, token, claimed}, _state, %{title_owner: token} = data),
+    do: keep(%{data | title_claimed: claimed})
+
+  def handle_event(:info, {ref, _result}, _state, %{title_task: %Task{ref: ref}} = data) do
+    Process.demonitor(ref, [:flush])
+    if data.title_timer, do: Process.cancel_timer(data.title_timer)
+    keep(%{data | title_task: nil, title_timer: nil, title_owner: nil, title_claimed: nil})
+  end
+
+  def handle_event(
+        :info,
+        {:DOWN, ref, :process, _, _},
+        _state,
+        %{title_task: %Task{ref: ref}} = data
+      ),
+      do: keep(Synapsis.Session.Worker.Titles.stop(data))
+
+  def handle_event(:info, {:title_timeout, ref}, _state, %{title_task: %Task{ref: ref}} = data),
+    do: keep(Synapsis.Session.Worker.Titles.stop(data, :timeout))
+
+  def handle_event(:info, {"session_title_updated", event}, _state, data),
+    do: keep(Synapsis.Session.Worker.Titles.updated(data, event))
+
   def handle_event(:info, {ref, result}, _state, %{runtime_task: %Task{ref: ref}} = data) do
     Process.demonitor(ref, [:flush])
 
@@ -941,6 +991,7 @@ defmodule Synapsis.Session.Worker do
     Synapsis.Agent.MemoryCapture.ended(data, reason)
     cancel_user_questions(data)
     Automation.stop(data)
+    Synapsis.Session.Worker.Titles.stop(data)
     PendingInputs.stop(data)
     if data.runtime_task, do: Task.shutdown(data.runtime_task, :brutal_kill)
     if data.query_loop_task, do: Task.shutdown(data.query_loop_task, :brutal_kill)

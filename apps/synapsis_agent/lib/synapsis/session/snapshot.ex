@@ -87,8 +87,12 @@ defmodule Synapsis.Session.Snapshot do
     case Store.get_meta(session_id) do
       {:ok, meta} ->
         case Store.list_turns(session_id) do
-          {:ok, turns} -> {:ok, %{meta: meta, turns: turns}}
-          {:error, reason} -> {:error, reason}
+          {:ok, turns} ->
+            with {:ok, projected} <- Synapsis.Session.Titles.project(meta),
+                 do: {:ok, %{meta: projected, turns: turns}}
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       {:error, :not_found} ->

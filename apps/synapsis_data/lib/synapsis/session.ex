@@ -15,6 +15,10 @@ defmodule Synapsis.Session do
 
   embedded_schema do
     field(:title, :string)
+    field(:title_source, :string, virtual: true, default: "legacy")
+    field(:title_revision, :integer, virtual: true, default: 0)
+    field(:title_incarnation, :string, virtual: true)
+    field(:title_auto_attempted, :boolean, virtual: true, default: true)
     field(:agent, :string, default: "main")
     field(:provider, :string)
     field(:model, :string)
@@ -48,7 +52,15 @@ defmodule Synapsis.Session do
 
   @doc "Reconstruct a `%Session{}` from a Concord `meta` map (atom or string keys)."
   def from_meta(meta) when is_map(meta) do
-    attrs = Map.new(@meta_fields, fn k -> {k, meta[k] || meta[Atom.to_string(k)]} end)
+    attrs =
+      Map.new(@meta_fields, fn k -> {k, Map.get(meta, k, Map.get(meta, Atom.to_string(k)))} end)
+
+    attrs =
+      Map.merge(
+        attrs,
+        Map.take(meta, [:title_source, :title_revision, :title_incarnation, :title_auto_attempted])
+      )
+
     struct(__MODULE__, attrs)
   end
 

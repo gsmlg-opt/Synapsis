@@ -19,6 +19,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Synapsis.PubSub, "heartbeat:notifications")
       Providers.subscribe()
+      Phoenix.PubSub.subscribe(Synapsis.PubSub, "agent:#{agent_id}:sessions")
     end
 
     {:ok,
@@ -47,6 +48,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
        session_status: "idle",
        awaiting_session_idle: false,
        delete_session: nil,
+       rename_session: nil,
+       rename_error: nil,
        show_sidebar: false,
        react_chat: nil,
        react_chat_initial: nil,
@@ -99,6 +102,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
            agent_id: agent_id,
            sessions: sessions,
            current_session: session,
+           rename_session: nil,
+           rename_error: nil,
            session_access: Synapsis.Tool.Permission.session_config(session.id),
            show_sidebar: false,
            configured_models: Providers.configured_models(),
@@ -185,6 +190,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
        agent_id: agent_id,
        sessions: sessions,
        current_session: nil,
+       rename_session: nil,
+       rename_error: nil,
        messages: [],
        branch_prompt: nil,
        queued_inputs: [],
@@ -762,6 +769,53 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     {:noreply, push_patch(socket, to: ~p"/agent/agents/#{agent_id}/sessions/#{session_id}")}
   end
 
+  defp handle_session_event("edit_session_title", %{"id" => session_id}, socket) do
+    session = Enum.find(socket.assigns.sessions, &(&1.id == session_id))
+    {:noreply, assign(socket, rename_session: session, rename_error: nil)}
+  end
+
+  defp handle_session_event("cancel_rename_session", _params, socket) do
+    {:noreply, assign(socket, rename_session: nil, rename_error: nil)}
+  end
+
+  defp handle_session_event(
+         "rename_session",
+         %{"title" => title},
+         %{assigns: %{rename_session: %{id: id}}} = socket
+       )
+       when is_binary(title) do
+    title = String.trim(title)
+
+    with true <- String.length(title) in 1..500,
+         {:ok, updated} <- Sessions.update_title(id, title) do
+      socket =
+        if match?(%{id: ^id}, socket.assigns.current_session),
+          do:
+            update(
+              socket,
+              :current_session,
+              &struct(
+                &1,
+                Map.take(updated, [:title, :title_source, :title_revision, :title_incarnation])
+              )
+            ),
+          else: socket
+
+      {:noreply,
+       socket
+       |> assign(rename_session: nil, rename_error: nil)
+       |> assign(:sessions, load_sessions(socket.assigns.agent_id))}
+    else
+      false ->
+        {:noreply, assign(socket, :rename_error, "Enter a title from 1 to 500 characters.")}
+
+      {:error, _} ->
+        {:noreply, assign(socket, :rename_error, "Could not rename the session.")}
+    end
+  end
+
+  defp handle_session_event("rename_session", _params, socket), do: {:noreply, socket}
+
   defp handle_session_event("confirm_delete_session", %{"id" => session_id}, socket) do
     delete_session = Enum.find(socket.assigns.sessions, &(&1.id == session_id))
     {:noreply, assign(socket, :delete_session, delete_session)}
@@ -1032,6 +1086,38 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   # --- PubSub handle_info ---
 
   @impl true
+  def handle_info(
+        {"session_title_updated", %{session_id: id, title_revision: revision} = event},
+        socket
+      ) do
+    event =
+      case Synapsis.Session.Titles.project(%{id: id}) do
+        {:ok, %{title_incarnation: incarnation, title_revision: current_revision} = projected}
+        when incarnation == event.title_incarnation and current_revision >= revision ->
+          Map.put(projected, :session_id, id)
+
+        _ ->
+          nil
+      end
+
+    update_title = fn session ->
+      if session && event && session.id == id &&
+           session.title_incarnation in [nil, event[:title_incarnation]] &&
+           event.title_revision > (session.title_revision || 0),
+         do:
+           struct(
+             session,
+             Map.take(event, [:title, :title_source, :title_revision, :title_incarnation])
+           ),
+         else: session
+    end
+
+    {:noreply,
+     socket
+     |> update(:current_session, update_title)
+     |> update(:sessions, &Enum.map(&1, update_title))}
+  end
+
   def handle_info({"text_delta", %{reply_presentation: presentation, text: text}}, socket)
       when is_map(presentation) and is_binary(text) do
     case accept_reply_presentation(socket, presentation) do
@@ -1521,6 +1607,36 @@ defmodule SynapsisWeb.AgentLive.Sessions do
           </div>
         <% end %>
       </main>
+
+      <.dm_modal
+        :if={@rename_session}
+        id="rename-session-modal"
+        size="sm"
+        phx-hook="MCPFormModal"
+        data-close-event="cancel_rename_session"
+      >
+        <:title>Rename session</:title>
+        <:body>
+          <.dm_form for={%{}} id="rename-session-form" phx-submit="rename_session" class="space-y-4">
+            <.dm_input
+              id="rename-session-title"
+              name="title"
+              label="Title"
+              value={@rename_session.title || ""}
+              required
+              maxlength="500"
+              autofocus
+            />
+            <p :if={@rename_error} role="alert" class="text-sm text-error">{@rename_error}</p>
+            <div class="flex justify-end gap-2">
+              <.dm_btn type="button" variant="ghost" phx-click="cancel_rename_session">
+                Cancel
+              </.dm_btn>
+              <.dm_btn type="submit" variant="primary">Save</.dm_btn>
+            </div>
+          </.dm_form>
+        </:body>
+      </.dm_modal>
 
       <div
         :if={@delete_session}

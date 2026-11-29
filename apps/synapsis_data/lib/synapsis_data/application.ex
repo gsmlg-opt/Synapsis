@@ -12,6 +12,8 @@ defmodule SynapsisData.Application do
 
   @impl true
   def start(_type, _args) do
+    :persistent_term.put({Synapsis.Session.TitleStore, :owner_epoch}, Ecto.UUID.generate())
+
     children = [
       Synapsis.Config.Store.Supervisor
     ]

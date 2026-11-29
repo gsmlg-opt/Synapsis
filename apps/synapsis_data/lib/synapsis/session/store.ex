@@ -48,6 +48,9 @@ defmodule Synapsis.Session.Store do
   @doc "Prefix covering every key for a session."
   def session_prefix(id) when is_binary(id), do: "sessions/" <> id <> "/"
 
+  @doc false
+  def deletion_key(id), do: "session_deletions/" <> id
+
   @doc "Key for an arbitrary session-scoped value (todos, permission, …)."
   def value_key(id, suffix) when is_binary(id) and is_binary(suffix),
     do: session_prefix(id) <> suffix
@@ -295,12 +298,15 @@ defmodule Synapsis.Session.Store do
   defp initialize_session_transaction(id, meta, permission, timeout) do
     spec = %{
       compare: [
+        {:exists, deletion_key(id), :==, false},
         {:exists, meta_key(id), :==, false},
         {:exists, value_key(id, "permission"), :==, false}
       ],
       success: [
         {:put, meta_key(id), meta, %{}},
-        {:put, value_key(id, "permission"), permission, %{}}
+        {:put, value_key(id, "permission"), permission, %{}},
+        {:put, value_key(id, "title"),
+         Synapsis.Session.TitleStore.new(meta[:title] || meta["title"]), %{}}
       ],
       failure: []
     }
@@ -977,23 +983,107 @@ defmodule Synapsis.Session.Store do
 
   @doc "Delete a whole session: meta, turns, and every session-scoped value."
   def delete_session(id) when is_binary(id) do
-    keys =
-      case KV.prefix_scan(session_prefix(id)) do
-        {:ok, pairs} -> Enum.map(pairs, fn {k, _v} -> k end)
-        _ -> []
-      end
+    with {:ok, lease} <- delete_identity(id) do
+      result = with :ok <- delete_session_keys(id), do: finish_deletion(id, lease)
+      if result != :ok, do: park_deletion(id, lease)
+      result
+    end
+  end
 
-    keys = Enum.uniq([meta_key(id) | keys])
+  defp park_deletion(id, lease) do
+    KV.txn(
+      %{
+        compare: [{:value, deletion_key(id), :==, lease}],
+        success: [{:put, deletion_key(id), Map.put(lease, :interrupted, true), %{}}],
+        failure: []
+      },
+      timeout: 5_000
+    )
+  end
 
-    keys
-    |> Enum.chunk_every(concord_batch_size())
-    |> Enum.reduce_while(:ok, fn chunk, :ok ->
-      case KV.delete_many(chunk) do
-        {:ok, _} -> {:cont, :ok}
-        :ok -> {:cont, :ok}
-        other -> {:halt, normalize_error(other)}
+  defp delete_identity(id) do
+    lease = %{
+      owner: :erlang.pid_to_list(self()) |> List.to_string(),
+      epoch: :persistent_term.get({Synapsis.Session.TitleStore, :owner_epoch}, nil),
+      token: Ecto.UUID.generate()
+    }
+
+    with {:ok, comparison} <- deletion_comparison(id) do
+      spec = %{
+        compare: [comparison],
+        success: [
+          {:put, deletion_key(id), lease, %{}},
+          {:delete, {:key, meta_key(id)}, %{}},
+          {:delete, {:key, value_key(id, "title")}, %{}}
+        ],
+        failure: []
+      }
+
+      case KV.txn(spec, timeout: 5_000) do
+        {:ok, %{succeeded: true}} -> {:ok, lease}
+        {:ok, %{succeeded: false}} -> {:error, :session_deleting}
+        other -> normalize_error(other)
       end
-    end)
+    end
+  end
+
+  defp deletion_comparison(id) do
+    case Concord.KV.get(deletion_key(id), engine: :turso, metadata: true, timeout: 5_000) do
+      {:error, :not_found} ->
+        {:ok, {:exists, deletion_key(id), :==, false}}
+
+      {:ok, %{value: lease, mod_revision: revision}} ->
+        if deletion_owner_alive?(lease) and
+             lease.owner != :erlang.pid_to_list(self()) |> List.to_string(),
+           do: {:error, :session_deleting},
+           else: {:ok, {:mod_revision, deletion_key(id), :==, revision}}
+
+      other ->
+        normalize_error(other)
+    end
+  end
+
+  defp deletion_owner_alive?(lease) do
+    lease[:interrupted] != true and
+      lease.epoch == :persistent_term.get({Synapsis.Session.TitleStore, :owner_epoch}, nil) and
+      Process.alive?(:erlang.list_to_pid(String.to_charlist(lease.owner)))
+  rescue
+    _ -> false
+  end
+
+  defp finish_deletion(id, lease) do
+    spec = %{
+      compare: [{:value, deletion_key(id), :==, lease}],
+      success: [{:delete, {:key, deletion_key(id)}, %{}}],
+      failure: []
+    }
+
+    case KV.txn(spec, timeout: 5_000) do
+      {:ok, %{succeeded: true}} -> :ok
+      {:ok, %{succeeded: false}} -> {:error, :conflict}
+      other -> normalize_error(other)
+    end
+  end
+
+  defp delete_session_keys(id) do
+    case KV.prefix_scan(session_prefix(id)) do
+      {:ok, pairs} ->
+        keys = Enum.map(pairs, fn {key, _} -> key end)
+        keys = Enum.uniq([meta_key(id), value_key(id, "title") | keys])
+
+        keys
+        |> Enum.chunk_every(concord_batch_size())
+        |> Enum.reduce_while(:ok, fn chunk, :ok ->
+          case KV.delete_many(chunk) do
+            {:ok, _} -> {:cont, :ok}
+            :ok -> {:cont, :ok}
+            other -> {:halt, normalize_error(other)}
+          end
+        end)
+
+      other ->
+        normalize_error(other)
+    end
   end
 
   defp concord_batch_size do

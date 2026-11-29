@@ -34,7 +34,8 @@ defmodule Synapsis.Config.Store do
     :skill,
     :memory,
     :samgita,
-    :local_agent
+    :local_agent,
+    :title_service
   ]
 
   def types, do: @types
@@ -378,6 +379,7 @@ defmodule Synapsis.Config.Store do
         :memory -> "memory.toml"
         :samgita -> "samgita.toml"
         :local_agent -> "local_agents.toml"
+        :title_service -> "titles.toml"
       end
 
     Path.join(config_dir(), name)

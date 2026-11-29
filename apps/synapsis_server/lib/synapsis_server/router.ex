@@ -53,6 +53,7 @@ defmodule SynapsisServer.Router do
     get "/health", HealthController, :show
 
     resources "/sessions", SessionController, only: [:index, :show, :create, :delete]
+    patch "/sessions/:id/title", SessionController, :rename
     post "/sessions/:id/messages", SessionController, :send_message
     post "/sessions/:id/steer", SessionController, :steer
     post "/sessions/:id/fork", SessionController, :fork

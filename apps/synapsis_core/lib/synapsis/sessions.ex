@@ -9,7 +9,7 @@ defmodule Synapsis.Sessions do
   # ADR-006 C4: sessions persist in the node-local Concord store (Session.Store),
   # not Postgres. `meta` holds the session fields; messages are durable turns.
   alias Synapsis.{Session, Message}
-  alias Synapsis.Session.Store
+  alias Synapsis.Session.{Store, Titles}
 
   @transient_statuses ~w(streaming tool_executing)
   @stale_transient_status_after_seconds 120
@@ -111,7 +111,8 @@ defmodule Synapsis.Sessions do
     existing = Session.from_meta(meta)
 
     if host_voice?(existing) and existing.agent == session.agent do
-      {:ok, with_messages(existing)}
+      with {:ok, projected} <- Titles.project(meta),
+           do: {:ok, with_messages(Session.from_meta(projected))}
     else
       {:error, :session_identity_conflict}
     end
@@ -136,11 +137,17 @@ defmodule Synapsis.Sessions do
 
   def get(session_id) do
     case Store.get_meta(session_id) do
-      {:ok, meta} -> {:ok, with_messages(Session.from_meta(meta))}
-      {:error, :not_found} -> {:error, :not_found}
+      {:ok, meta} ->
+        with {:ok, meta} <- Titles.project(meta),
+             do: {:ok, with_messages(Session.from_meta(meta))}
+
+      {:error, :not_found} ->
+        {:error, :not_found}
+
       # Propagate storage-layer errors (e.g. {:error, :badarg} when the Concord
       # store is unavailable) instead of raising a CaseClauseError on the caller.
-      {:error, reason} -> {:error, reason}
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -212,7 +219,9 @@ defmodule Synapsis.Sessions do
           if host_voice?(Session.from_meta(meta)) do
             {:error, :fixed_host_session}
           else
-            with :ok <- Store.delete_session(session_id), do: {:ok, session_id}
+            with :ok <- stop_before_delete(session_id),
+                 :ok <- Store.delete_session(session_id),
+                 do: {:ok, session_id}
           end
 
         {:error, reason} ->
@@ -221,15 +230,24 @@ defmodule Synapsis.Sessions do
 
     if match?({:ok, _}, result) do
       Synapsis.VoiceSession.delete(session_id)
-      Synapsis.Session.DynamicSupervisor.stop_session(session_id)
       clear_debug_entries(session_id)
     end
 
     result
   end
 
-  def update_title(session_id, title) when is_binary(title) do
-    update_meta_field(session_id, %{title: title})
+  defp stop_before_delete(session_id) do
+    Synapsis.VoiceSession.delete(session_id)
+
+    case Synapsis.Session.DynamicSupervisor.stop_session(session_id) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+      error -> error
+    end
+  end
+
+  def update_title(session_id, title) do
+    with {:ok, _state} <- Titles.manual(session_id, title), do: get(session_id)
   end
 
   def update_debug(session_id, enabled) when is_boolean(enabled) do
@@ -247,8 +265,14 @@ defmodule Synapsis.Sessions do
 
   defp all_sessions do
     case Store.list_metas() do
-      {:ok, metas} -> Enum.map(metas, &Session.from_meta/1)
-      _ -> []
+      {:ok, metas} ->
+        case Titles.project_many(metas) do
+          {:ok, metas} -> Enum.map(metas, &Session.from_meta/1)
+          {:error, reason} -> raise "session title projection failed: #{inspect(reason)}"
+        end
+
+      _ ->
+        []
     end
   end
 
@@ -267,6 +291,7 @@ defmodule Synapsis.Sessions do
     result =
       protect_operation(fn ->
         with :ok <- Store.put_meta(session.id, Session.to_meta(session)),
+             :ok <- Titles.initialize(session.id, session.title),
              {:ok, _permission} <- apply_agent_permission(session, agent),
              :ok <- start_session_runtime(session, session_runtime),
              {:ok, effective_session} <- get(session.id) do
@@ -344,8 +369,12 @@ defmodule Synapsis.Sessions do
 
   defp update_meta_field(session_id, attrs) do
     case Store.get_meta(session_id) do
-      {:ok, meta} -> {:ok, with_messages(persist_update(Session.from_meta(meta), attrs))}
-      {:error, :not_found} -> {:error, :not_found}
+      {:ok, meta} ->
+        updated = persist_update(Session.from_meta(meta), attrs)
+        get(updated.id)
+
+      {:error, :not_found} ->
+        {:error, :not_found}
     end
   end
 

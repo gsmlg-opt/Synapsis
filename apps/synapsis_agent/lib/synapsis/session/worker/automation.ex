@@ -254,7 +254,13 @@ defmodule Synapsis.Session.Worker.Automation do
       | automation_task: nil,
         runtime_turn_offset: offset + 1,
         runtime_history: nil,
-        session: Session.from_meta(meta)
+        session: %{
+          Session.from_meta(meta)
+          | title: data.session.title,
+            title_source: data.session.title_source,
+            title_revision: data.session.title_revision,
+            title_incarnation: data.session.title_incarnation
+        }
     }
 
     {data, actions}

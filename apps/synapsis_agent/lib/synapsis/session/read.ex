@@ -33,7 +33,11 @@ defmodule Synapsis.Session.Read do
     case Registry.lookup(Synapsis.Session.Registry, session_id) do
       [{_pid, _}] ->
         try do
-          {:live, Worker.snapshot(session_id)}
+          snapshot = Worker.snapshot(session_id)
+
+          with {:ok, meta} <-
+                 Synapsis.Session.Titles.project(Synapsis.Session.to_meta(snapshot.session)),
+               do: {:live, %{snapshot | session: Synapsis.Session.from_meta(meta)}}
         catch
           # Process died between lookup and call — fall back to durable state.
           :exit, _ -> durable(session_id)

@@ -20,6 +20,7 @@ defmodule Synapsis.SessionStatus do
          {:ok, deadline} <- deadline(opts),
          id = Map.get(input, "session_id", context.session_id),
          {:ok, meta} <- bounded_read(id, deadline),
+         {:ok, meta} <- Synapsis.Session.Titles.project(meta),
          {:ok, session} <- project(meta, id),
          result = %{source: "durable", session: session},
          {:ok, json} <- Synapsis.JSON.encode(result),

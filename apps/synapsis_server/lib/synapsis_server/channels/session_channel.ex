@@ -160,6 +160,25 @@ defmodule SynapsisServer.SessionChannel do
     {:reply, {:error, %{reason: "content is required"}}, socket}
   end
 
+  def handle_in("session:rename", %{"title" => title}, socket) do
+    case Synapsis.Sessions.update_title(socket.assigns.session_id, title) do
+      {:ok, session} ->
+        {:reply,
+         {:ok,
+          %{
+            title: session.title,
+            title_source: session.title_source,
+            title_revision: session.title_revision
+          }}, socket}
+
+      {:error, _} ->
+        {:reply, {:error, %{reason: "Invalid session title"}}, socket}
+    end
+  end
+
+  def handle_in("session:rename", _, socket),
+    do: {:reply, {:error, %{reason: "Invalid session title"}}, socket}
+
   def handle_in("session:cancel", _payload, socket) do
     Synapsis.Sessions.cancel(socket.assigns.session_id)
     {:reply, :ok, socket}

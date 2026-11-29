@@ -11,8 +11,9 @@ defmodule Synapsis.Session.Fork do
 
     with {:ok, session} <- Sessions.get(session_id),
          :ok <- forkable(session),
-         {:ok, messages} <- prefix(session.messages, message_id, include_message?) do
-      do_fork(session, messages)
+         {:ok, messages} <- prefix(session.messages, message_id, include_message?),
+         {:ok, title} <- fork_title(session, opts) do
+      do_fork(session, messages, title)
     end
   end
 
@@ -33,7 +34,28 @@ defmodule Synapsis.Session.Fork do
     end
   end
 
-  defp do_fork(session, messages) do
+  defp fork_title(session, opts) do
+    case Keyword.fetch(opts, :title) do
+      {:ok, title} when is_binary(title) ->
+        title = String.trim(title)
+
+        if String.valid?(title) and String.length(title) in 1..500,
+          do: {:ok, title},
+          else: {:error, :invalid_title}
+
+      {:ok, _} ->
+        {:error, :invalid_title}
+
+      :error ->
+        {:ok,
+         if(is_binary(session.title) and String.trim(session.title) != "",
+           do: "Fork of #{session.title}",
+           else: nil
+         )}
+    end
+  end
+
+  defp do_fork(session, messages, title) do
     now = DateTime.utc_now()
 
     new_session = %Session{
@@ -41,7 +63,7 @@ defmodule Synapsis.Session.Fork do
       provider: session.provider,
       model: session.model,
       agent: session.agent,
-      title: "Fork of #{session.title || session.id}",
+      title: title,
       config: session.config || %{},
       status: "idle",
       inserted_at: now,

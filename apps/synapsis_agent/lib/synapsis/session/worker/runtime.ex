@@ -171,11 +171,21 @@ defmodule Synapsis.Session.Worker.Runtime do
         messages: messages,
         system_prompt: system_prompt,
         child_system_prompt: child_system_prompt,
+        title_candidate: title_candidate(user, content, offset),
         input_context:
           if(user.internal_turn_source == "event", do: nil, else: user.input_provenance)
       }
 
       {:ok, context, input.content, length(history) + 1, offset + 1}
+    end
+  end
+
+  defp title_candidate(%{internal_turn_source: source}, _, _) when not is_nil(source), do: nil
+
+  defp title_candidate(user, content, offset) do
+    case Synapsis.Session.Titles.select_input(content) do
+      {:ok, input} -> %{source_ref: %{event_id: user.id, turn_index: offset}, input: input}
+      :ineligible -> nil
     end
   end
 
@@ -247,11 +257,13 @@ defmodule Synapsis.Session.Worker.Runtime do
         runtime_turn_offset: turn_offset
     }
 
+    data = Synapsis.Session.Worker.Titles.start(data, context[:title_candidate])
+
     if data.runtime_cancelled do
       SessionAdapter.cancel(data.runtime_pid)
       {:ok, data}
     else
-      SessionAdapter.prompt(data.runtime_pid, context, input)
+      SessionAdapter.prompt(data.runtime_pid, Map.delete(context, :title_candidate), input)
       {:ok, %{data | runtime_run_id: nil}}
     end
   end

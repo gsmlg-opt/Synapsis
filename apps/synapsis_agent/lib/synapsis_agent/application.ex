@@ -10,6 +10,7 @@ defmodule SynapsisAgent.Application do
       {Registry, keys: :unique, name: Synapsis.Session.TaskSupervisorRegistry},
       {Registry, keys: :unique, name: Synapsis.Agent.Registry},
       Synapsis.Session.DynamicSupervisor,
+      {Task.Supervisor, name: Synapsis.Session.TitleTaskSupervisor, max_children: 4},
       {Registry, keys: :unique, name: Synapsis.Voice.Registry},
       {DynamicSupervisor, strategy: :one_for_one, name: Synapsis.Voice.Supervisor},
       Synapsis.Agent.Supervisor,

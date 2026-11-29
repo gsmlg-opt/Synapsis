@@ -306,3 +306,31 @@ ready) before the first session, rather than relying on Concord's app-start task
    supervised boot step (a `Concord.Cluster`/`Session.Store` child in the
    `synapsis_data` tree) or stays a lazy gate, pending upstream
    gsmlg-dev/concord#17. Until then the `ensure_started/1` workaround stands.
+
+## Independent session titles
+
+Session titles have a separate `sessions/<id>/title` Concord record. The record
+owns the effective title, source, independent title revision, session incarnation
+and one automatic generation claim. Turn snapshots continue writing raw metadata.
+Public session readers explicitly project the title record over metadata. Missing
+records represent protected legacy sessions, while storage errors remain errors.
+
+New sessions initialize title state before accepting input. The first committed
+real user text may claim one asynchronous title request. Manual rename increments
+the title revision and invalidates the claim, including confirmation of the same
+text. Completion compares the title record revision, incarnation, generation and
+source turn in one Concord transaction. Session deletion stops its runtime,
+invalidates metadata and title before prefix cleanup, and always includes the title
+key in cleanup. A deletion tombstone gates fixed-ID creation until cleanup finishes
+and permits takeover after owner loss or interrupted cleanup. Old completion
+handlers only replace existing records. Events carry the title incarnation so
+reused session IDs reject delayed updates.
+
+Appearance settings expose automatic title enablement, an explicit Backplane
+provider and an optional named endpoint. `titles.toml` stores references and policy
+selection. Requests resolve the provider's current credential, use the independent
+Backplane title API, and have a 20-second deadline with an 8 KiB response bound.
+Requests use the first eligible user text snapshot and remain separate from agent
+transcripts and chat usage. Failure retains the current title and consumes the
+single automatic attempt. Title revision events update the current view and all
+windows subscribed to the agent's session list.

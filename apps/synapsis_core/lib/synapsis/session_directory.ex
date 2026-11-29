@@ -144,6 +144,7 @@ defmodule Synapsis.SessionDirectory do
     Enum.reduce_while(ids, {:ok, bytes, rows}, fn id, {:ok, bytes, rows} ->
       with :ok <- remaining(deadline),
            {:ok, meta} <- Store.get_meta(id, timeout: max(deadline - now(), 1)),
+           {:ok, meta} <- Synapsis.Session.Titles.project(meta),
            :ok <- remaining(deadline),
            size = bytes + :erlang.external_size(meta),
            true <- size <= @metadata_limit,
@@ -268,7 +269,8 @@ defmodule Synapsis.SessionDirectory do
     Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, acc} ->
       with {:ok, handle} <-
              ReadSnapshot.capture(entry.row.id, deadline: deadline, max_bytes: @metadata_limit),
-           {:ok, row} <- project(handle.meta, entry.row.id) do
+           {:ok, meta} <- Synapsis.Session.Titles.project(handle.meta),
+           {:ok, row} <- project(meta, entry.row.id) do
         if matches?(row, input, captured_now),
           do: {:cont, {:ok, [Map.merge(entry, %{row: row, handle: handle}) | acc]}},
           else: {:cont, {:ok, acc}}

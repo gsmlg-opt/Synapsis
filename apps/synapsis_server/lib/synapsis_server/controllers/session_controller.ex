@@ -103,6 +103,16 @@ defmodule SynapsisServer.SessionController do
     end
   end
 
+  def rename(conn, %{"id" => id, "title" => title}) do
+    case Sessions.update_title(id, title) do
+      {:ok, session} -> json(conn, %{data: serialize_session(session)})
+      {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "Session not found"})
+      {:error, _} -> conn |> put_status(422) |> json(%{error: "Invalid session title"})
+    end
+  end
+
+  def rename(conn, _), do: conn |> put_status(422) |> json(%{error: "Invalid session title"})
+
   def delete(conn, %{"id" => id}) do
     case Sessions.delete(id) do
       {:ok, _} ->
@@ -209,6 +219,11 @@ defmodule SynapsisServer.SessionController do
     if opts == :invalid do
       conn |> put_status(400) |> json(%{error: "at_message must be a string"})
     else
+      opts =
+        if Map.has_key?(params, "title"),
+          do: Keyword.put(opts, :title, params["title"]),
+          else: opts
+
       fork_session(conn, id, opts)
     end
   end
@@ -263,6 +278,8 @@ defmodule SynapsisServer.SessionController do
     %{
       id: session.id,
       title: session.title,
+      title_source: session.title_source,
+      title_revision: session.title_revision,
       agent: session.agent,
       provider: session.provider,
       model: session.model,
