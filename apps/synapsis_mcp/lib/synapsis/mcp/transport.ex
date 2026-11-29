@@ -27,7 +27,12 @@ defmodule Synapsis.MCP.Transport do
 
   @spec build(MCPConfig.t()) :: tuple()
   def build(%MCPConfig{transport: "stdio"} = c) do
-    {:stdio, command: c.command, args: c.args || [], env: c.env || %{}}
+    opts = [command: c.command, args: c.args || [], env: c.env || %{}]
+
+    case c.config do
+      %{"plugin_cwd" => cwd, "plugin_release_id" => _} -> {:stdio, Keyword.put(opts, :cwd, cwd)}
+      _ -> {:stdio, opts}
+    end
   end
 
   def build(%MCPConfig{transport: "streamable_http"} = c) do
