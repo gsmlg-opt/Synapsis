@@ -1,0 +1,34 @@
+defmodule Synapsis.PluginInventory do
+  @moduledoc """
+  A marketplace install publishes all of its component records together in plugins.toml.
+  Skill and MCP readers use the same IDs as ordinary configuration and keep their
+  existing agent selection policies. Package revisions stay in digest-specific trees.
+  """
+  alias Synapsis.Config.Store
+
+  def installed do
+    Enum.filter(Store.list(:plugin), &(&1["kind"] == "marketplace_installation"))
+  end
+
+  def components(type) when type in [:skill, :mcp] do
+    for install <- installed(),
+        component <- Map.get(install, Atom.to_string(type), []),
+        do: component
+  end
+
+  def component(type, id) when type in [:skill, :mcp] do
+    case Enum.find(components(type), &(&1["id"] == id)) do
+      nil -> {:error, :not_found}
+      record -> {:ok, record}
+    end
+  end
+
+  def component(_, _), do: {:error, :not_found}
+
+  def component_id(parts) do
+    <<prefix::48, _::4, mid::12, _::2, rest::62, _::binary>> =
+      :crypto.hash(:sha256, :erlang.term_to_binary(parts, [:deterministic]))
+
+    Ecto.UUID.load!(<<prefix::48, 8::4, mid::12, 2::2, rest::62>>)
+  end
+end

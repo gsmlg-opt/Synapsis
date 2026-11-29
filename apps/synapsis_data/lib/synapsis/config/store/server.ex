@@ -19,7 +19,12 @@ defmodule Synapsis.Config.Store.Server do
   # Entries are stored atom-keyed in ETS; reads expose string-keyed maps to match
   # how contexts (and the persisted TOML) address fields.
   @spec list(atom()) :: [map()]
-  def list(type) do
+  def list(type) when type in [:skill, :mcp],
+    do: stored(type) ++ Synapsis.PluginInventory.components(type)
+
+  def list(type), do: stored(type)
+
+  defp stored(type) do
     case :ets.info(table(type)) do
       :undefined -> []
       _ -> :ets.tab2list(table(type)) |> Enum.map(fn {_id, entry} -> stringify_keys(entry) end)
@@ -82,14 +87,16 @@ defmodule Synapsis.Config.Store.Server do
       _ ->
         case :ets.lookup(table(type), id) do
           [{^id, entry}] -> {:ok, stringify_keys(entry)}
-          [] -> {:error, :not_found}
+          [] -> Synapsis.PluginInventory.component(type, id)
         end
     end
   end
 
   @spec put(atom(), map()) :: {:ok, map()} | {:error, term()}
   def put(type, attrs) do
-    GenServer.call(via(type), {:put, attrs})
+    with :ok <- writable(type, attrs[:id] || attrs["id"]) do
+      GenServer.call(via(type), {:put, attrs})
+    end
   end
 
   @spec merge_existing(atom(), String.t(), map()) :: {:ok, map()} | {:error, term()}
@@ -108,7 +115,14 @@ defmodule Synapsis.Config.Store.Server do
 
   @spec delete(atom(), String.t()) :: :ok | {:error, term()}
   def delete(type, id) do
-    GenServer.call(via(type), {:delete, id})
+    with :ok <- writable(type, id), do: GenServer.call(via(type), {:delete, id})
+  end
+
+  defp writable(type, id) do
+    case Synapsis.PluginInventory.component(type, id) do
+      {:ok, _} -> {:error, :managed_by_plugin}
+      {:error, :not_found} -> :ok
+    end
   end
 
   @spec reload(atom()) :: :ok | {:error, term()}

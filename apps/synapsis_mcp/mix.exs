@@ -1,7 +1,7 @@
 defmodule SynapsisMcp.MixProject do
   use Mix.Project
 
-  @version "0.4.2"
+  @version "0.4.3"
 
   def project do
     [
@@ -33,6 +33,7 @@ defmodule SynapsisMcp.MixProject do
       {:synapsis_core, in_umbrella: true},
       {:synapsis_data, in_umbrella: true},
       {:synapsis_provider, in_umbrella: true},
+      {:backplane_plugin_protocol, "~> 1.10.98"},
       {:backplane_mcp_protocol, "~> 1.10.98"},
       {:backplane_skill_protocol, "~> 1.10.103"},
       {:gaoxy_test, "~> 0.16.6", only: :test},
