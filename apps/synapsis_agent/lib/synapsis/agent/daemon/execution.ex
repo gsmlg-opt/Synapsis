@@ -265,6 +265,8 @@ defmodule Synapsis.Agent.Daemon.Execution do
 
             {:timeout, current_run, session_id} ->
               stop_process(inner_pid)
+              {current_run, session_id} = drain_inner_progress(inner_pid, current_run, session_id)
+              current_run = timeout_run(deps.runs, current_run, session_id)
 
               cleanup_errors =
                 bounded_session_cleanup(
@@ -1048,6 +1050,21 @@ defmodule Synapsis.Agent.Daemon.Execution do
         {:timeout, current_run, session_id}
     end
   end
+
+  # Starting and running can commit before the inner task announces its revision.
+  defp timeout_run(runs, %{status: status, attempt: attempt} = run, session_id)
+       when status in ["queued", "starting"] and is_binary(session_id) do
+    case runs.fetch(run.id) do
+      {:ok, %{attempt: ^attempt, session_id: ^session_id, status: started} = current}
+      when started in ["starting", "running"] ->
+        current
+
+      _other ->
+        run
+    end
+  end
+
+  defp timeout_run(_runs, run, _session_id), do: run
 
   defp drain_inner_progress(inner_pid, current_run, session_id) do
     receive do

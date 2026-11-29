@@ -9,8 +9,10 @@ defmodule Synapsis.Session.Worker.BootTest do
   setup %{tmp_dir: tmp_dir} do
     original_config_dir = System.get_env("SYNAPSIS_CONFIG_DIR")
     config_dir = Path.join(tmp_dir, "config")
+    File.mkdir_p!(config_dir)
     System.put_env("SYNAPSIS_CONFIG_DIR", config_dir)
-    Store.reload(:agent)
+    File.write!(Store.file_path(:agent), "")
+    :ok = Store.reload(:agent)
     Synapsis.Session.Store.ensure_started()
 
     on_exit(fn ->

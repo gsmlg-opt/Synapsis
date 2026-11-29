@@ -387,7 +387,10 @@ defmodule Synapsis.Session.Worker.Runtime do
     case ProviderMessages.tool_result_part(message.tool_call_id, message.result, message[:name]) do
       {:ok, part} ->
         Synapsis.Agent.MemoryCapture.tool_completed(data, message, part)
-        Diagnostics.observe({:tool, data.session_id, data.runtime_run_id, message, part.is_error})
+
+        Diagnostics.observe(
+          {:tool, data.session_id, Map.get(data, :runtime_run_id), message, part.is_error}
+        )
 
         Persistence.broadcast(data.session_id, "tool_result", %{
           tool_use_id: part.tool_use_id,

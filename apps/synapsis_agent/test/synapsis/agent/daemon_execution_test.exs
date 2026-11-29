@@ -234,6 +234,30 @@ defmodule Synapsis.Agent.DaemonExecutionTest do
     assert failed.error =~ "session_timeout"
   end
 
+  test "timeout finalizes a committed run while its started event is still pending" do
+    Application.put_env(:synapsis_agent, :daemon_block_event, :append_run_started)
+
+    {daemon, _} =
+      start_test_daemon(
+        sessions: FakeSessions,
+        run_events: BlockingRunEvents,
+        run_timeout: 1_000,
+        event_timeout: 5_000
+      )
+
+    assert {:ok, run} = Daemon.submit(daemon, "deadline during started event", %{})
+    assert_receive {:blocking_event, :append_run_started, publisher}, 2_000
+
+    try do
+      assert %{status: "running", session_id: session_id} = Runs.get(run.id)
+      assert {:ok, failed} = wait_for_run(run.id, "failed")
+      assert failed.error =~ "session_timeout"
+      assert failed.session_id == session_id
+    after
+      send(publisher, :release_event)
+    end
+  end
+
   test "completion at the absolute deadline has one terminal CAS and never crashes the daemon" do
     previous_adapter = Application.get_env(:synapsis_data, :agent_run_store_adapter, :missing)
     Application.put_env(:synapsis_data, :agent_run_store_adapter, TerminalCountingKV)
