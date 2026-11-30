@@ -258,26 +258,24 @@ defmodule Synapsis.Session.Worker.Config do
   end
 
   def do_switch_agent(agent_name, session) do
-    name_str = to_string(agent_name)
+    name = to_string(agent_name)
+    agent = resolve_agent(%{session | agent: name})
 
-    case persist_session(session, %{agent: name_str}) do
-      {:ok, updated_session} ->
-        agent = resolve_agent(updated_session)
+    with {:ok, workspace} <-
+           Synapsis.Session.Worker.Boot.ensure_workspace_path(agent.workspace_path),
+         {:ok, updated_session} <- persist_session(session, %{agent: name}) do
+      permission =
+        Synapsis.Tool.Permission.config_for_mode(agent[:permission_mode],
+          interactive: (updated_session.config || %{})["interactive"] == true
+        )
 
-        with {:ok, _permission} <-
-               Synapsis.Tool.Permission.update_config(
-                 updated_session.id,
-                 Synapsis.Tool.Permission.config_for_mode(agent[:permission_mode],
-                   interactive: (updated_session.config || %{})["interactive"] == true
-                 )
-               ) do
-          {:ok, agent, updated_session}
-        else
-          {:error, _changeset} -> {:error, :permission_update_failed}
-        end
-
-      {:error, _changeset} ->
-        {:error, :db_update_failed}
+      case Synapsis.Tool.Permission.update_config(updated_session.id, permission) do
+        {:ok, _permission} -> {:ok, agent, updated_session, workspace}
+        {:error, _reason} -> {:error, :permission_update_failed}
+      end
+    else
+      {:error, {:workspace_unavailable, _path, _reason}} = error -> error
+      {:error, _reason} -> {:error, :db_update_failed}
     end
   end
 

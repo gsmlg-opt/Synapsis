@@ -5,6 +5,9 @@ defmodule Synapsis.Session.Worker.Boot do
   alias Synapsis.Session.Store
   alias Synapsis.Session.Worker.Config
   alias Synapsis.Agent.Graphs.CodingLoop
+  alias Synapsis.Agent.WorkspaceFiles
+
+  require Logger
 
   @transient_statuses ~w(streaming tool_executing)
 
@@ -46,8 +49,7 @@ defmodule Synapsis.Session.Worker.Boot do
 
     with {:ok, session, agent, provider, provider_config} <-
            resolve_boot_defaults(session),
-         workspace_path = normalize_workspace_path(agent[:workspace_path]),
-         {:ok, workspace_path} <- ensure_workspace_path(workspace_path) do
+         {:ok, workspace_path} <- ensure_workspace_path(agent[:workspace_path]) do
       engine_state =
         %{session_id: session_id, provider_config: provider_config, agent_config: agent}
         |> CodingLoop.initial_state()
@@ -86,14 +88,26 @@ defmodule Synapsis.Session.Worker.Boot do
     end
   end
 
-  defp normalize_workspace_path(path) when is_binary(path) and path != "", do: Path.expand(path)
-  defp normalize_workspace_path(_), do: File.cwd!()
-
   @doc false
-  def ensure_workspace_path(path) when is_binary(path) do
-    case File.mkdir_p(path) do
-      :ok -> {:ok, path}
-      {:error, reason} -> {:error, {:workspace_unavailable, path, reason}}
+  def ensure_workspace_path(path) when is_binary(path) and path != "" do
+    root = Path.expand(path)
+
+    case WorkspaceFiles.bootstrap(root) do
+      {:ok, failures} ->
+        Enum.each(failures, fn {name, reason} ->
+          Logger.warning("agent_workspace_file_bootstrap_failed",
+            workspace: root,
+            file: name,
+            reason: inspect(reason)
+          )
+        end)
+
+        {:ok, root}
+
+      {:error, reason} ->
+        {:error, {:workspace_unavailable, root, reason}}
     end
   end
+
+  def ensure_workspace_path(path), do: {:error, {:workspace_unavailable, path, :invalid_input}}
 end

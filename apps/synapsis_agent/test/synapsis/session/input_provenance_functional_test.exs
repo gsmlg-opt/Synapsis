@@ -12,6 +12,60 @@ defmodule Synapsis.Session.InputProvenanceFunctionalTest do
   @moduletag :tmp_dir
   @child_prompt "ordinary delegated provenance fixture"
 
+  test "only direct operator requests receive pending workspace bootstrap until it is removed",
+       ctx do
+    fixture = fixture(ctx.tmp_dir, session_config: %{"memory_context" => true})
+    id = fixture.session.id
+    tag = fixture.tag
+    path = Path.join(ctx.tmp_dir, "BOOTSTRAP.md")
+    marker = "One-time workspace onboarding fixture"
+    File.write!(path, marker)
+
+    # Internal sends have no operator provenance. A messaging identity alone
+    # doesn't establish that the operator is in a private chat either.
+    assert :ok = Sessions.send_message(id, "An internal prompt")
+    assert_receive {:input_request, ^tag, 0, internal, _}, 10_000
+    refute internal["instructions"] =~ marker
+    await_idle(id)
+    assert :ok = Sessions.send_message(id, "A channel prompt", [], capture(id, "channel"))
+    assert_receive {:input_request, ^tag, 1, channel, _}, 10_000
+    refute channel["instructions"] =~ marker
+    await_idle(id)
+
+    for {index, pending?} <- [{2, true}, {3, false}] do
+      if not pending?, do: File.rm!(path)
+
+      {:ok, operator} =
+        InputContext.capture_operator(id, %{requester_id: "fixture", origin: "rest"})
+
+      assert :ok = Sessions.send_message(id, "Operator turn #{index}", [], operator)
+      assert_receive {:input_request, ^tag, ^index, request, _}, 10_000
+      assert String.contains?(request["instructions"], marker) == pending?
+      await_idle(id)
+    end
+  end
+
+  test "a direct operator cannot start onboarding in a shared or explicitly noninteractive session",
+       ctx do
+    for config <- [
+          %{"memory_context" => false},
+          %{"memory_context" => true, "interactive" => false}
+        ] do
+      fixture = fixture(ctx.tmp_dir, session_config: config)
+      id = fixture.session.id
+      tag = fixture.tag
+      File.write!(Path.join(ctx.tmp_dir, "BOOTSTRAP.md"), "Private workspace ritual")
+
+      {:ok, operator} =
+        InputContext.capture_operator(id, %{requester_id: "fixture", origin: "liveview"})
+
+      assert :ok = Sessions.send_message(id, "Operator prompt", [], operator)
+      assert_receive {:input_request, ^tag, 0, request, _}, 10_000
+      refute request["instructions"] =~ "Private workspace ritual"
+      await_idle(id)
+    end
+  end
+
   test "explicit direct input reaches the root and retains its full message after normal restart",
        ctx do
     fixture = fixture(ctx.tmp_dir, hold: [0])
@@ -110,7 +164,8 @@ defmodule Synapsis.Session.InputProvenanceFunctionalTest do
 
   test "an ordinary system event preserves its event origin and has no human input context",
        ctx do
-    fixture = fixture(ctx.tmp_dir, hold: [0])
+    fixture = fixture(ctx.tmp_dir, hold: [0], session_config: %{"memory_context" => true})
+    File.write!(Path.join(ctx.tmp_dir, "BOOTSTRAP.md"), "Operator-only onboarding fixture")
     id = fixture.session.id
     tag = fixture.tag
 
@@ -130,6 +185,7 @@ defmodule Synapsis.Session.InputProvenanceFunctionalTest do
              )
 
     assert_receive {:input_request, ^tag, 0, request, handler}, 10_000
+    refute request["instructions"] =~ "Operator-only onboarding fixture"
     assert wire_messages(request) == [{"user", "Ordinary event prompt"}]
     assert_root_context(id, nil)
     send(handler, :continue_input)
@@ -229,11 +285,15 @@ defmodule Synapsis.Session.InputProvenanceFunctionalTest do
     assert {:ok, session} =
              Sessions.create(name, %{
                agent: name,
-               config: %{
-                 "workspace_path" => root,
-                 "subagents" => native_child?,
-                 "memory_context" => false
-               }
+               config:
+                 Map.merge(
+                   %{
+                     "workspace_path" => root,
+                     "subagents" => native_child?,
+                     "memory_context" => false
+                   },
+                   Keyword.get(opts, :session_config, %{})
+                 )
              })
 
     on_exit(fn ->
@@ -423,8 +483,12 @@ defmodule Synapsis.Session.InputProvenanceFunctionalTest do
 
           blocks when is_list(blocks) ->
             Enum.map_join(blocks, "", fn
-              %{"type" => "text", "text" => text} -> text
-              _ -> ""
+              %{"type" => type, "text" => text}
+              when type in ["text", "input_text", "output_text"] ->
+                text
+
+              _ ->
+                ""
             end)
 
           nil ->

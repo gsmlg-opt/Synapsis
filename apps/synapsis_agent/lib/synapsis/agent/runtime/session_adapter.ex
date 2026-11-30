@@ -5,6 +5,8 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
   alias Backplane.AgentRuntime.{Codex, Conversation, Error, Goal, ToolCatalog}
   alias Backplane.AgentRuntime.Codex.{MultiAgent, Session}
 
+  alias Synapsis.Agent.ContextBuilder
+
   alias Synapsis.Agent.Runtime.{
     GoalLifecycle,
     GoalStore,
@@ -2461,6 +2463,23 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     }
   end
 
+  # Voice keeps the static prompt between calls. Read its current workspace files
+  # during native turn preparation, outside the process serving realtime audio.
+  defp system_prompt(%{voice_session: owner} = context, false) when is_pid(owner) do
+    workspace =
+      ContextBuilder.workspace_context(
+        agent_id: context.agent.name,
+        workspace_path: context.project_path,
+        model_context_window: ContextBuilder.skill_context_window([], context.agent),
+        bootstrap_context: context.session.config["interactive"] != false,
+        memory_context: context.session.config["memory_context"] != false
+      )
+
+    [context.system_prompt, workspace]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("\n\n")
+  end
+
   defp system_prompt(context, false), do: context.system_prompt
 
   defp system_prompt(context, true) do
@@ -2492,8 +2511,8 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
            Config.configured_default_model(target, context.session.config),
          {:ok, provider_config} <- Synapsis.Providers.runtime_config(provider),
          :ok <- Synapsis.Providers.ensure_model_runtime_available(provider_config, model),
-         workspace = Path.expand(agent[:workspace_path] || File.cwd!()),
-         {:ok, workspace} <- Synapsis.Session.Worker.Boot.ensure_workspace_path(workspace) do
+         {:ok, workspace} <-
+           Synapsis.Session.Worker.Boot.ensure_workspace_path(agent[:workspace_path]) do
       agent = Map.merge(agent, %{provider: provider, model: model})
 
       prompt =

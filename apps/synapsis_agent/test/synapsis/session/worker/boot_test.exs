@@ -10,7 +10,9 @@ defmodule Synapsis.Session.Worker.BootTest do
     original_config_dir = System.get_env("SYNAPSIS_CONFIG_DIR")
     config_dir = Path.join(tmp_dir, "config")
     System.put_env("SYNAPSIS_CONFIG_DIR", config_dir)
-    Store.reload(:agent)
+    File.mkdir_p!(config_dir)
+    File.write!(Store.file_path(:agent), "")
+    :ok = Store.reload(:agent)
     Synapsis.Session.Store.ensure_started()
 
     on_exit(fn ->
@@ -27,12 +29,27 @@ defmodule Synapsis.Session.Worker.BootTest do
   end
 
   @tag :tmp_dir
-  test "creates missing agent workspace path before boot uses it", %{tmp_dir: tmp_dir} do
+  test "prepares the four workspace files and the first conversation before boot uses them", %{
+    tmp_dir: tmp_dir
+  } do
     workspace_path = Path.join(tmp_dir, "agents/main")
 
     refute File.exists?(workspace_path)
     assert {:ok, ^workspace_path} = Boot.ensure_workspace_path(workspace_path)
-    assert File.dir?(workspace_path)
+
+    for name <- ~w(AGENTS.md SOUL.md USER.md MEMORY.md BOOTSTRAP.md) do
+      assert [_, body] = String.split(File.read!(Path.join(workspace_path, name)), "\n", parts: 2)
+      assert String.trim(body) != "", name
+    end
+
+    assert {:ok, :pending} = Synapsis.Agent.WorkspaceFiles.onboarding_status(workspace_path)
+  end
+
+  test "requires a configured workspace instead of creating files in the current directory" do
+    for path <- [nil, ""] do
+      assert {:error, {:workspace_unavailable, ^path, :invalid_input}} =
+               Boot.ensure_workspace_path(path)
+    end
   end
 
   @tag :tmp_dir
@@ -73,6 +90,7 @@ defmodule Synapsis.Session.Worker.BootTest do
     assert agent.model == "old-stale-model"
     assert engine_state.agent_config.model == "old-stale-model"
     assert engine_ctx.model == "old-stale-model"
+    assert File.read!(Path.join(workspace_path, "AGENTS.md")) =~ "# Agent instructions"
 
     assert {:ok, meta} = Synapsis.Session.Store.get_meta(session.id)
     assert Session.from_meta(meta).model == "old-stale-model"

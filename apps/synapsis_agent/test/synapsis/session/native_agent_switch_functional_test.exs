@@ -16,11 +16,25 @@ defmodule Synapsis.Session.NativeAgentSwitchFunctionalTest do
        %{
          tmp_dir: tmp_dir
        } do
+    original_workspace = Path.join(tmp_dir, "original")
+    selected_workspace = Path.join(tmp_dir, "selected")
+
+    for workspace <- [original_workspace, selected_workspace] do
+      File.mkdir!(workspace)
+
+      for file <- ~w(AGENTS.md SOUL.md USER.md MEMORY.md) do
+        File.write!(
+          Path.join(workspace, file),
+          "#{Path.basename(workspace)}-#{file}-instructions"
+        )
+      end
+    end
+
     harness =
       SessionHarness.setup_session!(
-        tmp_dir: tmp_dir,
+        tmp_dir: original_workspace,
         text: @answer,
-        session_config: %{"memory_context" => false}
+        session_config: %{"subagents" => true}
       )
 
     id = harness.session.id
@@ -37,13 +51,29 @@ defmodule Synapsis.Session.NativeAgentSwitchFunctionalTest do
                model: "characterization-model",
                tools: ["list_agents"],
                tool_contract_version: 1,
-               config: %{"workspace_path" => tmp_dir}
+               config: %{"workspace_path" => selected_workspace}
              })
 
     on_exit(fn -> Synapsis.AgentConfigs.delete(target) end)
     SessionHarness.subscribe!(id)
     SessionHarness.ensure_running!(id)
     await_selection_ready(id, System.monotonic_time(:millisecond) + 5_000)
+
+    invalid_workspace = Path.join(tmp_dir, "not-a-directory")
+    File.write!(invalid_workspace, "regular file")
+
+    {:ok, target} =
+      Synapsis.AgentConfigs.update(target, %{config: %{"workspace_path" => invalid_workspace}})
+
+    assert {:error, {:workspace_unavailable, ^invalid_workspace, _}} =
+             Worker.switch_agent(id, target.name)
+
+    assert Worker.snapshot(id).session.agent == harness.agent_name
+    assert {:ok, original} = Synapsis.Session.Store.get_meta(id)
+    assert original.agent == harness.agent_name
+
+    {:ok, target} =
+      Synapsis.AgentConfigs.update(target, %{config: %{"workspace_path" => selected_workspace}})
 
     assert :ok = Worker.switch_agent(id, target.name)
     assert {:ok, meta} = Synapsis.Session.Store.get_meta(id)
@@ -62,10 +92,16 @@ defmodule Synapsis.Session.NativeAgentSwitchFunctionalTest do
     assert adapter.context.agent.name == target.name
     assert adapter.context.agent.tools == ["list_agents"]
     assert adapter.context.session.agent == target.name
+    assert adapter.context.project_path == selected_workspace
 
     assert [request] = Agent.get(harness.counter, & &1.provider_requests)
     assert request["model"] == target.model
-    assert Enum.map(request["tools"], &ToolName.decode(&1["function"]["name"])) == ["list_agents"]
+    assert Enum.map(request["tools"], &ToolName.decode(&1["name"])) == ["list_agents"]
+
+    for file <- ~w(AGENTS.md SOUL.md USER.md MEMORY.md) do
+      assert request["instructions"] =~ "selected-#{file}-instructions"
+      refute request["instructions"] =~ "original-#{file}-instructions"
+    end
 
     assert [@answer] =
              for(

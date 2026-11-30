@@ -36,7 +36,7 @@ defmodule Synapsis.VoiceSessionTest do
     end
   end
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = context do
     fixture = Gaoxy.Test.open()
     test = self()
     tag = System.unique_integer([:positive])
@@ -82,7 +82,8 @@ defmodule Synapsis.VoiceSessionTest do
       })
 
     expect_connection(fixture, test)
-    {:ok, session} = Sessions.create(agent.name, %{config: %{"memory_context" => false}})
+    session_opts = Map.get(context, :session_options, %{config: %{"memory_context" => false}})
+    {:ok, session} = Sessions.create(agent.name, session_opts)
     assert session.model == "openai/gpt-realtime"
     assert Sessions.voice?(session)
     refute_receive {:realtime_wire, _}, 50
@@ -210,7 +211,14 @@ defmodule Synapsis.VoiceSessionTest do
   test "one audio reference enters native history and playback-only stop preserves completion",
        ctx do
     {:ok, _} = AgentConfigs.update(ctx.agent, %{tools: ["apply_patch", "spawn_agent"]})
+    soul = Path.join(ctx.tmp_dir, "SOUL.md")
+    File.write!(soul, "Initial voice persona")
     %{socket: socket, generation: generation} = call(ctx.id)
+    File.write!(soul, "Updated voice persona")
+    File.write!(Path.join(ctx.tmp_dir, "USER.md"), "Private voice user profile")
+    File.write!(Path.join(ctx.tmp_dir, "MEMORY.md"), "Private voice memory fixture")
+    File.write!(Path.join(ctx.tmp_dir, "BOOTSTRAP.md"), "Private voice onboarding fixture")
+
     pcm = :binary.copy(<<0, 0>>, 480)
 
     assert :ok = VoiceSession.capture(ctx.id, generation, 1, pcm)
@@ -225,6 +233,11 @@ defmodule Synapsis.VoiceSessionTest do
     committed(socket, ut)
     committed(socket, ut)
     attempt = response(socket, "resp-a", ut)
+    refute attempt["instructions"] =~ "Initial voice persona"
+    assert attempt["instructions"] =~ "Updated voice persona"
+    refute attempt["instructions"] =~ "Private voice user profile"
+    refute attempt["instructions"] =~ "Private voice memory fixture"
+    refute attempt["instructions"] =~ "Private voice onboarding fixture"
     assert Enum.any?(attempt["tools"], &(&1["name"] == "spawn_agent"))
     refute Enum.any?(attempt["tools"], &(&1["name"] == "apply_patch"))
 
@@ -406,6 +419,35 @@ defmodule Synapsis.VoiceSessionTest do
     done(socket, "resp-live", [assistant("answer", "Heard you")])
     wait_for(fn -> assert length(Sessions.get_messages(ctx.id)) == 26 end)
     refute_receive {:client_event, %{"type" => "response.create"}}, 120
+  end
+
+  @tag session_options: %{}
+  test "a private voice call drops retired onboarding before its next microphone response", ctx do
+    path = Path.join(ctx.tmp_dir, "BOOTSTRAP.md")
+    marker = "One-time private voice onboarding"
+    File.write!(path, marker)
+    %{socket: socket} = call(ctx.id)
+    committed(socket, "bootstrap-first")
+    first = response(socket, "bootstrap-reply", "bootstrap-first")
+    assert first["instructions"] =~ marker
+    File.rm!(path)
+
+    [{owner, _}] = Elixir.Registry.lookup(Synapsis.Voice.Registry, ctx.id)
+    adapter = :sys.get_state(owner).adapter
+    :sys.suspend(adapter)
+
+    try do
+      done(socket, "bootstrap-reply", [assistant("bootstrap-answer", "Ready")])
+      committed(socket, "after-bootstrap")
+      refute_receive {:client_event, %{"type" => "response.create"}}, 100
+    after
+      :sys.resume(adapter)
+    end
+
+    second = response(socket, "normal-reply", "after-bootstrap")
+    refute second["instructions"] =~ marker
+    done(socket, "normal-reply", [assistant("normal-answer", "Hello")])
+    wait_for(fn -> assert length(Sessions.get_messages(ctx.id)) == 4 end)
   end
 
   test "a warm call plays and finishes the current utterance before native admission returns",
@@ -636,8 +678,21 @@ defmodule Synapsis.VoiceSessionTest do
     end)
   end
 
+  @tag session_options: %{}
   test "standard child retains its own model and delivers the result after media hangup", ctx do
     test = self()
+    child_root = Path.join(ctx.tmp_dir, "delegate")
+    File.mkdir_p!(child_root)
+    {:ok, _} = AgentConfigs.update(ctx.child, %{config: %{"workspace_path" => child_root}})
+
+    files =
+      for name <- ~w(AGENTS.md SOUL.md USER.md MEMORY.md BOOTSTRAP.md) do
+        root_marker = "Edited voice workspace #{name}"
+        child_marker = "Edited delegate workspace #{name}"
+        File.write!(Path.join(ctx.tmp_dir, name), root_marker)
+        File.write!(Path.join(child_root, name), child_marker)
+        {name, root_marker, child_marker}
+      end
 
     Gaoxy.Test.expect_once(ctx.fixture, "POST", "/v1/responses", fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -664,7 +719,12 @@ defmodule Synapsis.VoiceSessionTest do
 
     %{socket: socket, generation: generation} = call(ctx.id)
     committed(socket, "item_delegate")
-    response(socket, "resp-spawn", "item_delegate")
+    root_response = response(socket, "resp-spawn", "item_delegate")
+
+    for {_name, root_marker, child_marker} <- files do
+      assert length(:binary.matches(root_response["instructions"], root_marker)) == 1
+      refute root_response["instructions"] =~ child_marker
+    end
 
     spawn =
       function("call_spawn", %{
@@ -677,6 +737,17 @@ defmodule Synapsis.VoiceSessionTest do
     assert_receive {:child_request, request, child_handler}, @wait
     assert request["model"] == "ordinary-child-model"
     assert request["instructions"] =~ "CHILD SYSTEM FIXTURE"
+
+    for {name, root_marker, child_marker} <- files do
+      refute request["instructions"] =~ root_marker
+
+      if name in ["AGENTS.md", "SOUL.md"] do
+        assert length(:binary.matches(request["instructions"], child_marker)) == 1
+      else
+        refute request["instructions"] =~ child_marker
+      end
+    end
+
     assert inspect(request["input"]) =~ "Report the fixture"
     refute inspect(request["input"]) =~ "item_delegate"
 

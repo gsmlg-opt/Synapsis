@@ -999,16 +999,14 @@ defmodule Synapsis.VoiceSession do
          {:ok, config} <- Providers.runtime_config(agent.provider),
          {:ok, config} <- Providers.refresh_runtime_auth(config),
          {:ok, connection} <- Catalog.connection(config),
-         workspace = Path.expand(agent.workspace_path || File.cwd!()),
-         {:ok, workspace} <- Synapsis.Session.Worker.Boot.ensure_workspace_path(workspace) do
+         {:ok, workspace} <-
+           Synapsis.Session.Worker.Boot.ensure_workspace_path(agent.workspace_path) do
       agent = Map.put(agent, :model, agent.voice_model)
 
       prompt =
         ContextBuilder.build_system_prompt(:voice,
           agent_config: agent,
-          agent_id: agent.name,
-          workspace_path: workspace,
-          memory_context: session.config["memory_context"] != false
+          agent_id: agent.name
         )
 
       voice_instructions =
@@ -1376,8 +1374,14 @@ defmodule Synapsis.VoiceSession do
         do: Sync.completed(state.sync, output, calls),
         else: state.sync
 
+    # A bootstrap turn can retire BOOTSTRAP.md. Its successor needs a fresh
+    # workspace read before any speculative response reaches the audio wire.
     catalog =
-      if calls == [] and terminal.type == :response_completed and state.preparing_audio do
+      if calls == [] and terminal.type == :response_completed and is_binary(state.preparing_audio) and
+           not String.contains?(
+             state.attempt.instructions,
+             ~s(<workspace_file path="BOOTSTRAP.md")
+           ) do
         {state.attempt.instructions, state.attempt.tools, state.attempt.names}
       end
 

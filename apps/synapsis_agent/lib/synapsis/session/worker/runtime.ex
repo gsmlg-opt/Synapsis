@@ -101,12 +101,15 @@ defmodule Synapsis.Session.Worker.Runtime do
   end
 
   defp prepare_selected_turn(data, content, image_parts, agent, pending_input) do
+    config = data.session.config || %{}
+
     prompt_options = [
       agent_id: data.session.agent,
       session_id: data.session_id,
       user_message: content,
       workspace_path: data.project_path,
-      memory_context: (data.session.config || %{})["memory_context"] != false,
+      memory_context: config["memory_context"] != false,
+      bootstrap_context: direct_operator_turn?(pending_input, config),
       agent_config: agent
     ]
 
@@ -179,6 +182,18 @@ defmodule Synapsis.Session.Worker.Runtime do
       {:ok, context, input.content, length(history) + 1, offset + 1}
     end
   end
+
+  # Only trusted presentation ingresses capture an operator. Internal sends have
+  # no operator provenance, even when they target an otherwise interactive session.
+  defp direct_operator_turn?(
+         %{kind: "prompt", input_provenance: %{"kind" => "operator", "trigger" => "user"}},
+         config
+       ) do
+    config["interactive"] != false and is_nil(config["daemon_run_id"]) and
+      config["samgita_coordination"] != true
+  end
+
+  defp direct_operator_turn?(_input, _config), do: false
 
   defp title_candidate(%{internal_turn_source: source}, _, _) when not is_nil(source), do: nil
 

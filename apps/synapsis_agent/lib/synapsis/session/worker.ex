@@ -1141,11 +1141,21 @@ defmodule Synapsis.Session.Worker do
 
   defp switch_agent(data, name, from) do
     case Config.do_switch_agent(name, data.session) do
-      {:ok, agent, session} ->
+      {:ok, agent, session, workspace} ->
+        engine_ctx =
+          Map.merge(data.engine_ctx, %{agent_id: session.agent, project_path: workspace})
+
+        data = %{
+          data
+          | agent: agent,
+            session: session,
+            project_path: workspace,
+            engine_ctx: engine_ctx
+        }
+
         Persistence.broadcast(data.session_id, "agent_switched", %{agent: to_string(name)})
 
-        {:keep_state, %{data | agent: agent, session: session},
-         [{:reply, from, :ok}, timeout_action()]}
+        {:keep_state, data, [{:reply, from, :ok}, timeout_action()]}
 
       {:error, reason} ->
         keep(data, [{:reply, from, {:error, reason}}])

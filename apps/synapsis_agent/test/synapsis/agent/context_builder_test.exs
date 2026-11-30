@@ -5,16 +5,78 @@ defmodule Synapsis.Agent.ContextBuilderTest do
 
   describe "build_system_prompt/2" do
     @tag :tmp_dir
-    test "uses the supplied workspace and can omit private memory for children", %{tmp_dir: root} do
-      File.write!(Path.join(root, "MEMORY.md"), "Private workspace decision")
-      opts = [workspace_path: root, agent_config: %{tools: [], skill_catalog: []}]
-      assert ContextBuilder.build_system_prompt(:coding, opts) =~ "Private workspace decision"
+    test "loads the selected workspace files and omits personal files for children", %{
+      tmp_dir: root
+    } do
+      first = Path.join(root, "first")
+      second = Path.join(root, "second")
+      File.mkdir!(first)
+      File.mkdir!(second)
+
+      files = [
+        {"AGENTS.md", "Workspace operating rules"},
+        {"SOUL.md", "Workspace persona"},
+        {"USER.md", "Private user preferences"},
+        {"MEMORY.md", "Private workspace decision"}
+      ]
+
+      for {name, content} <- files, do: File.write!(Path.join(first, name), content)
+      File.write!(Path.join(second, "SOUL.md"), "Second agent persona")
+
+      opts = [workspace_path: first, agent_config: %{tools: [], skill_catalog: []}]
+
+      for mode <- [:coding, :voice] do
+        prompt = ContextBuilder.build_system_prompt(mode, opts)
+        for {_name, content} <- files, do: assert(length(String.split(prompt, content)) == 2)
+        refute prompt =~ "Second agent persona"
+
+        public =
+          ContextBuilder.build_system_prompt(mode, Keyword.put(opts, :memory_context, false))
+
+        assert public =~ "Workspace operating rules"
+        assert public =~ "Workspace persona"
+        refute public =~ "Private user preferences"
+        refute public =~ "Private workspace decision"
+        refute public =~ "<workspace_memory>"
+
+        other =
+          ContextBuilder.build_system_prompt(mode, Keyword.put(opts, :workspace_path, second))
+
+        assert other =~ "Second agent persona"
+        for {_name, content} <- files, do: refute(other =~ content)
+      end
+    end
+
+    @tag :tmp_dir
+    test "bounds workspace excerpts by model window and keeps short files complete", %{
+      tmp_dir: root
+    } do
+      agents = String.duplicate("界", 4_000)
+      soul = "Concise persona"
+      user = String.duplicate("preference ", 3_000)
+      File.write!(Path.join(root, "AGENTS.md"), agents)
+      File.write!(Path.join(root, "SOUL.md"), soul)
+      File.write!(Path.join(root, "USER.md"), user)
 
       prompt =
-        ContextBuilder.build_system_prompt(:coding, Keyword.put(opts, :memory_context, false))
+        ContextBuilder.build_system_prompt(:coding,
+          workspace_path: root,
+          model_context_window: 2_000
+        )
 
-      refute prompt =~ "Private workspace decision"
-      refute prompt =~ "<workspace_memory>"
+      assert [[_, agents_excerpt], [_, ^soul], [_, user_excerpt]] =
+               Regex.scan(~r/<workspace_file [^>]+>\n(.*?)\n<\/workspace_file>/s, prompt)
+
+      assert prompt =~ ~s(path="AGENTS.md" truncated="true")
+      assert prompt =~ ~s(path="USER.md" truncated="true")
+      assert prompt =~ ~s(path="SOUL.md">)
+      assert agents_excerpt != "" and String.starts_with?(agents, agents_excerpt)
+      assert user_excerpt != "" and String.starts_with?(user, user_excerpt)
+
+      assert Synapsis.Filesystem.TextBudget.estimate(agents_excerpt <> soul <> user_excerpt) <=
+               400
+
+      assert File.read!(Path.join(root, "AGENTS.md")) == agents
     end
 
     test "new discovery projects assigned remote skills through always without duplicate or fallback entries" do

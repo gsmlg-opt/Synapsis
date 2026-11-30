@@ -86,10 +86,19 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
     harness: harness
   } do
     owner = self()
+
     {_state, worker_data} = :sys.get_state(worker_pid(id))
     assert worker_data.project_path == Path.expand(harness.tmp_dir)
-    memory_marker = "Private root memory #{System.unique_integer([:positive])}"
-    File.write!(Path.join(worker_data.project_path, "MEMORY.md"), memory_marker)
+
+    files = [
+      {"AGENTS.md", "Follow the text fixture operating rules"},
+      {"SOUL.md", "Use the text fixture voice"},
+      {"USER.md", "The text fixture user prefers short notes"},
+      {"MEMORY.md", "Retain the text fixture decision"}
+    ]
+
+    for {name, marker} <- files,
+        do: File.write!(Path.join(worker_data.project_path, name), marker)
 
     base_prompt =
       Synapsis.Agent.ContextBuilder.load_base_prompt(
@@ -98,10 +107,9 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
       )
 
     install_provider(harness, fn conn, request ->
-      send(owner, {:http_request, request})
       messages = request["input"]
       child? = Enum.any?(messages, &(user_text(&1) == "child marker"))
-      send(owner, {:memory_prompt, child?, system_text(request)})
+      send(owner, {:http_request, child?, request})
 
       cond do
         child? ->
@@ -128,13 +136,28 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
     assert {:error, :checkpoint_unavailable_with_subagents} = Worker.push_checkpoint(id)
     assert {:error, :checkpoint_unavailable_with_subagents} = Worker.rollback_checkpoint(id)
     assert :ok = Worker.send_message(id, "coordinate child")
-    assert_receive {:run_event, %{type: "session.completed"}}, 15_000
-    assert_receive {:memory_prompt, false, root_prompt}, 1_000
-    assert root_prompt =~ memory_marker
-    assert_receive {:memory_prompt, true, child_prompt}, 1_000
-    refute child_prompt =~ memory_marker
+    assert_receive {:http_request, false, first}, 10_000
+    assert [user] = first["input"]
+    assert user_text(user) == "coordinate child"
+    root_prompt = first["instructions"]
+
+    for {_name, marker} <- files do
+      assert length(:binary.matches(root_prompt, marker)) == 1
+    end
+
+    assert_receive {:http_request, true, %{"instructions" => child_prompt}}, 10_000
+
+    for {name, marker} <- files do
+      if name in ["AGENTS.md", "SOUL.md"] do
+        assert length(:binary.matches(child_prompt, marker)) == 1
+      else
+        refute child_prompt =~ marker
+      end
+    end
+
     refute child_prompt =~ "<workspace_memory>"
     assert child_prompt =~ base_prompt
+    assert_receive {:run_event, %{type: "session.completed"}}, 15_000
 
     assert %{subagents: %{agents: [%{name: "/root/researcher", status: :completed}]}} =
              Worker.snapshot(id)
@@ -150,8 +173,7 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
              _ -> false
            end)
 
-    assert_receive {:http_request, %{"tools" => tools}}, 1_000
-    names = Enum.map(tools, & &1["name"])
+    names = Enum.map(first["tools"], & &1["name"])
     assert "spawn_agent" in names
     refute "task" in names
   end
@@ -263,8 +285,6 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
 
   defp tool_result?(messages, id),
     do: Enum.any?(messages, &(&1["type"] == "function_call_output" and &1["call_id"] == id))
-
-  defp system_text(request), do: request["instructions"]
 
   defp user_text(%{"role" => "user", "content" => text}) when is_binary(text), do: text
 

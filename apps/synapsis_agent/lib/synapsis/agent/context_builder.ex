@@ -7,7 +7,7 @@ defmodule Synapsis.Agent.ContextBuilder do
   2. Soul (workspace file)
   3. Identity (workspace file)
   4. Skills Manifest (selected tool descriptions)
-  5. Memory Context (auto-retrieved)
+  5. Agent workspace instructions, user preferences, and private memory
   6. Bootstrap (workspace file)
   7. Agent Context (conditional)
 
@@ -18,11 +18,14 @@ defmodule Synapsis.Agent.ContextBuilder do
 
   alias Synapsis.{SkillCatalog, Workspace.Identity}
   alias Synapsis.Agent.Tools.DisplayCatalog
+  alias Synapsis.Agent.WorkspaceFiles
+  alias Synapsis.Filesystem.TextBudget
   alias Synapsis.Memory.ContextBuilder, as: MemoryContextBuilder
   alias Synapsis.Provider.ModelRegistry
 
   @memory_budget_ratio 0.05
   @memory_hard_cap 10
+  @max_workspace_excerpt_units 12_000
 
   @doc """
   Build the full system prompt for an agent turn.
@@ -34,17 +37,16 @@ defmodule Synapsis.Agent.ContextBuilder do
     * `:user_message` — latest user message for memory search
     * `:model_context_window` — explicit model context window size
     * `:agent_config` — agent configuration map
-    * `:workspace_path` — trusted workspace for Markdown memory
-    * `:memory_context` — false for child or shared conversations
+    * `:workspace_path` — trusted Agent workspace for Markdown configuration
+    * `:memory_context` — false to omit USER.md and MEMORY.md for child or shared conversations
+    * `:bootstrap_context` — include pending BOOTSTRAP.md on a direct, private operator turn
 
   """
   @spec build_system_prompt(atom(), keyword()) :: String.t()
   def build_system_prompt(agent_type, opts \\ []) do
     agent_id = Keyword.get(opts, :agent_id)
-    user_message = Keyword.get(opts, :user_message, "")
     agent_config = Keyword.get(opts, :agent_config, %{})
     skill_context_window = skill_context_window(opts, agent_config)
-    memory_context_window = skill_context_window || 128_000
 
     layers = [
       {:base, load_base_prompt(agent_type, agent_config)},
@@ -53,16 +55,8 @@ defmodule Synapsis.Agent.ContextBuilder do
       {:skill_catalog, build_skill_catalog(agent_config, skill_context_window)},
       {:remote_skills, build_remote_skills(agent_type, agent_config, skill_context_window)},
       {:skills, unless(agent_type == :voice, do: build_skills_manifest(agent_id, agent_config))},
-      {:memory,
-       if(Keyword.get(opts, :memory_context, true),
-         do:
-           load_memory_context(
-             user_message,
-             agent_id,
-             memory_context_window,
-             Keyword.get(opts, :workspace_path)
-           )
-       )},
+      {:workspace,
+       workspace_context(Keyword.put(opts, :model_context_window, skill_context_window))},
       {:shared_memory, load_shared_memory_instructions(agent_config, opts)},
       {:bootstrap, load_bootstrap()},
       {:agent, load_agent_context(agent_id)}
@@ -72,6 +66,76 @@ defmodule Synapsis.Agent.ContextBuilder do
     |> Enum.reject(fn {_key, val} -> is_nil(val) or val == "" end)
     |> Enum.map(fn {key, content} -> wrap_layer(key, content) end)
     |> Enum.join("\n\n")
+  end
+
+  @doc "Load the configured Agent workspace files for this turn, respecting private context."
+  @spec workspace_context(keyword()) :: String.t() | nil
+  def workspace_context(opts) do
+    if root = opts[:workspace_path] do
+      private? = Keyword.get(opts, :memory_context, true)
+      window = opts[:model_context_window] || 128_000
+      names = if private?, do: ~w(AGENTS.md SOUL.md USER.md), else: ~w(AGENTS.md SOUL.md)
+
+      names =
+        if private? and opts[:bootstrap_context] == true,
+          do: names ++ ["BOOTSTRAP.md"],
+          else: names
+
+      files =
+        for name <- names, text = workspace_document(root, name), do: {name, text}
+
+      budget = min(memory_token_budget(window) * 4, @max_workspace_excerpt_units)
+      sizes = Enum.map(files, fn {_name, text} -> TextBudget.estimate(text) end)
+      allowance = workspace_file_allowance(Enum.sort(sizes), budget)
+
+      documents =
+        for {name, text} <- files do
+          excerpt = TextBudget.slice(text, allowance)
+          truncated = if excerpt == text, do: "", else: ~s( truncated="true")
+          ~s(<workspace_file path="#{name}"#{truncated}>\n#{excerpt}\n</workspace_file>)
+        end
+
+      memory =
+        if private? do
+          if content = load_memory_context(opts[:user_message], opts[:agent_id], window, root) do
+            wrap_layer(:memory, content)
+          end
+        end
+
+      (documents ++ [memory])
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n\n")
+    end
+  end
+
+  # Short files keep their complete text. Split the remaining space among longer files.
+  defp workspace_file_allowance([], budget), do: budget
+
+  defp workspace_file_allowance([size | rest] = sizes, budget) do
+    share = div(budget, length(sizes))
+    if size < share and rest != [], do: workspace_file_allowance(rest, budget - size), else: share
+  end
+
+  defp workspace_document(root, name) do
+    result =
+      if name == "BOOTSTRAP.md",
+        do: WorkspaceFiles.read_bootstrap(root),
+        else: WorkspaceFiles.read(root, name)
+
+    case result do
+      {:ok, ""} ->
+        nil
+
+      {:ok, text} ->
+        text
+
+      {:error, :not_found} ->
+        nil
+
+      {:error, reason} ->
+        Logger.warning("agent_workspace_file_read_failed", file: name, reason: inspect(reason))
+        nil
+    end
   end
 
   @doc """
@@ -288,7 +352,8 @@ defmodule Synapsis.Agent.ContextBuilder do
     end
   end
 
-  defp wrap_layer(:base, content), do: content
+  defp wrap_layer(key, content) when key in [:base, :workspace], do: content
+
   defp wrap_layer(:soul, content), do: "<soul>\n#{content}\n</soul>"
   defp wrap_layer(:identity, content), do: "<user_identity>\n#{content}\n</user_identity>"
 
