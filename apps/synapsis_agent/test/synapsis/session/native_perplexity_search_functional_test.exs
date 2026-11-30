@@ -38,19 +38,18 @@ defmodule Synapsis.Session.NativePerplexitySearchFunctionalTest do
     base = Gaoxy.Test.url(harness.provider.fixture, "/perplexity")
 
     config =
-      Map.put(harness.agent_config.config, "web_search", %{
-        "provider" => "perplexity",
-        "mode" => "search_api",
-        "credential_id" => credential.id,
-        "base_url" => base,
-        "timeout_ms" => 5000
-      })
+      %{
+        "web_search" => %{
+          "provider" => "perplexity",
+          "mode" => "search_api",
+          "credential_id" => credential.id,
+          "base_url" => base,
+          "timeout_ms" => 5000
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{
-               tools: [@name],
-               config: config
-             })
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     args = %{
       "query" => " native search ",

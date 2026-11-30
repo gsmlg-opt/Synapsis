@@ -317,19 +317,16 @@ defmodule SynapsisWeb.CoreComponents do
   Shared layout for settings pages with consistent left navigation.
   """
   attr :current_path, :string, required: true
-  attr :content_class, :string, default: "max-w-5xl"
   attr :class, :string, default: nil
 
   slot :inner_block, required: true
 
   def settings_layout(assigns) do
     ~H"""
-    <div class={["flex flex-col md:flex-row min-h-full", @class]} data-testid="settings-layout">
+    <div class={["flex h-full min-h-0 flex-col md:flex-row", @class]} data-testid="settings-layout">
       <.settings_sidebar current_path={@current_path} />
-      <main class="flex-1 min-w-0 p-6">
-        <div class={["mx-auto", @content_class]}>
-          {render_slot(@inner_block)}
-        </div>
+      <main class="flex-1 min-h-0 min-w-0 overflow-y-auto p-6">
+        {render_slot(@inner_block)}
       </main>
     </div>
     """
@@ -350,7 +347,7 @@ defmodule SynapsisWeb.CoreComponents do
       %{to: ~p"/settings/memory", icon: "brain", label: "Memory"},
       %{to: ~p"/settings/plugins", icon: "puzzle-outline", label: "Plugins"},
       %{to: ~p"/settings/skills", icon: "book-open-variant", label: "Skills"},
-      %{to: ~p"/settings/mcp", icon: "server-network", label: "MCP Servers"}
+      %{to: ~p"/settings/tools", icon: "tools", label: "Tools"}
     ]
 
     assigns =
@@ -360,7 +357,7 @@ defmodule SynapsisWeb.CoreComponents do
 
     ~H"""
     <nav
-      class="flex gap-2 overflow-x-auto border-b border-outline-variant px-6 py-3 md:hidden"
+      class="flex shrink-0 gap-2 overflow-x-auto border-b border-outline-variant px-6 py-3 md:hidden"
       aria-label="Settings navigation"
       data-testid="settings-mobile-nav"
     >
@@ -378,7 +375,7 @@ defmodule SynapsisWeb.CoreComponents do
     </nav>
     <aside
       class={[
-        "hidden w-64 shrink-0 border-r border-outline-variant bg-secondary px-5 py-6 text-secondary-content md:block",
+        "hidden w-64 shrink-0 overflow-y-auto border-r border-outline-variant bg-secondary px-5 py-6 text-secondary-content md:block",
         @class
       ]}
       data-testid="settings-sidebar"
@@ -811,92 +808,83 @@ defmodule SynapsisWeb.CoreComponents do
   end
 
   @doc """
-  Session list sidebar item with title, agent, status dot, and delete button.
+  Session sidebar row with a separate action menu.
   """
   attr :session, :map, required: true
   attr :active, :boolean, default: false
-  attr :deletable, :boolean, default: true
-  attr :class, :string, default: nil
+  attr :manageable, :boolean, default: true
+  attr :archived, :boolean, default: false
 
   def session_list_item(assigns) do
+    title =
+      if assigns.session.title in [nil, ""], do: "Untitled session", else: assigns.session.title
+
+    assigns = assign(assigns, title: title, menu_id: "session-actions-#{assigns.session.id}")
+
     ~H"""
-    <div
-      data-session-row={@session.id}
-      aria-current={if @active, do: "page", else: nil}
-      class={[
-        "group flex items-center gap-3 rounded-md border px-3 py-2.5 cursor-pointer transition-colors text-sm",
-        if(@active,
-          do: "border-primary/30 bg-primary-container text-on-primary-container shadow-sm",
-          else:
-            "border-transparent text-on-surface hover:border-outline-variant hover:bg-surface-container-high"
-        ),
-        @class
-      ]}
-    >
+    <div data-session-row={@session.id} class="flex items-center gap-0.5">
       <button
         type="button"
         phx-click="switch_session"
         phx-value-id={@session.id}
-        class="flex min-w-0 flex-1 items-center gap-3 border-0 bg-transparent p-0 text-left text-inherit"
-      >
-        <span class={[
-          "inline-block w-2 h-2 rounded-full shrink-0",
-          status_dot_color(@session.status || "idle")
-        ]}></span>
-        <div class="min-w-0 flex-1">
-          <div class="truncate font-medium">
-            {@session.title || "Session #{String.slice(@session.id || "", 0..7)}"}
-          </div>
-          <div class={[
-            "text-xs truncate",
-            if(@active, do: "text-on-primary-container/70", else: "text-on-surface-variant")
-          ]}>
-            {session_agent_label(@session)}
-          </div>
-        </div>
-      </button>
-      <button
-        :if={@deletable}
-        type="button"
-        phx-click="edit_session_title"
-        phx-value-id={@session.id}
-        aria-label={"Rename #{session_title(@session)}"}
-        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-inherit hover:bg-surface-container-high focus:outline-none focus:ring-2 focus:ring-primary/60"
-      >
-        <.dm_mdi name="pencil-outline" class="w-3.5 h-3.5" />
-      </button>
-      <button
-        :if={@deletable}
-        type="button"
-        phx-click="confirm_delete_session"
-        phx-value-id={@session.id}
-        aria-label={"Delete #{session_title(@session)}"}
+        aria-current={if @active, do: "page"}
+        title={@title}
         class={[
-          "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border-0 bg-transparent p-0 text-inherit opacity-0 transition-opacity",
-          "hover:bg-surface-container-high focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-primary/60",
-          "group-hover:opacity-100 group-focus-within:opacity-100"
+          "flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 text-left text-sm",
+          "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary",
+          if(@active,
+            do: "bg-inverse-surface/85 font-semibold text-inverse-on-surface",
+            else: "text-on-surface hover:bg-surface-container-high"
+          )
         ]}
       >
-        <.dm_mdi name="delete-outline" class="w-3.5 h-3.5" />
+        <.dm_mdi name="chat-outline" class="size-4 shrink-0 opacity-75" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">{@title}</span>
+        <span class="shrink-0 font-mono text-xs opacity-75" aria-hidden="true">
+          {String.slice(@session.id, 0, 8)}
+        </span>
       </button>
+      <button
+        :if={@manageable}
+        id={"#{@menu_id}-trigger"}
+        type="button"
+        popovertarget={@menu_id}
+        aria-haspopup="menu"
+        aria-controls={@menu_id}
+        aria-label={"Actions for #{@title}, #{String.slice(@session.id, 0, 8)}"}
+        class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface focus-visible:outline-2 focus-visible:outline-primary"
+      >
+        <.dm_mdi name="dots-vertical" class="size-5" aria-hidden="true" />
+      </button>
+      <.dm_menu
+        :if={@manageable}
+        id={@menu_id}
+        anchor={"##{@menu_id}-trigger"}
+        label={"Actions for #{@title}"}
+        class="session-actions-menu"
+      >
+        <.dm_menu_item icon="pencil-outline" phx-click="edit_session_title" phx-value-id={@session.id}>
+          Rename
+        </.dm_menu_item>
+        <.dm_menu_item icon="source-fork" phx-click="fork_session" phx-value-id={@session.id}>
+          Fork
+        </.dm_menu_item>
+        <.dm_menu_item
+          icon={if @archived, do: "archive-arrow-up-outline", else: "archive-outline"}
+          phx-click={if @archived, do: "restore_session", else: "archive_session"}
+          phx-value-id={@session.id}
+        >
+          {if @archived, do: "Restore", else: "Archive"}
+        </.dm_menu_item>
+        <.dm_menu_item
+          icon="delete-outline"
+          phx-click="confirm_delete_session"
+          phx-value-id={@session.id}
+        >
+          Delete
+        </.dm_menu_item>
+      </.dm_menu>
     </div>
     """
   end
-
-  defp session_title(%{title: title}) when is_binary(title) and title != "", do: title
-
-  defp session_title(%{id: id}) when is_binary(id) do
-    "Session #{String.slice(id, 0..7)}"
-  end
-
-  defp session_title(_session), do: "session"
-
-  defp session_agent_label(%{agent: agent}) when is_binary(agent) and agent != "" do
-    agent
-    |> String.replace(["_", "-"], " ")
-    |> String.split()
-    |> Enum.map_join(" ", &String.capitalize/1)
-  end
-
-  defp session_agent_label(_session), do: "Main"
 end

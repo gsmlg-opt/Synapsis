@@ -127,14 +127,26 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
 
     html = react_form_change(view, "mcp-create-form", %{"provider_id" => provider.id})
     assert html =~ "MCP URL override"
-    refute has_element?(view, "#mcp-create-name")
+    assert has_element?(view, "#mcp-create-name[required]")
+    assert form_values(view, "mcp-create-form")["name"] in [nil, ""]
     refute has_element?(view, "#mcp-create-command")
     refute has_element?(view, "[data-form-id='mcp-provider-form']")
-    react_form_submit(view, "mcp-create-form", %{})
+
+    react_form_submit(view, "mcp-create-form", %{"name" => " "})
+    assert has_element?(view, "#mcp-create-modal [role='alert']", "Enter an MCP name")
+    refute Enum.any?(Synapsis.Backplane.list(), &(&1.provider_id == provider.id))
+
+    create_mcp_config(%{name: "taken-name", command: "test-cmd"})
+    react_form_submit(view, "mcp-create-form", %{"name" => "taken-name"})
+    assert has_element?(view, "#mcp-create-modal [role='alert']", "Name already taken")
+    refute Enum.any?(Synapsis.Backplane.list(), &(&1.provider_id == provider.id))
+
+    react_form_submit(view, "mcp-create-form", %{"name" => "work-mcp"})
 
     assert_patch(view, ~p"/settings/mcp")
     refute has_element?(view, "#mcp-create-modal")
     assert config = Enum.find(MCPConfigs.list(), &(&1.provider_id == provider.id))
+    assert config.name == "work-mcp"
     assert config.url == "https://backplane.example.test/mcp"
     assert config.transport == "streamable_http"
     assert config.config["provider_url_override"] == false
@@ -147,6 +159,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
     react_form_change(view, "mcp-create-form", %{"provider_id" => provider.id})
 
     react_form_submit(view, "mcp-create-form", %{
+      "name" => "override-mcp",
       "provider_id" => provider.id,
       "url" => "https://override.example.test/custom/mcp"
     })
@@ -243,7 +256,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
     react_form_change(view, "mcp-create-form", %{"url" => "https://override.example.test/mcp"})
     react_form_change(view, "mcp-create-form", %{"provider_id" => second.id})
     assert form_values(view, "mcp-create-form")["url"] == ""
-    react_form_submit(view, "mcp-create-form", %{})
+    react_form_submit(view, "mcp-create-form", %{"name" => "second-mcp"})
     assert_patch(view, ~p"/settings/mcp")
     assert config = Enum.find(MCPConfigs.list(), &(&1.provider_id == second.id))
     assert config.url == "https://second.example.test/mcp"
@@ -255,7 +268,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
     test "mounts and renders heading", %{conn: conn} do
       {:ok, view, html} = live(conn, ~p"/settings/mcp")
       assert html =~ "MCP Servers"
-      assert has_element?(view, "h1", "MCP Servers")
+      assert has_element?(view, "h2", "MCP Servers")
     end
 
     test "shows breadcrumb navigation", %{conn: conn} do

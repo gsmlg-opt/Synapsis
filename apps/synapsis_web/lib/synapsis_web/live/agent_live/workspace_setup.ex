@@ -71,7 +71,7 @@ defmodule SynapsisWeb.AgentLive.WorkspaceSetup do
                 <% !Sessions.agent_model_ready?(@agent) -> %>
                   <p>
                     Choose an available model in
-                    <.dm_link patch={~p"/agent/agents/#{@agent.id}/config"}>Agent settings</.dm_link>
+                    <.dm_link patch={~p"/agent/agents/#{@agent.id}/config/model"}>Model</.dm_link>
                     to start the conversation.
                   </p>
                 <% true -> %>

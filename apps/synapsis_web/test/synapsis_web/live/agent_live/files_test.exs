@@ -18,8 +18,8 @@ defmodule SynapsisWeb.AgentLive.FilesTest do
 
     {:ok, view, _} = live(conn, ~p"/agent/agents/#{first.id}/config")
     path = ~p"/agent/agents/#{first.id}/config/workspace"
-    refute has_element?(view, "nav[aria-label='Agent settings'] button", "Files")
-    view |> element("nav button[phx-value-tab=workspace]", "Workspace") |> render_click()
+    refute has_element?(view, "nav[aria-label='Agent settings'] a", "Files")
+    view |> element("a[href='#{path}']", "Workspace") |> render_click()
     assert_patch(view, path)
     refute File.exists?(root)
 
@@ -89,12 +89,7 @@ defmodule SynapsisWeb.AgentLive.FilesTest do
              "First private conversation pending"
            )
 
-    assert has_element?(
-             view,
-             "#workspace-first-conversation a[href$='/config']",
-             "Agent settings"
-           )
-
+    assert has_element?(view, "#workspace-first-conversation a[href$='/config/model']", "Model")
     refute has_element?(view, "#workspace-onboarding-chat")
 
     for {name, heading} <- [
@@ -109,7 +104,7 @@ defmodule SynapsisWeb.AgentLive.FilesTest do
     assert {:ok, []} = Synapsis.Sessions.list(selected.name)
     refute File.exists?(other_root)
 
-    view |> element("nav button[phx-value-tab=workspace]", "Workspace") |> render_click()
+    view |> element("nav a[href='#{workspace}']", "Workspace") |> render_click()
     assert_patch(view, workspace)
     assert has_element?(view, "#agent-file-content", "# Agent instructions")
   end
@@ -278,12 +273,7 @@ defmodule SynapsisWeb.AgentLive.FilesTest do
     form(view, "#agent-file-form", file: %{content: "Unsaved file draft"}) |> render_change()
     react_form_submit(view, "agent-config-form", %{"agent" => %{"workspace_path" => new_root}})
 
-    assert has_element?(
-             view,
-             "nav button[aria-current=true][phx-value-tab=workspace]",
-             "Workspace"
-           )
-
+    assert has_element?(view, "a[aria-current=page][href='#{path}']", "Workspace")
     assert AgentConfigs.get(selected.id).config["workspace_path"] == new_root
     assert has_element?(view, "#agent-file-content", "New workspace instructions")
     assert File.read!(Path.join(root, "AGENTS.md")) == "Updated instructions"
@@ -295,7 +285,7 @@ defmodule SynapsisWeb.AgentLive.FilesTest do
   end
 
   test "a new Agent can choose its workspace before editing files", %{conn: conn, tmp_dir: root} do
-    {:ok, view, _} = live(conn, ~p"/agent/agents/new")
+    {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/standard")
     view |> element("button[phx-value-tab=workspace]", "Workspace") |> render_click()
     refute has_element?(view, "#agent-file-form")
     refute has_element?(view, "nav[aria-label='Agent settings'] button", "Files")

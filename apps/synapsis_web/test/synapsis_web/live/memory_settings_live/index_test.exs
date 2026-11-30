@@ -21,7 +21,7 @@ defmodule SynapsisWeb.MemorySettingsLive.IndexTest do
     assert html =~ "Workspace Markdown"
     assert html =~ "MEMORY.md"
     assert has_element?(view, "#memory-settings-form")
-    assert has_element?(view, "a[href='/agent/memory']")
+    assert has_element?(view, "a[href='/settings/memory/records']")
     refute has_element?(view, "input[name='memory[enabled]'][checked]")
     refute html =~ "New Memory"
     refute html =~ "Checkpoints"

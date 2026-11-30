@@ -20,7 +20,6 @@ defmodule Synapsis.Agent.ResolverTest do
     test "returns default main agent config" do
       agent = Resolver.resolve("main")
       assert agent.name == "main"
-      assert agent.read_only == false
       assert agent.reasoning_effort == "medium"
       assert agent.permission_mode == "yolo"
       assert agent.max_tokens == 8192
@@ -40,7 +39,7 @@ defmodule Synapsis.Agent.ResolverTest do
       assert Map.has_key?(agent, :tools)
       assert Map.has_key?(agent, :reasoning_effort)
       assert Map.has_key?(agent, :permission_mode)
-      assert Map.has_key?(agent, :read_only)
+      refute Map.has_key?(agent, :read_only)
       assert Map.has_key?(agent, :max_tokens)
       assert Map.has_key?(agent, :model_tier)
       assert Map.has_key?(agent, :workspace_path)
@@ -77,14 +76,12 @@ defmodule Synapsis.Agent.ResolverTest do
         retired = Resolver.resolve(retired_name)
         assert retired.name == "main"
         assert retired.tools == main.tools
-        assert retired.read_only == main.read_only
         assert retired.system_prompt == main.system_prompt
         assert retired.max_tokens == main.max_tokens
       end
 
       assert agent.name == "main"
       assert agent.tools == main.tools
-      assert agent.read_only == main.read_only
       assert agent.system_prompt == main.system_prompt
       assert agent.max_tokens == main.max_tokens
     end
@@ -92,7 +89,6 @@ defmodule Synapsis.Agent.ResolverTest do
     test "accepts atom agent names" do
       agent = Resolver.resolve(:build)
       assert agent.name == "main"
-      assert agent.read_only == false
     end
 
     test "main agent has :default model_tier" do
@@ -127,7 +123,6 @@ defmodule Synapsis.Agent.ResolverTest do
           tools: ["file_read", "grep"],
           reasoning_effort: "high",
           permission_mode: "restrict",
-          read_only: false,
           max_tokens: 4096,
           model_tier: "fast"
         })
@@ -151,7 +146,6 @@ defmodule Synapsis.Agent.ResolverTest do
           provider: "openai",
           model: "gpt-4",
           reasoning_effort: "low",
-          read_only: false,
           max_tokens: 2048,
           model_tier: "default"
         })
@@ -160,7 +154,6 @@ defmodule Synapsis.Agent.ResolverTest do
       assert agent.provider == "openai"
       assert agent.model == "gpt-4"
       assert agent.reasoning_effort == "low"
-      assert agent.read_only == false
       assert agent.max_tokens == 2048
       assert agent.model_tier == :default
     end
@@ -200,7 +193,6 @@ defmodule Synapsis.Agent.ResolverTest do
           tools: ["file_read", "grep", "glob"],
           reasoning_effort: "high",
           permission_mode: "yolo",
-          read_only: true,
           max_tokens: 16384,
           model_tier: "expert"
         })
@@ -212,7 +204,6 @@ defmodule Synapsis.Agent.ResolverTest do
       assert agent.description == "Reviews code for quality"
       assert agent.provider == "anthropic"
       assert agent.permission_mode == "yolo"
-      assert agent.read_only == true
       assert agent.model_tier == :expert
     end
 
@@ -316,7 +307,7 @@ defmodule Synapsis.Agent.ResolverTest do
       assert agent.toolset_ids == [docs.id, readers.id]
     end
 
-    test "returns skills assigned to the agent" do
+    test "returns available global skills without an assignment" do
       {:ok, agent_config} =
         AgentConfigs.create(%{
           name: "skilled-agent",
@@ -352,8 +343,10 @@ defmodule Synapsis.Agent.ResolverTest do
           enabled: false
         })
 
-      {:ok, _skills} =
-        AgentSkills.assign_skills(agent_config, [skill.id, unavailable.id, disabled.id])
+      on_exit(fn ->
+        Enum.each([skill, unavailable, disabled], &Store.delete(:skill, &1.id))
+        Store.delete(:backplane, "source-1")
+      end)
 
       agent = Resolver.resolve("skilled-agent")
       assert Enum.map(agent.skills, & &1.name) == ["review-style"]
@@ -362,11 +355,7 @@ defmodule Synapsis.Agent.ResolverTest do
       assert entry.locator == "synapsis://skills/#{skill.id}"
       assert entry.name == "review-style"
 
-      assert AgentSkills.list_skill_ids(agent_config.id) == [
-               skill.id,
-               unavailable.id,
-               disabled.id
-             ]
+      assert AgentSkills.list_skill_ids(agent_config.id) == []
     end
 
     test "returns configured agent workspace path" do

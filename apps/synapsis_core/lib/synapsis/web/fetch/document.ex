@@ -12,7 +12,8 @@ defmodule Synapsis.Web.Fetch.Document do
 
     with true <- is_binary(bytes) and byte_size(bytes) <= 750_000 and is_map(metadata),
          true <- is_binary(node) and Path.type(node) == :absolute,
-         true <- is_integer(deadline) and deadline > now() and deadline - now() <= @timeout,
+         true <- is_integer(deadline) and deadline > now(),
+         deadline = min(deadline, now() + @timeout),
          {:ok, broker} <-
            PortSession.start_link(
              node_executable: node,

@@ -1,5 +1,5 @@
 defmodule Synapsis.Agent.Tools.SkillBodyCache do
-  @moduledoc "A native-resource-owned derived body view for one immutable assigned catalog."
+  @moduledoc "A native-resource-owned derived body view for one immutable skill catalog."
   use GenServer
 
   alias Backplane.AgentRuntime.Codex.ResourceRegistry
@@ -131,17 +131,9 @@ defmodule Synapsis.Agent.Tools.SkillBodyCache do
     %{state | phase: :empty, owner: nil, monitor: nil, claim: nil, waiters: [], view: nil}
   end
 
-  defp valid_view?(
-         %{
-           snapshot: snapshot,
-           index: index,
-           coverage: %{bodyIndexed: indexed, metadataOnly: metadata, truncatedBodies: truncated}
-         } = view
-       ) do
-    Synapsis.SkillReader.valid_snapshot?(snapshot) and is_map(index) and
-      is_integer(indexed) and indexed >= 0 and is_integer(metadata) and metadata >= 0 and
-      indexed + metadata <= 128 and is_integer(truncated) and truncated >= 0 and
-      truncated <= indexed and pure?(view)
+  defp valid_view?(%{snapshot: snapshot} = view) do
+    Synapsis.SkillReader.valid_snapshot?(snapshot) and
+      Synapsis.SkillReader.validate_body_view(snapshot, view) == :ok and pure?(view)
   end
 
   defp valid_view?(_), do: false

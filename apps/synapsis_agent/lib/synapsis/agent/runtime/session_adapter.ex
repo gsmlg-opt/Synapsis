@@ -95,7 +95,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
         binding: nil,
         collaboration_descriptors: [],
         child_sessions: %{},
-        browser_resources: %{},
         mcp_resource_runtimes: %{},
         local_runtime: nil,
         tool_contexts: %{},
@@ -576,7 +575,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
         {:noreply,
          job(state, {:terminal, event}, fn ->
            status = Conversation.status(state.root)
-           stop(state.root, owner_stop_timeout(state))
+           stop(state.root, 10_000)
 
            status =
              Map.put(status, :discovery_cleanup, release_discovery(state.tool_contexts, run_id))
@@ -711,7 +710,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     Enum.each(state.jobs, fn {_ref, {pid, _, _}} -> Process.exit(pid, :kill) end)
     # Session and manager termination fence their owned effects and children;
     # no journal record is ever used to replay an interrupted effect.
-    Enum.each([state.root, state.session, state.manager], &stop(&1, owner_stop_timeout(state)))
+    Enum.each([state.root, state.session, state.manager], &stop(&1, 10_000))
     close_child_sessions(state)
     if state.local_runtime, do: stop(state.local_runtime.server)
     stop(state.goal)
@@ -1157,8 +1156,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
     state = %{
       state
-      | browser_resources: merge_browser_resources(state.browser_resources, runtime),
-        mcp_resource_runtimes: merge_mcp_resource_runtimes(state.mcp_resource_runtimes, runtime),
+      | mcp_resource_runtimes: merge_mcp_resource_runtimes(state.mcp_resource_runtimes, runtime),
         tool_contexts: Map.put(state.tool_contexts, runtime.metadata.key, runtime.metadata.entry)
     }
 
@@ -1488,10 +1486,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
                  binding: binding,
                  local_runtime: local_runtime,
                  collaboration_descriptors: runtime.collaboration_descriptors,
-                 browser_resources:
-                   Map.take(metadata.browser_resources, [{binding.owner_id, binding.incarnation}]),
-                 browser_pruned:
-                   Map.drop(state.browser_resources, Map.keys(metadata.browser_resources)),
                  mcp_resource_runtimes:
                    Map.take(metadata.mcp_resource_runtimes, [
                      {binding.owner_id, binding.incarnation}
@@ -1533,11 +1527,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
              subscriber: host,
              max_concurrent_threads_per_session: state.limit,
              child_options: fn request, run_id, parent ->
-               GenServer.call(
-                 host,
-                 {:child_options, request, run_id, parent},
-                 if("synapsis::browser" in authority.grants, do: 25_000, else: 10_000)
-               )
+               GenServer.call(host, {:child_options, request, run_id, parent}, 10_000)
              end,
              admission_receipt: fn receipt ->
                GenServer.call(host, {:receipt, receipt}, 10_000)
@@ -1579,7 +1569,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
                %{
                  state
                  | tool_contexts: Map.put(state.tool_contexts, metadata.key, metadata.entry),
-                   browser_resources: metadata.browser_resources,
                    mcp_resource_runtimes: metadata.mcp_resource_runtimes,
                    runs:
                      Map.put(state.runs, run_id, %{
@@ -1636,7 +1625,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
         start_child_session(state, identity)
 
       %{cleanup: {:ok, %{status: :confirmed}}} = child ->
-        state = forget_closed_child_browser(state, child)
         stop(child.session)
         start_child_session(state, identity)
 
@@ -1646,8 +1634,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
       child ->
         case safe(fn -> Session.status(child.session) end) do
           %{phase: :closed, cleanup: {:ok, %{status: :confirmed}}} ->
-            state =
-              state |> forget_closed_child_browser(child) |> forget_closed_child_resources(child)
+            state = forget_closed_child_resources(state, child)
 
             stop(child.session)
             start_child_session(state, identity)
@@ -1663,22 +1650,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
         end
     end
   end
-
-  defp forget_closed_child_browser(state, %{session: session, binding: binding})
-       when is_map(binding) do
-    key = {binding.owner_id, binding.incarnation}
-
-    case state.browser_resources[key] do
-      %{binding: %{session: ^session, owner_id: owner, incarnation: incarnation}}
-      when owner === binding.owner_id and incarnation === binding.incarnation ->
-        %{state | browser_resources: Map.delete(state.browser_resources, key)}
-
-      _ ->
-        state
-    end
-  end
-
-  defp forget_closed_child_browser(state, _child), do: state
 
   defp forget_closed_child_resources(state, %{session: session, binding: binding})
        when is_map(binding) do
@@ -1791,15 +1762,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
          {:ok, web} <- Fetch.bundles(context, identity, ceiling, selection, state.binding),
          {:ok, web_search} <-
            Search.bundles(context, identity, ceiling, selection, state.binding),
-         {:ok, browser, browser_resources} <-
-           Browser.bundles(
-             context,
-             identity,
-             ceiling,
-             selection,
-             state.binding,
-             state.browser_resources
-           ),
+         {:ok, browser} <- Browser.bundles(identity, ceiling, selection, state.binding),
          {:ok, resources, mcp_resource_runtimes} <-
            MCPResources.bundles(
              context,
@@ -1870,7 +1833,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
           prepared_target_bytes: 0,
           prepared_targets_closed?: false
         },
-        browser_resources: browser_resources,
         mcp_resource_runtimes: mcp_resource_runtimes
       }
 
@@ -1896,7 +1858,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
          run_timeout: :infinity,
          effect_timeout: 600_000,
          commit_timeout: 5_000,
-         cleanup_timeout: if("synapsis::browser" in selection, do: 20_000, else: 5_000)
+         cleanup_timeout: 5_000
        ]
        |> Enum.reject(fn {_key, value} -> is_nil(value) end), metadata}
     end
@@ -2465,7 +2427,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
   # Voice keeps the static prompt between calls. Read its current workspace files
   # during native turn preparation, outside the process serving realtime audio.
-  defp system_prompt(%{voice_session: owner} = context, false) when is_pid(owner) do
+  defp system_prompt(%{voice_assistant_identity: {name, profile}} = context, false) do
     workspace =
       ContextBuilder.workspace_context(
         agent_id: context.agent.name,
@@ -2478,6 +2440,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     [context.system_prompt, workspace]
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join("\n\n")
+    |> ContextBuilder.with_assistant_identity(name, profile)
   end
 
   defp system_prompt(context, false), do: context.system_prompt
@@ -2700,12 +2663,12 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
           # A vanished root must not prevent closing its session-owned children.
           if is_pid(state.root) do
             safe(fn -> Conversation.cancel(state.root) end)
-            await_root_settled(state.root, owner_stop_timeout(state))
+            await_root_settled(state.root, 10_000)
           end
 
           cleanup = close_sessions(state)
           history = closed_history(state)
-          stop(state.root, owner_stop_timeout(state))
+          stop(state.root, 10_000)
           %{cleanup: cleanup, history: history}
         end)
 
@@ -2753,7 +2716,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     Enum.map(state.child_sessions, fn {_id, child} ->
       # The adapter also owns reservations rejected before native adoption.
       result = safe(fn -> Session.close(child.session) end)
-      stop(child.session, owner_stop_timeout(state))
+      stop(child.session, 10_000)
       result
     end)
   end
@@ -2888,17 +2851,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     }
   end
 
-  defp merge_browser_resources(live, runtime) do
-    # Root preparation runs outside this server. Remove only unchanged records
-    # it observed as settled; preserve resources installed by newer child options.
-    live =
-      Enum.reduce(runtime.browser_pruned, live, fn {key, previous}, cache ->
-        if cache[key] === previous, do: Map.delete(cache, key), else: cache
-      end)
-
-    Map.merge(live, runtime.browser_resources)
-  end
-
   defp merge_mcp_resource_runtimes(live, runtime) do
     # Root preparation can overlap child options. Preserve newer child records.
     live =
@@ -2908,9 +2860,6 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
     Map.merge(live, runtime.mcp_resource_runtimes)
   end
-
-  defp owner_stop_timeout(state),
-    do: if(map_size(state.browser_resources) > 0, do: 25_000, else: 10_000)
 
   defp stop(pid, timeout \\ 10_000)
 

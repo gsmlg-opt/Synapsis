@@ -146,7 +146,9 @@ function Message(props: ChatProps) {
   const Row = user ? Chat : Chat.Agent
   const Content = user ? Chat.Bubble : Chat.Content
   return <Row id={targetId} timeline={timeline} {...(user ? { placement: 'end' as const } : {})} role="article" data-message-id={message.id}>
-    {!user && metadata.assistantAvatar && <Chat.Avatar aria-hidden="true">{metadata.assistantAvatar}</Chat.Avatar>}
+    {message.role === 'assistant' && metadata.assistantAvatar && <Chat.Avatar aria-hidden="true" className="size-8 overflow-hidden rounded-full">
+      <img src={metadata.assistantAvatar} alt="" className="block size-full object-cover" />
+    </Chat.Avatar>}
     <Chat.Header>
       <span className="font-medium">{message.author || (user ? 'You' : 'Assistant')}</span>
       {time && <time dateTime={timestampValue} className="text-xs text-on-surface-variant">{time}</time>}

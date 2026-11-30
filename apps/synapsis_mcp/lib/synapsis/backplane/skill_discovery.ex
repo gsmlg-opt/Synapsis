@@ -1,32 +1,29 @@
 defmodule Synapsis.Backplane.SkillDiscovery do
   @moduledoc "Session discovery that never imports, assigns or reconciles source records."
 
-  alias Synapsis.Backplane.{Client, Connection}
+  alias Synapsis.Backplane.{Client, Connection, SkillDirectory}
   alias Synapsis.{AgentConfigs, SkillCatalog, SkillReader}
 
   @timeout 5_000
+  @max_always_skills 1_000
 
   def always(agent_id, snapshot) do
     deadline = System.monotonic_time(:millisecond) + @timeout
 
+    readable = SkillReader.readable_locators(snapshot)
+
     Enum.reduce(source_ids(agent_id), %{sources: [], errors: %{}}, fn id, result ->
-      with {:ok, timeout} <- remaining_timeout(deadline),
-           {:ok, source} <- source(agent_id, id),
-           {:ok, descriptors, partial?} <-
-             Client.list_protocol_skills(source,
-               view: :always,
-               max_skills: 1_000,
-               timeout: timeout
-             ) do
+      with {:ok, source} <- source(agent_id, id),
+           {:ok, descriptors, partial?} <- catalog(source, deadline) do
         entries =
           source.id
           |> SkillCatalog.remote_entries(descriptors)
           |> Enum.filter(&(&1.enabled and &1.prompt_visible))
           |> Enum.map(fn entry ->
             suffix =
-              if readable?(entry, snapshot),
+              if MapSet.member?(readable, entry.locator),
                 do: "",
-                else: " (Agent assignment required before reading)"
+                else: " (Unavailable in the current skill catalog)"
 
             %{entry | description: (entry.description || "") <> suffix}
           end)
@@ -39,17 +36,39 @@ defmodule Synapsis.Backplane.SkillDiscovery do
     end)
   end
 
+  defp catalog(source, deadline) do
+    with {:ok, _timeout} <- remaining_timeout(deadline) do
+      case SkillDirectory.catalog(source, deadline) do
+        {:ok, descriptors} ->
+          {descriptors, more} = Enum.split(descriptors, @max_always_skills)
+          {:ok, Enum.map(descriptors, &Client.protocol_skill_map/1), more != []}
+
+        :http ->
+          with {:ok, timeout} <- remaining_timeout(deadline) do
+            Client.list_protocol_skills(source,
+              view: :always,
+              max_skills: @max_always_skills,
+              timeout: timeout
+            )
+          end
+
+        {:error, code} ->
+          {:error, {:skill_protocol, code}}
+      end
+    end
+  end
+
   def search(agent_id, snapshot, source_id, query, opts \\ []) do
     with {:ok, source} <- source(agent_id, source_id),
          {:ok, %{data: descriptors, next_cursor: cursor}} <-
            Client.search_protocol_skills(source, query, opts) do
+      readable = SkillReader.readable_locators(snapshot)
+
       results =
         source.id
         |> SkillCatalog.remote_entries(descriptors)
         |> Enum.filter(&(&1.enabled and &1.prompt_visible))
         |> Enum.map(fn entry ->
-          readable = readable?(entry, snapshot)
-
           %{
             source_authority: "backplane",
             source_id: entry.source_id,
@@ -59,8 +78,7 @@ defmodule Synapsis.Backplane.SkillDiscovery do
             name: entry.name,
             description: entry.description,
             locator: entry.locator,
-            readable: readable,
-            assignment_required: not readable
+            readable: MapSet.member?(readable, entry.locator)
           }
         end)
 
@@ -129,10 +147,6 @@ defmodule Synapsis.Backplane.SkillDiscovery do
     else
       _ -> {:error, :source_unavailable}
     end
-  end
-
-  defp readable?(entry, snapshot) do
-    match?({:ok, _}, SkillReader.select(snapshot, entry.locator))
   end
 
   defp error_code({:skill_protocol, code}) when is_atom(code), do: code

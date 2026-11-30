@@ -40,6 +40,7 @@ defmodule Synapsis.Agent.ContextBuilder do
     * `:workspace_path` — trusted Agent workspace for Markdown configuration
     * `:memory_context` — false to omit USER.md and MEMORY.md for child or shared conversations
     * `:bootstrap_context` — include pending BOOTSTRAP.md on a direct, private operator turn
+    * `:assistant_identity` — false when the caller adds the current identity to a cached prompt
 
   """
   @spec build_system_prompt(atom(), keyword()) :: String.t()
@@ -62,10 +63,22 @@ defmodule Synapsis.Agent.ContextBuilder do
       {:agent, load_agent_context(agent_id)}
     ]
 
-    layers
-    |> Enum.reject(fn {_key, val} -> is_nil(val) or val == "" end)
-    |> Enum.map(fn {key, content} -> wrap_layer(key, content) end)
-    |> Enum.join("\n\n")
+    prompt =
+      layers
+      |> Enum.reject(fn {_key, val} -> is_nil(val) or val == "" end)
+      |> Enum.map(fn {key, content} -> wrap_layer(key, content) end)
+      |> Enum.join("\n\n")
+
+    if Keyword.get(opts, :assistant_identity, true) do
+      with_assistant_identity(
+        prompt,
+        Map.get(agent_config, :assistant_name) || Map.get(agent_config, "assistant_name") ||
+          Map.get(agent_config, :label),
+        Map.get(agent_config, :assistant_profile) || Map.get(agent_config, "assistant_profile")
+      )
+    else
+      prompt
+    end
   end
 
   @doc "Load the configured Agent workspace files for this turn, respecting private context."
@@ -137,6 +150,26 @@ defmodule Synapsis.Agent.ContextBuilder do
         nil
     end
   end
+
+  @doc "Add the configured profile and name to the assistant's system context."
+  def with_assistant_identity(prompt, name, profile) do
+    [prompt, assistant_profile_context(profile), assistant_name_context(name)]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("\n\n")
+  end
+
+  defp assistant_profile_context(profile) when is_binary(profile) and profile != "" do
+    "Use this configured profile as context about yourself:\n<assistant_profile>\n#{profile}\n</assistant_profile>"
+  end
+
+  defp assistant_profile_context(_profile), do: nil
+
+  defp assistant_name_context(name) when is_binary(name) and name != "" do
+    "Your configured name is #{inspect(name, printable_limit: :infinity)}. " <>
+      "Use this name when referring to yourself, even if other context mentions a different assistant name."
+  end
+
+  defp assistant_name_context(_name), do: nil
 
   @doc """
   Assemble the context injection payload for spawning a Code Agent.
@@ -425,7 +458,9 @@ defmodule Synapsis.Agent.ContextBuilder do
     discovery_ids = Enum.map(discovery.sources, & &1.id) ++ Map.keys(discovery.errors)
 
     catalog =
-      Enum.reject(catalog, &(&1.authority == :backplane and &1.source_id in discovery_ids))
+      Enum.reject(catalog, fn entry ->
+        entry.authority == :backplane and (is_nil(entry.body) or entry.source_id in discovery_ids)
+      end)
 
     if catalog == [] do
       nil
@@ -446,7 +481,7 @@ defmodule Synapsis.Agent.ContextBuilder do
     case agent[:remote_skill_discovery] do
       %{sources: sources, errors: errors} when sources != [] or map_size(errors) > 0 ->
         guidance =
-          "For the skills this Agent can use now, call synapsis::skills_search with query=\"*\" and omit source_id. To discover other skills, search Backplane sources with source_id. Read only assigned results with their exact locator. Unassigned results require the user to assign the skill in Agent settings."
+          "For the skills this Agent can use now, call synapsis::skills_search with query=\"*\" and omit source_id. To discover other skills, search Backplane sources with source_id. Read available results using their exact locator."
 
         compact? = agent_type == :voice and "synapsis::skills_search" in (agent[:tools] || [])
 
@@ -461,7 +496,7 @@ defmodule Synapsis.Agent.ContextBuilder do
                 |> Enum.filter(&(&1.enabled and &1.prompt_visible))
                 |> Enum.map_join(", ", & &1.name)
 
-              if names == "", do: title, else: title <> "\nAssigned skills: " <> names
+              if names == "", do: title, else: title <> "\nAvailable skills: " <> names
             else
               title
             end

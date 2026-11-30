@@ -2,7 +2,7 @@ defmodule Synapsis.Agent.Tools.Web.Search do
   @moduledoc """
   Selected host search contracts using the public native Web adapter boundary.
 
-  Agent configuration selects the generic provider. Dedicated contracts retain
+  Host configuration selects the generic provider. Dedicated contracts retain
   Tavily and Firecrawl options and results. Descriptors contain configuration
   references only; existing credentials are resolved inside each effect. The
   original query and arguments remain native invocation and history data.
@@ -13,13 +13,13 @@ defmodule Synapsis.Agent.Tools.Web.Search do
   alias Backplane.AgentRuntime.Codex.{Session, Web}
   alias Synapsis.Agent.Tools.CatalogBinding
   alias Synapsis.Agent.Tools.Web.Unavailable
-  alias Synapsis.{AgentConfig, AgentConfigs, Credentials}
+  alias Synapsis.{BuiltInTools, Credentials}
 
   @generic "synapsis::web_search"
   @tavily "synapsis::tavily_search"
   @firecrawl "synapsis::firecrawl_search"
   @names [@generic, @tavily, @firecrawl]
-  @keys ~w(identity agent_id agent_name tool_name config fingerprint session_binding)a
+  @keys ~w(identity tool_name config session_binding)a
   @native_keys ~w(interact effect_deadline append_feedback emit catalog_snapshot stage_catalog
     request_new_context nested_dispatch nested_submit register_cancellation register_code_mode cancellation_coordinator resource_owner_pid goal goal_binding)a
   @config_keys ~w(provider credential_id base_url timeout_ms cache_ttl_ms count mode)
@@ -30,13 +30,11 @@ defmodule Synapsis.Agent.Tools.Web.Search do
   def names, do: @names
   def permission_level(name) when name in @names, do: :read
 
-  def configured?(agent, name), do: match?({:ok, _, _}, prepare_configuration(agent, name))
-
-  def bundles(context, identity, authority, selection, binding) do
+  def bundles(_context, identity, authority, selection, binding) do
     selected = Enum.filter(@names, &(&1 in selection))
 
     with true <- Enum.all?(selected, &(&1 in authority.grants)),
-         {:ok, descriptors} <- descriptors(context, identity, selected, binding) do
+         {:ok, descriptors} <- descriptors(identity, selected, binding) do
       if descriptors == [] do
         {:ok, []}
       else
@@ -64,7 +62,7 @@ defmodule Synapsis.Agent.Tools.Web.Search do
         :crypto.hash(
           :sha256,
           :erlang.term_to_binary(
-            {context.agent_id, context.tool_name, config.provider, arguments},
+            {identity, context.tool_name, config.provider, arguments},
             [:deterministic]
           )
         )
@@ -194,20 +192,15 @@ defmodule Synapsis.Agent.Tools.Web.Search do
     end
   end
 
-  defp descriptors(_context, _identity, [], _binding), do: {:ok, []}
-
-  defp descriptors(context, identity, selected, binding) do
+  defp descriptors(identity, selected, binding) do
     descriptors =
       Enum.map(selected, fn name ->
-        case prepare_configuration(context.agent[:name], name) do
-          {:ok, agent, config} ->
+        case prepare_configuration(name) do
+          {:ok, config} ->
             trusted = %{
               identity: identity,
-              agent_id: agent.id,
-              agent_name: agent.name,
               tool_name: name,
               config: config,
-              fingerprint: fingerprint(agent, name, config),
               session_binding: binding
             }
 
@@ -239,10 +232,8 @@ defmodule Synapsis.Agent.Tools.Web.Search do
          :ok <-
            CatalogBinding.host(context, operation, __MODULE__, 1, @native_keys, context.identity),
          {:ok, _} <- Session.validate(context.session_binding, operation),
-         {:ok, agent, config} <- configuration(context.agent_name, context.tool_name),
-         true <-
-           agent.id === context.agent_id and config === context.config and
-             fingerprint(agent, context.tool_name, config) === context.fingerprint,
+         {:ok, config} <- configuration(context.tool_name),
+         true <- config === context.config,
          {:ok, arguments} <-
            InputSchema.validate(schema(context.tool_name, config), operation.arguments) do
       {:ok, arguments, config}
@@ -253,8 +244,8 @@ defmodule Synapsis.Agent.Tools.Web.Search do
     end
   end
 
-  defp prepare_configuration(agent, name) do
-    with {:ok, _, config} = ready <- configuration(agent, name) do
+  defp prepare_configuration(name) do
+    with {:ok, config} = ready <- configuration(name) do
       case config.credential_id do
         nil ->
           ready
@@ -271,12 +262,11 @@ defmodule Synapsis.Agent.Tools.Web.Search do
     end
   end
 
-  defp configuration(agent_name, name) when is_binary(agent_name),
-    do: configuration(AgentConfigs.get_by_name(agent_name), name)
+  defp configuration(name) do
+    settings = BuiltInTools.get()
 
-  defp configuration(%AgentConfig{enabled: true, config: config} = agent, name)
-       when is_map(config) do
-    with raw when is_map(raw) <- config[config_key(name)],
+    with raw when is_map(raw) <- search_settings(name, settings),
+         {citation_hosts, raw} = Map.pop(raw, "citation_allowed_hosts"),
          true <-
            Map.keys(raw) --
              (@config_keys ++
@@ -291,19 +281,33 @@ defmodule Synapsis.Agent.Tools.Web.Search do
                  end)) == [],
          {:ok, provider} <- provider(name, raw["provider"]),
          {:ok, normalized} <- normalize_config(name, provider, raw),
-         {:ok, normalized} <- citation_config(normalized, config["web_allowed_hosts"]) do
-      {:ok, agent, normalized}
+         {:ok, normalized} <- citation_config(normalized, citation_hosts) do
+      {:ok, normalized}
     else
       _ -> unconfigured()
     end
   end
 
-  defp configuration(_, _), do: unconfigured()
+  defp search_settings(@generic, settings), do: settings["web_search"]
+
+  defp search_settings(@tavily, settings),
+    do: settings["tavily_search"] || matching_search(settings["web_search"], ["tavily"])
+
+  defp search_settings(@firecrawl, settings),
+    do:
+      settings["firecrawl_search"] ||
+        matching_search(settings["web_search"], ["firecrawl", "firecrawl-free"])
+
+  defp matching_search(%{"provider" => selected} = config, providers) do
+    if selected in providers, do: config
+  end
+
+  defp matching_search(_, _), do: nil
 
   defp unconfigured do
     failure(
       :unsupported_capability,
-      "Search requires an enabled Agent and explicit configured provider and credential reference"
+      "Configure a Web Search backend and its credential in Settings → Tools → Built in"
     )
   end
 
@@ -420,7 +424,7 @@ defmodule Synapsis.Agent.Tools.Web.Search do
          true <-
            provider in ["firecrawl-free", "parallel-free", "searxng", "duckduckgo"] or
              (provider == "ollama" and
-                not Synapsis.Provider.WebSearch.Ollama.hosted?(config.base_url) and
+                not Synapsis.Provider.WebSearch.Ollama.hosted?(config) and
                 is_nil(config.credential_id)) or
              nonempty_string?(config.credential_id),
          true <- absolute_http_url?(config.base_url),
@@ -428,7 +432,8 @@ defmodule Synapsis.Agent.Tools.Web.Search do
          true <- is_integer(config.cache_ttl_ms) and config.cache_ttl_ms in 0..@timer_limit,
          true <- is_integer(config.count) and config.count in 1..max_count(name, provider),
          true <-
-           provider == "perplexity" or config.mode in ["web", "llm-context"] do
+           provider == "perplexity" or config.mode in ["web", "llm-context"] or
+             (provider == "ollama" and config.mode == "cloud") do
       {:ok, config}
     else
       _ -> failure(:validation, "Search configuration is invalid")
@@ -481,9 +486,6 @@ defmodule Synapsis.Agent.Tools.Web.Search do
 
   defp provider(_, _), do: failure(:validation, "Search provider must be explicitly configured")
 
-  defp config_key(@generic), do: "web_search"
-  defp config_key(@tavily), do: "tavily_search"
-  defp config_key(@firecrawl), do: "firecrawl_search"
   defp base_url("perplexity"), do: "https://api.perplexity.ai"
   defp base_url("exa"), do: "https://api.exa.ai"
   defp base_url("deepseek"), do: "https://api.deepseek.com"
@@ -491,7 +493,7 @@ defmodule Synapsis.Agent.Tools.Web.Search do
   defp base_url("minimax"), do: nil
   defp base_url("parallel"), do: "https://api.parallel.ai/v1/search"
   defp base_url("parallel-free"), do: "https://search.parallel.ai/mcp"
-  defp base_url("ollama"), do: "http://127.0.0.1:11434"
+  defp base_url("ollama"), do: "https://ollama.com"
   defp base_url("gemini"), do: "https://generativelanguage.googleapis.com/v1beta"
   defp base_url("grok"), do: "https://api.x.ai/v1"
   defp base_url("searxng"), do: nil
@@ -507,13 +509,6 @@ defmodule Synapsis.Agent.Tools.Web.Search do
   defp max_count(@generic, _provider), do: 10
   defp max_count(@tavily, _provider), do: 20
   defp max_count(@firecrawl, _provider), do: 100
-
-  defp fingerprint(agent, name, config),
-    do:
-      :crypto.hash(
-        :sha256,
-        :erlang.term_to_binary({agent.id, agent.name, agent.tools, name, config}, [:deterministic])
-      )
 
   defp nonempty_string?(value),
     do: is_binary(value) and String.valid?(value) and String.trim(value) != ""

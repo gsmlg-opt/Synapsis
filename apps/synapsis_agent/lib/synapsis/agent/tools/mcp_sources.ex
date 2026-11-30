@@ -277,6 +277,8 @@ defmodule Synapsis.Agent.Tools.MCPSources do
 
   defp revision(_sources, "web::fetch"), do: {:ok, Synapsis.Agent.Tools.Web.Fetch.revision()}
 
+  defp revision(_sources, "synapsis::browser"), do: {:ok, Synapsis.Agent.Tools.Browser.revision()}
+
   defp revision(_sources, name)
        when name in ["synapsis::workspace_memory_search", "synapsis::memory_source_search"],
        do: {:ok, 2}

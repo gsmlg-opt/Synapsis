@@ -29,6 +29,30 @@ defmodule Synapsis.VoiceAgentConfigTest do
     assert Map.get(AgentConfigs.get(id), :kind) == :standard
   end
 
+  test "legacy agent TOML discards the retired read-only setting" do
+    id = Ecto.UUID.generate()
+    path = Store.file_path(:agent)
+
+    File.write!(path, """
+    [[agents]]
+    id = "#{id}"
+    name = "legacy-read-only"
+    enabled = false
+    read_only = true
+    """)
+
+    assert :ok = Store.reload(:agent)
+    assert {:ok, raw} = Store.get(:agent, id)
+    refute Map.has_key?(raw, "read_only")
+
+    agent = AgentConfigs.get(id)
+    refute Map.has_key?(agent, :read_only)
+    refute agent.enabled
+    assert {:ok, updated} = AgentConfigs.update(agent, %{assistant_name: "Legacy Agent"})
+    refute updated.enabled
+    refute File.read!(path) =~ "read_only"
+  end
+
   test "voice configuration survives create, update and TOML reload" do
     attrs = %{
       name: "voice",
@@ -49,19 +73,18 @@ defmodule Synapsis.VoiceAgentConfigTest do
     assert :ok = Store.reload(:agent)
     saved = AgentConfigs.get(agent.id)
     for {field, value} <- attrs, do: assert(Map.get(saved, field) == value)
-    assert {:ok, updated} = AgentConfigs.update(saved, %{kind: :voice, voice: "cedar"})
+    assert {:ok, updated} = AgentConfigs.update(saved, %{voice: "cedar"})
     assert :ok = Store.reload(:agent)
     assert AgentConfigs.get(agent.id) == updated
     assert {:ok, raw} = Store.get(:agent, agent.id)
-    assert raw["kind"] == "voice"
+    assert raw["kind"] == "host_voice"
     assert raw["voice_model"] == "openai/gpt-realtime"
     assert raw["host_audio_output_volume"] == 65
 
     assert {:ok, louder} = AgentConfigs.update(updated, %{browser_audio_output_volume: 180})
-    assert {:ok, switched} = AgentConfigs.update(louder, %{kind: :host_voice})
-    assert switched.browser_audio_output_volume == 180
-    assert switched.host_audio_output_volume == 65
-    assert {:error, invalid} = AgentConfigs.update(switched, %{host_audio_output_volume: 180})
+    assert louder.browser_audio_output_volume == 180
+    assert louder.host_audio_output_volume == 65
+    assert {:error, invalid} = AgentConfigs.update(louder, %{host_audio_output_volume: 180})
     assert Keyword.has_key?(invalid.errors, :host_audio_output_volume)
   end
 
@@ -152,44 +175,54 @@ defmodule Synapsis.VoiceAgentConfigTest do
         do: assert(Keyword.has_key?(changeset.errors, field))
   end
 
-  test "type changes preserve each type's separately saved model selection" do
-    assert {:ok, agent} =
-             AgentConfigs.create(%{
-               name: "switchable",
-               provider: "backplane",
-               model: "text-model"
-             })
+  test "all saved Agent types reject changes while allowing ordinary edits" do
+    kinds = [:standard, :voice, :host_voice]
 
-    assert {:ok, voice} =
-             AgentConfigs.update(agent, %{kind: "voice", voice_model: "openai/gpt-realtime"})
+    for kind <- kinds do
+      assert {:ok, agent} =
+               AgentConfigs.create(%{
+                 name: "immutable-#{kind}",
+                 kind: kind,
+                 provider: "backplane",
+                 voice_model: "openai/gpt-realtime"
+               })
 
-    assert voice.model == "text-model"
-    assert {:ok, standard} = AgentConfigs.update(voice, %{kind: "standard"})
-    assert standard.voice_model == "openai/gpt-realtime"
-    assert standard.model == "text-model"
+      for other <- kinds -- [kind] do
+        assert {:error, changeset} =
+                 AgentConfigs.update(agent, %{"kind" => to_string(other), "label" => "Changed"})
+
+        assert changeset.errors[:kind] == {"cannot be changed", []}
+        assert AgentConfigs.get(agent.id) == agent
+      end
+
+      assert {:ok, updated} = AgentConfigs.update(agent, %{kind: kind, label: "Updated"})
+      assert updated.kind == kind
+      assert updated.label == "Updated"
+    end
   end
 
   test "voice kinds select their own endpoint and preserve the other profile" do
-    assert {:ok, voice} =
-             AgentConfigs.create(%{
-               name: "browser-voice",
-               kind: :voice,
-               provider: "backplane",
-               voice_model: "openai/gpt-realtime",
-               audio_mode: "host",
-               host_audio_input_device: "host-mic",
-               browser_audio_input_device: "web-mic"
-             })
+    for {kind, provided_mode, mode} <- [
+          {:voice, "host", "browser"},
+          {:host_voice, "browser", "host"}
+        ] do
+      assert {:ok, agent} =
+               AgentConfigs.create(%{
+                 name: "audio-#{kind}",
+                 kind: kind,
+                 provider: "backplane",
+                 voice_model: "openai/gpt-realtime",
+                 audio_mode: provided_mode,
+                 host_audio_input_device: "host-mic",
+                 browser_audio_input_device: "web-mic"
+               })
 
-    assert AgentConfig.voice?(voice)
-    refute AgentConfig.host?(voice)
-    assert voice.audio_mode == "browser"
-    assert {:ok, host} = AgentConfigs.update(voice, %{kind: :host_voice})
-    assert AgentConfig.voice?(host)
-    assert AgentConfig.host?(host)
-    assert host.audio_mode == "host"
-    assert host.host_audio_input_device == "host-mic"
-    assert host.browser_audio_input_device == "web-mic"
+      assert AgentConfig.voice?(agent)
+      assert AgentConfig.host?(agent) == (kind == :host_voice)
+      assert agent.audio_mode == mode
+      assert agent.host_audio_input_device == "host-mic"
+      assert agent.browser_audio_input_device == "web-mic"
+    end
   end
 
   test "Device Voice Agent uniqueness includes disabled configurations and concurrent creation" do
@@ -216,6 +249,26 @@ defmodule Synapsis.VoiceAgentConfigTest do
     assert {:error, changeset} = AgentConfigs.update(voice, %{kind: :host_voice})
     assert Keyword.has_key?(changeset.errors, :kind)
     assert AgentConfigs.get(voice.id).kind == :voice
+  end
+
+  test "direct config writes and reloads reject type changes for the same ID" do
+    assert {:ok, agent} = AgentConfigs.create(%{name: "immutable"})
+    assert {:ok, raw} = Store.get(:agent, agent.id)
+    changed = Map.put(raw, "kind", "voice")
+    original = File.read!(Store.file_path(:agent))
+
+    assert {:error, :immutable_agent_kind} = Store.put(:agent, changed)
+
+    assert {:error, :immutable_agent_kind} =
+             Store.merge_existing(:agent, agent.id, %{"kind" => "voice"})
+
+    assert File.read!(Store.file_path(:agent)) == original
+    assert {:ok, imported} = Formata.encode(%{"agents" => [changed]}, :toml)
+    File.write!(Store.file_path(:agent), imported)
+    assert {:error, {:invalid_entry, :immutable_agent_kind}} = Store.reload(:agent)
+    assert AgentConfigs.get(agent.id) == agent
+    File.write!(Store.file_path(:agent), original)
+    assert :ok = Store.reload(:agent)
   end
 
   test "direct config writes and TOML imports cannot add a second Device Voice Agent" do

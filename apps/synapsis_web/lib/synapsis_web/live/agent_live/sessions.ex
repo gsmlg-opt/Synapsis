@@ -3,7 +3,10 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   use SynapsisWeb, {:live_view, log: false}
   require Logger
 
+  import SynapsisWeb.AgentLive.Components, only: [agent_portrait: 1]
+
   alias Synapsis.{ContextWindow, Image, Providers, Sessions, VoiceSession}
+  alias Synapsis.Agent.ModelOptions
   alias Synapsis.Agent.Tools.Approval
   alias Synapsis.Session.{InputContext, PendingInputStore, Worker}
   alias SynapsisServer.VoiceImageController
@@ -31,6 +34,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
        configured_models: Providers.configured_models(),
        provider_configured: provider_configured?,
        sessions: [],
+       archived_sessions: [],
        current_session: nil,
        messages: [],
        branch_prompt: nil,
@@ -61,7 +65,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   @impl true
   def handle_params(%{"session_id" => session_id} = params, _uri, socket) do
     agent_id = params["agent_id"] || socket.assigns.agent_id
-    sessions = load_sessions(agent_id)
+    socket = load_sessions(socket, agent_id)
 
     # Unsubscribe from previous session
     if old = socket.assigns.current_session do
@@ -100,8 +104,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
         {:noreply,
          assign(socket,
            agent_id: agent_id,
-           sessions: sessions,
            current_session: session,
+           delete_session: nil,
            rename_session: nil,
            rename_error: nil,
            session_access: Synapsis.Tool.Permission.session_config(session.id),
@@ -145,7 +149,6 @@ defmodule SynapsisWeb.AgentLive.Sessions do
          socket
          |> assign(
            agent_id: agent_id,
-           sessions: sessions,
            current_session: nil,
            messages: [],
            queued_inputs: [],
@@ -179,7 +182,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   end
 
   defp show_session_list(agent_id, _uri, socket) do
-    sessions = load_sessions(agent_id)
+    socket = load_sessions(socket, agent_id)
 
     if old = socket.assigns.current_session do
       Phoenix.PubSub.unsubscribe(Synapsis.PubSub, "session:#{old.id}")
@@ -188,8 +191,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     {:noreply,
      assign(socket,
        agent_id: agent_id,
-       sessions: sessions,
        current_session: nil,
+       delete_session: nil,
        rename_session: nil,
        rename_error: nil,
        messages: [],
@@ -348,8 +351,9 @@ defmodule SynapsisWeb.AgentLive.Sessions do
 
   defp chat_event("chat.action", %{"action" => "switch_model"} = params, socket) do
     session = socket.assigns.current_session
-    models = Providers.configured_models()
-    socket = assign(socket, :configured_models, models)
+    catalog = Providers.configured_models()
+    socket = assign(socket, :configured_models, catalog)
+    models = ModelOptions.choices(socket.assigns.agent_config, catalog)
 
     model = Enum.find(models, &(&1.id == params["model_id"]))
 
@@ -609,8 +613,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
             do: "New session created. Check it to confirm whether the message was sent.",
             else: "New session created. Could not send the message."
 
-        {%{status: "error", message: message},
-         assign(socket, :sessions, load_sessions(socket.assigns.agent_id))}
+        {%{status: "error", message: message}, load_sessions(socket, socket.assigns.agent_id)}
     end
   end
 
@@ -771,7 +774,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   end
 
   defp handle_session_event("edit_session_title", %{"id" => session_id}, socket) do
-    session = Enum.find(socket.assigns.sessions, &(&1.id == session_id))
+    session = sidebar_session(socket, session_id)
     {:noreply, assign(socket, rename_session: session, rename_error: nil)}
   end
 
@@ -805,7 +808,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
       {:noreply,
        socket
        |> assign(rename_session: nil, rename_error: nil)
-       |> assign(:sessions, load_sessions(socket.assigns.agent_id))}
+       |> load_sessions(socket.assigns.agent_id)}
     else
       false ->
         {:noreply, assign(socket, :rename_error, "Enter a title from 1 to 500 characters.")}
@@ -817,22 +820,54 @@ defmodule SynapsisWeb.AgentLive.Sessions do
 
   defp handle_session_event("rename_session", _params, socket), do: {:noreply, socket}
 
+  defp handle_session_event("fork_session", %{"id" => session_id}, socket) do
+    with %Synapsis.Session{} <- sidebar_session(socket, session_id),
+         {:ok, branch} <- Sessions.fork(session_id) do
+      {:noreply, push_patch(socket, to: ~p"/agent/agents/#{branch.agent}/sessions/#{branch.id}")}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not fork the session")}
+    end
+  end
+
+  defp handle_session_event(event, %{"id" => session_id}, socket)
+       when event in ~w(archive_session restore_session) do
+    archived? = event == "archive_session"
+    agent_id = socket.assigns.agent_id
+
+    with %Synapsis.Session{} = session <- sidebar_session(socket, session_id),
+         :ok <- Sessions.set_archived(session, archived?) do
+      if archived? and match?(%{id: ^session_id}, socket.assigns.current_session) do
+        {:noreply, push_navigate(socket, to: ~p"/agent/agents/#{agent_id}/sessions")}
+      else
+        {:noreply, load_sessions(socket, agent_id)}
+      end
+    else
+      _ ->
+        message =
+          if archived?, do: "Could not archive the session", else: "Could not restore the session"
+
+        {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
   defp handle_session_event("confirm_delete_session", %{"id" => session_id}, socket) do
-    delete_session = Enum.find(socket.assigns.sessions, &(&1.id == session_id))
-    {:noreply, assign(socket, :delete_session, delete_session)}
+    {:noreply, assign(socket, :delete_session, sidebar_session(socket, session_id))}
   end
 
   defp handle_session_event("cancel_delete_session", _params, socket) do
     {:noreply, assign(socket, :delete_session, nil)}
   end
 
-  defp handle_session_event("delete_session", %{"id" => session_id}, socket) do
+  defp handle_session_event(
+         "delete_session",
+         %{"id" => session_id},
+         %{assigns: %{delete_session: %{id: session_id}}} = socket
+       ) do
     agent_id = socket.assigns.agent_id
 
     case Sessions.delete(session_id) do
       {:ok, _session_id} ->
-        sessions = Enum.reject(socket.assigns.sessions, &(&1.id == session_id))
-        socket = assign(socket, sessions: sessions, delete_session: nil)
+        socket = socket |> assign(:delete_session, nil) |> load_sessions(agent_id)
 
         if socket.assigns.current_session && socket.assigns.current_session.id == session_id do
           {:noreply,
@@ -843,11 +878,10 @@ defmodule SynapsisWeb.AgentLive.Sessions do
         end
 
       {:error, :not_found} ->
-        sessions = Enum.reject(socket.assigns.sessions, &(&1.id == session_id))
-
         {:noreply,
          socket
-         |> assign(sessions: sessions, delete_session: nil)
+         |> assign(:delete_session, nil)
+         |> load_sessions(agent_id)
          |> put_flash(:error, "Session not found")}
 
       {:error, reason} ->
@@ -859,6 +893,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
          |> put_flash(:error, "Failed to delete session")}
     end
   end
+
+  defp handle_session_event("delete_session", _params, socket), do: {:noreply, socket}
 
   defp handle_session_event("cancel_stream", _params, socket) do
     if session = socket.assigns.current_session do
@@ -1116,7 +1152,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     {:noreply,
      socket
      |> update(:current_session, update_title)
-     |> update(:sessions, &Enum.map(&1, update_title))}
+     |> update(:sessions, &Enum.map(&1, update_title))
+     |> update(:archived_sessions, &Enum.map(&1, update_title))}
   end
 
   def handle_info({"text_delta", %{reply_presentation: presentation, text: text}}, socket)
@@ -1297,9 +1334,9 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     {:noreply,
      socket
      |> clear_transient_generation()
+     |> load_sessions(name)
      |> assign(
        messages: messages,
-       sessions: load_sessions(name),
        session_status: "idle",
        awaiting_session_idle: awaiting_session_idle
      )}
@@ -1431,9 +1468,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
           </div>
 
           <div class="mt-3 flex items-center gap-3 min-w-0">
-            <div class="h-10 w-10 rounded-md bg-primary-container text-on-primary-container flex items-center justify-center shrink-0">
-              <.dm_mdi name={@agent_config.icon || "robot-happy-outline"} class="w-5 h-5" />
-            </div>
+            <.agent_portrait src={@agent_config.portrait} class="size-10" />
             <div class="min-w-0">
               <h2 class="text-sm font-semibold truncate">
                 {agent_display_name(@agent_config, @agent_id)}
@@ -1463,19 +1498,38 @@ defmodule SynapsisWeb.AgentLive.Sessions do
         </div>
 
         <%!-- Session list --%>
-        <div class="px-4 py-2 border-b border-outline-variant flex items-center justify-between text-xs text-on-surface-variant">
-          <span>Sessions</span>
-          <span class="font-mono">{length(@sessions)}</span>
-        </div>
-        <nav class="flex-1 overflow-y-auto p-2 space-y-1" aria-label="Agent sessions">
+        <h2 class="px-3 pt-3 pb-2 text-xs font-bold tracking-widest text-on-surface-variant uppercase">
+          Sessions
+        </h2>
+        <nav class="flex-1 space-y-0.5 overflow-y-auto pr-6 pb-2 pl-1" aria-label="Agent sessions">
           <.session_list_item
             :for={session <- @sessions}
             session={session}
             active={@current_session != nil && session.id == @current_session.id}
-            deletable={@agent_config.kind != :host_voice and not Sessions.host_voice?(session)}
+            manageable={@agent_config.kind != :host_voice and not Sessions.host_voice?(session)}
           />
+          <details
+            :if={@archived_sessions != []}
+            id="archived-sessions"
+            open={
+              @current_session != nil &&
+                Enum.any?(@archived_sessions, &(&1.id == @current_session.id))
+            }
+            class="mt-2 border-t border-outline-variant pt-1"
+          >
+            <summary class="cursor-pointer px-3 py-2 text-xs text-on-surface-variant">
+              Archived sessions
+            </summary>
+            <.session_list_item
+              :for={session <- @archived_sessions}
+              session={session}
+              active={@current_session != nil && session.id == @current_session.id}
+              manageable={@agent_config.kind != :host_voice and not Sessions.host_voice?(session)}
+              archived
+            />
+          </details>
           <.empty_state
-            :if={@sessions == []}
+            :if={@sessions == [] and @archived_sessions == []}
             icon="chat-outline"
             title="No sessions"
             description="Create a new session to get started"
@@ -1493,10 +1547,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
             class="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-outline-variant bg-surface-container-low py-2 pl-14 pr-3 md:px-4"
           >
             <div class="flex min-w-0 flex-1 basis-48 items-center gap-2">
-              <.dm_mdi
-                name={@agent_config.icon || "robot-happy-outline"}
-                class="w-5 h-5 text-primary shrink-0"
-              />
+              <.agent_portrait src={@agent_config.portrait} class="size-8" />
               <div class="min-w-0">
                 <h2 class="font-medium text-sm truncate">{session_title(@current_session)}</h2>
                 <div class="text-xs text-on-surface-variant">
@@ -1569,7 +1620,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
             admission={@react_chat_initial.admission}
             label={@react_chat_initial.metadata.assistantLabel}
             hook="SynapsisReactChat"
-            class="synapsis-react-chat flex min-h-0 flex-1 flex-col"
+            class="synapsis-react-chat synapsis-session-chat flex min-h-0 flex-1 flex-col"
           />
 
           <%!-- Status bar --%>
@@ -1838,9 +1889,17 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   defp host_history?(assigns),
     do: Sessions.host_history?(assigns.current_session, assigns.agent_config)
 
-  defp load_sessions(agent_name) do
-    {:ok, sessions} = Sessions.list(agent_name, limit: 50)
-    sessions
+  defp load_sessions(socket, agent_name) do
+    case Sessions.list_sidebar(agent_name, 50) do
+      {:ok, active, archived} -> assign(socket, sessions: active, archived_sessions: archived)
+      {:error, _} -> assign(socket, sessions: [], archived_sessions: [])
+    end
+  end
+
+  defp sidebar_session(socket, id) do
+    Enum.find(socket.assigns.sessions ++ socket.assigns.archived_sessions, fn session ->
+      session.id == id and not Sessions.host_voice?(session)
+    end)
   end
 
   defp session_title(%{title: title}) when is_binary(title) and title != "", do: title
@@ -1850,6 +1909,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   end
 
   defp session_title(_session), do: "this session"
+
+  defp agent_display_name(%{assistant_name: name}, _agent_id) when name not in [nil, ""], do: name
 
   defp agent_display_name(agent_config, agent_id) do
     base =

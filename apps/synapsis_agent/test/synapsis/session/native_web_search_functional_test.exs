@@ -50,13 +50,14 @@ defmodule Synapsis.Session.NativeWebSearchFunctionalTest do
     common = %{"credential_id" => credential.id, "timeout_ms" => 5_000}
 
     config =
-      harness.agent_config.config
-      |> Map.put("web_search", Map.merge(common, %{"provider" => "brave", "base_url" => base}))
-      |> Map.put("tavily_search", Map.put(common, "base_url", base <> "/tavily"))
-      |> Map.put("firecrawl_search", Map.put(common, "base_url", base <> "/ignored"))
+      %{
+        "web_search" => Map.merge(common, %{"provider" => "brave", "base_url" => base}),
+        "tavily_search" => Map.put(common, "base_url", base <> "/tavily"),
+        "firecrawl_search" => Map.put(common, "base_url", base <> "/ignored")
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: @names, config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: @names})
 
     calls = calls()
     install_provider(harness, calls)

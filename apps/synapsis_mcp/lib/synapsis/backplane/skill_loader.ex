@@ -44,6 +44,13 @@ defmodule Synapsis.Backplane.SkillLoader do
     load(entry, Map.put(context, :resource, relative))
   end
 
+  @doc "Inspect all files of a verified exact bundle for a read-only settings preview."
+  def read_bundle(connection, ref) do
+    with {:ok, client} <- client(connection, %{session_id: "settings-preview"}) do
+      Backplane.read_verified(Backplane.new!(client), ref)
+    end
+  end
+
   defp client(connection, context) do
     Client.new(
       endpoint: connection.endpoint,

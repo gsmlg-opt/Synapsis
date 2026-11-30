@@ -2,6 +2,7 @@ defmodule Synapsis.Session.Compactor do
   @moduledoc "Compacts old messages when approaching context window limit."
 
   alias Synapsis.{Message, ContextWindow}
+  alias Synapsis.Agent.ModelOptions
 
   @summary_char_cap 4_000
 
@@ -13,8 +14,12 @@ defmodule Synapsis.Session.Compactor do
         Synapsis.Providers.model_context_window(Keyword.get(opts, :provider), model)
 
     extra_tokens = Keyword.get(opts, :extra_tokens, 0)
+    threshold = ModelOptions.compact_ratio(opts[:compact_ratio])
 
-    if ContextWindow.needs_compaction?(messages, limit, extra_tokens: extra_tokens) do
+    if ContextWindow.needs_compaction?(messages, limit,
+         threshold: threshold,
+         extra_tokens: extra_tokens
+       ) do
       compact(session_id, messages)
     else
       {:ok, :no_compaction_needed}

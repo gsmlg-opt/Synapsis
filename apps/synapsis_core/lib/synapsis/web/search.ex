@@ -439,6 +439,9 @@ defmodule Synapsis.Web.Search do
         config.provider == "duckduckgo" ->
           Map.drop(identity, [:mode, :region, :safe_search])
 
+        config.provider == "ollama" and config[:mode] == "cloud" ->
+          identity
+
         config.provider in ["parallel", "parallel-free", "ollama", "grok"] ->
           Map.delete(identity, :mode)
 

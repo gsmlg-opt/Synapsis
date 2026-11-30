@@ -125,6 +125,7 @@ defmodule Synapsis.Session.Worker.Runtime do
       Synapsis.Session.Compactor.maybe_compact(data.session_id, agent[:model],
         provider: agent[:provider],
         context_window: agent[:model_context_window],
+        compact_ratio: agent[:compact_ratio],
         extra_tokens:
           Synapsis.ContextWindow.estimate_tokens(system_prompt <> content) +
             length(image_parts) * 1_000

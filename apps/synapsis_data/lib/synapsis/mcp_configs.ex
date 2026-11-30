@@ -14,11 +14,22 @@ defmodule Synapsis.MCPConfigs do
     @store_type |> Store.list() |> Enum.map(&to_struct/1) |> Enum.sort_by(& &1.name)
   end
 
-  @doc "Human-facing source name for a configured MCP server."
-  def display_name(%{provider_id: id, name: name}) when is_binary(id) do
-    case Store.get(:provider, id) do
-      {:ok, %{"name" => provider_name}} -> provider_name
-      _ -> name
+  @doc "Use the provider label for legacy generated names and the configured name otherwise."
+  def display_name(%{name: name, provider_id: id, config: %{"backplane_source_id" => source_id}})
+      when is_binary(id) and is_binary(source_id) do
+    generated = "backplane-provider-" <> id
+
+    if name in [
+         "backplane-" <> source_id,
+         generated,
+         generated <> "-" <> String.slice(source_id, 0, 8)
+       ] do
+      case Store.get(:provider, id) do
+        {:ok, %{"name" => provider_name}} -> provider_name
+        _ -> name
+      end
+    else
+      name
     end
   end
 
@@ -76,6 +87,19 @@ defmodule Synapsis.MCPConfigs do
 
   @doc "Get an MCP config by name."
   def get_by_name(name), do: Enum.find(list(), &(&1.name == name))
+
+  @doc "Validate a user-entered name for a provider-backed MCP server."
+  def validate_name(name, id) when is_binary(name) do
+    name = String.trim(name)
+
+    cond do
+      name == "" or String.length(name) > 255 -> {:error, :invalid_mcp_name}
+      Enum.any?(list(), &(&1.name == name and &1.id != id)) -> {:error, :mcp_name_taken}
+      true -> {:ok, name}
+    end
+  end
+
+  def validate_name(_name, _id), do: {:error, :invalid_mcp_name}
 
   @doc "Create an MCP config."
   def create(attrs) when is_map(attrs),

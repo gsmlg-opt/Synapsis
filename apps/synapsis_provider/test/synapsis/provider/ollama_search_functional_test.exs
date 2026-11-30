@@ -81,6 +81,26 @@ defmodule Synapsis.Provider.OllamaSearchFunctionalTest do
     assert original == %{"query" => " ordinary Ollama 雪🙂 ", "count" => 2}
   end
 
+  test "an explicitly selected cloud backend calls the hosted route on a custom endpoint", ctx do
+    selected =
+      ctx
+      |> config()
+      |> Map.merge(%{mode: "cloud", api_key: "cloud-fixture-key"})
+
+    observer = self()
+
+    Gaoxy.Test.stub(ctx.fixture, "POST", "/ordinary/api/web_search", fn conn ->
+      send(observer, {:cloud_request, Plug.Conn.get_req_header(conn, "authorization")})
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, ~s({"results":[]}))
+    end)
+
+    assert {:ok, _} = WebSearch.search(selected, %{"query" => "cloud fixture"})
+    assert_receive {:cloud_request, ["Bearer cloud-fixture-key"]}
+  end
+
   test "source default count ignores config and explicit positive numeric tokens select results",
        ctx do
     payload = %{

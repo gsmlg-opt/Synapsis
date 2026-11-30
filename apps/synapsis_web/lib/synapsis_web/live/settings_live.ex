@@ -31,7 +31,7 @@ defmodule SynapsisWeb.SettingsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <.settings_layout current_path="/settings" content_class="max-w-4xl">
+    <.settings_layout current_path="/settings">
       <h1 class="text-3xl font-bold mb-3">Appearance</h1>
       <p id="theme-description" class="text-lg text-on-surface-variant mb-8">
         Choose system theme preference: automatic, light, or dark.

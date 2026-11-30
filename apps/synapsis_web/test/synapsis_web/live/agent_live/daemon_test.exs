@@ -260,9 +260,7 @@ defmodule SynapsisWeb.AgentLive.DaemonTest do
     assert has_element?(view, "#daemon-readiness", "Ready")
     assert has_element?(view, "#active-run", "run-active")
     assert has_element?(view, "#daemon-queue-count", "2")
-    assert has_element?(view, "aside", "Daemon")
-    assert has_element?(view, "#agent-mobile-nav", "Daemon")
-    assert has_element?(view, "#agent-mobile-nav a[href='/agent/daemon']")
+    assert has_element?(view, "[data-testid='agent-layout'] #agent-daemon-console")
   end
 
   test "renders imported Backplane capability counts without local-only records", %{conn: conn} do

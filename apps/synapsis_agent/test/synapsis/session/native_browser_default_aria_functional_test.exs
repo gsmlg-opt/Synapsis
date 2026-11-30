@@ -12,20 +12,17 @@ defmodule Synapsis.Session.NativeBrowserDefaultAriaFunctionalTest do
   @name "synapsis::browser"
   @ids ~w(default-start default-open default-ready default-capture default-repeat default-act default-proof)
 
-  test "missing browser configuration fails before recording a native run", %{tmp_dir: root} do
-    harness = browser_harness(root)
-
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{
-               config: harness.agent_config.config
-             })
+  test "a selected Browser without Agent configuration allows ordinary chat", %{tmp_dir: root} do
+    harness = SessionHarness.setup_session!(tmp_dir: root, tool_name: @name, scenario: :success)
+    on_exit(fn -> SessionHarness.cleanup!(harness) end)
+    refute Map.has_key?(harness.agent_config.config, "browser")
 
     SessionHarness.subscribe!(harness.session.id)
     SessionHarness.ensure_running!(harness.session.id)
     assert :ok = Worker.send_message(harness.session.id, "Start the conversation")
-    assert_receive {:run_event, %{type: "session.failed", payload: payload}}, 5_000
-    assert payload["message"] =~ "Browser requires"
-    assert {:ok, %{entries: []}} = Synapsis.Agent.Runtime.RunInventory.load(harness.session.id)
+    assert_receive {:run_event, %{type: "session.completed"}}, 10_000
+    assert [request] = Agent.get(harness.counter, & &1.provider_requests)
+    assert Enum.any?(request["tools"], &(&1["name"] == ToolName.encode(@name)))
   end
 
   test "default page-wide refs drive real native actions, provider history, Concord and ordinary Worker replay",

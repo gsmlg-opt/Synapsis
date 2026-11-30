@@ -1,13 +1,25 @@
 defmodule SynapsisWeb.ReactFormEvents do
   @moduledoc "Adapts typed React Form events to existing LiveView business handlers."
 
-  defmacro __using__(_opts) do
-    quote do
+  defmacro __using__(opts) do
+    include_submitter? = Keyword.get(opts, :submitter, false)
+
+    quote bind_quoted: [include_submitter?: include_submitter?] do
       on_mount SynapsisWeb.ReactFormEvents
+      @include_react_submitter include_submitter?
 
       @impl true
-      def handle_event(event, %{"id" => id, "values" => values, "revision" => revision}, socket)
+      def handle_event(
+            event,
+            %{"id" => id, "values" => values, "revision" => revision} = payload,
+            socket
+          )
           when is_binary(id) and is_map(values) and is_integer(revision) do
+        values =
+          if @include_react_submitter,
+            do: Map.put(values, "_submitter", payload["submitter"]),
+            else: values
+
         SynapsisWeb.ReactFormEvents.dispatch(__MODULE__, event, id, values, revision, socket)
       end
     end
@@ -27,7 +39,8 @@ defmodule SynapsisWeb.ReactFormEvents do
     socket =
       socket
       |> Phoenix.Component.assign(
-        react_form_drafts: Map.put(socket.assigns.react_form_drafts, form_id, values),
+        react_form_drafts:
+          Map.put(socket.assigns.react_form_drafts, form_id, Map.delete(values, "_submitter")),
         react_form_mounts: Map.put(socket.assigns.react_form_mounts, form_id, id)
       )
       |> Phoenix.LiveView.clear_flash(:error)

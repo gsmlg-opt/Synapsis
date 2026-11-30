@@ -62,6 +62,17 @@ defmodule Synapsis.Session.ModelContextTest do
     assert {:ok, :no_compaction_needed} =
              Compactor.maybe_compact(id, "same-model", provider: large.name)
 
+    assert {:ok, :no_compaction_needed} =
+             Compactor.maybe_compact(id, "same-model", context_window: 16_000)
+
+    assert {:ok, %{removed: 4, kept: 10}} =
+             Compactor.maybe_compact(id, "same-model",
+               context_window: 16_000,
+               compact_ratio: 0.85
+             )
+
+    :ok = Message.persist_list(id, messages)
+
     assert {:ok, %{removed: 4, kept: 10}} =
              Compactor.maybe_compact(id, "same-model", provider: small.name)
   end

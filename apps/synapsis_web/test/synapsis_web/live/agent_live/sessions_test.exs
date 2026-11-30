@@ -104,7 +104,7 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
              "aside button[phx-click='create_session']:not([disabled])"
            )
 
-    {:ok, editor, _} = live(conn, ~p"/agent/agents/#{agent.name}/config")
+    {:ok, editor, _} = live(conn, ~p"/agent/agents/#{agent.name}/config/model")
 
     SynapsisWeb.ReactFormHelpers.react_form_submit(editor, "agent-config-form", %{
       "agent" => %{"provider" => provider.name, "model" => model.model}
@@ -256,6 +256,53 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
       assert updated.provider == provider.name
       assert AgentConfigs.get_by_name(agent.name).model == first.model
       assert chat_snapshot(view).metadata.model.value == second.id
+    end
+
+    test "the session picker offers the Agent's primary and named backup models", %{conn: conn} do
+      {:ok, provider} =
+        Synapsis.Providers.create(%{
+          name: "agent-choice-provider",
+          type: "openai",
+          config: %{"model_catalog_migrated" => true}
+        })
+
+      {:ok, primary} = Synapsis.Models.create(%{provider_id: provider.id, model: "primary"})
+      {:ok, backup} = Synapsis.Models.create(%{provider_id: provider.id, model: "backup"})
+      {:ok, other} = Synapsis.Models.create(%{provider_id: provider.id, model: "other"})
+
+      {:ok, agent} =
+        AgentConfigs.create(%{
+          name: "scoped-models",
+          provider: provider.name,
+          model: primary.model,
+          config: %{
+            "model_options" => %{
+              "context_window" => 64_000,
+              "backups" => [
+                %{
+                  "model_id" => backup.id,
+                  "name" => "Fast review",
+                  "context_window" => 32_000,
+                  "reasoning_effort" => "low"
+                }
+              ]
+            }
+          }
+        })
+
+      {:ok, session} = Sessions.create("__global__", %{agent: agent.name})
+      {:ok, view, _} = live(conn, ~p"/agent/agents/#{agent.name}/sessions/#{session.id}")
+
+      assert [
+               %{id: primary_id, context_window: 64_000},
+               %{id: backup_id, name: "Fast review", context_window: 32_000}
+             ] =
+               chat_snapshot(view).metadata.model.choices
+
+      assert {primary_id, backup_id} == {primary.id, backup.id}
+      assert %{status: "error"} = choose_model(view, other.id)
+      assert %{status: "ok"} = choose_model(view, backup.id)
+      assert {:ok, %{model: "backup"}} = Sessions.get(session.id)
     end
 
     test "unavailable current model remains visible and stale choices are rejected", %{conn: conn} do
@@ -433,7 +480,25 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
 
       assert has_element?(view, "aside[data-agent-session-sidebar]", "Main Agent")
       assert has_element?(view, "nav[aria-label='Agent sessions']")
-      assert has_element?(view, "div[data-session-row='#{session.id}'][aria-current='page']")
+      assert has_element?(view, "[data-session-row='#{session.id}'] button[aria-current='page']")
+
+      assert has_element?(
+               view,
+               "[data-session-row='#{session.id}'] button[phx-click='switch_session']",
+               "Untitled session"
+             )
+
+      assert has_element?(
+               view,
+               "[data-session-row='#{session.id}'] button[popovertarget='session-actions-#{session.id}']"
+             )
+
+      assert has_element?(view, "#session-actions-#{session.id}[role='menu'][popover='auto']")
+
+      for label <- ~w(Rename Fork Archive Delete) do
+        assert has_element?(view, "#session-actions-#{session.id} [role='menuitem']", label)
+      end
+
       assert html =~ "Sessions"
       assert html =~ "New Session"
       refute has_element?(view, "div[data-session-row='#{session.id}']", "anthropic/test")
@@ -471,6 +536,55 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
       assert session.provider == "openai"
       assert session.model == "gpt-4.1"
       assert_patch(view, ~p"/agent/agents/#{agent.name}/sessions/#{session.id}")
+    end
+
+    test "session actions rename, fork and restore archived history", %{conn: conn} do
+      {:ok, session} =
+        Sessions.create("main", %{provider: "anthropic", model: "test", title: "Original title"})
+
+      on_exit(fn -> Sessions.delete(session.id) end)
+
+      assert {:ok, _} =
+               Synapsis.Message.append(session.id, %Synapsis.Message{
+                 role: "user",
+                 parts: [%Synapsis.Part.Text{content: "Keep this message"}]
+               })
+
+      path = ~p"/agent/agents/main/sessions/#{session.id}"
+      {:ok, view, _} = live(conn, path)
+      menu = "#session-actions-#{session.id}"
+
+      view |> element("#{menu} button", "Rename") |> render_click()
+      view |> form("#rename-session-form", %{"title" => "  Renamed session  "}) |> render_submit()
+
+      assert has_element?(view, "#session-header h2", "Renamed session")
+      assert {:ok, %{title: "Renamed session"}} = Sessions.get(session.id)
+
+      view |> element("#{menu} button", "Fork") |> render_click()
+      assert [_, fork_id] = Regex.run(~r{/sessions/([^/]+)$}, assert_patch(view))
+      on_exit(fn -> Sessions.delete(fork_id) end)
+
+      assert fork_id != session.id
+      assert {:ok, %{title: "Fork of Renamed session"}} = Sessions.get(fork_id)
+      assert [%{parts: [%{content: "Keep this message"}]}] = Sessions.get_messages(fork_id)
+
+      view |> element("#{menu} button", "Archive") |> render_click()
+      assert {:ok, _} = Sessions.update_title(session.id, "Archived title")
+      {:ok, reloaded, _} = live(conn, path)
+
+      assert has_element?(
+               reloaded,
+               "#archived-sessions [data-session-row='#{session.id}']",
+               "Archived title"
+             )
+
+      refute has_element?(reloaded, "nav > [data-session-row='#{session.id}']")
+      assert [%{parts: [%{content: "Keep this message"}]}] = Sessions.get_messages(session.id)
+
+      reloaded |> element("#{menu} button", "Restore") |> render_click()
+
+      assert has_element?(reloaded, "nav > [data-session-row='#{session.id}']")
+      refute has_element?(reloaded, "#archived-sessions [data-session-row='#{session.id}']")
     end
 
     test "session delete uses an in-app confirmation modal", %{conn: conn} do
@@ -546,7 +660,12 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
       refute has_element?(view, "[data-session-agent-meta]", "anthropic/test")
       refute html =~ "Main · anthropic/test"
       refute has_element?(view, "div[data-session-row='#{session.id}']", "anthropic/test")
-      assert has_element?(view, "div[data-session-row='#{session.id}']", "Main")
+
+      assert has_element?(
+               view,
+               "div[data-session-row='#{session.id}']",
+               String.slice(session.id, 0, 8)
+             )
     end
 
     test "renders session context and current model next to status", %{conn: conn} do
@@ -1517,6 +1636,57 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
           }
         ]
       })
+    end
+
+    test "completion keeps a failed tool at its durable position before the final reply",
+         %{conn: conn} do
+      alias Synapsis.Part
+
+      {:ok, session} =
+        Sessions.create("__global__", %{provider: "anthropic", model: "test", agent: "main"})
+
+      {:ok, view, _html} = live(conn, ~p"/agent/agents/main/sessions/#{session.id}")
+      tool_id = "failed-call"
+      input = %{path: "missing.txt"}
+      error = "File not found"
+
+      send(view.pid, {"tool_use", %{tool: "file_read", tool_use_id: tool_id, input: input}})
+      send(view.pid, {"tool_result", %{tool_use_id: tool_id, content: error, is_error: true}})
+      render(view)
+
+      assert [%{tools: [%{id: ^tool_id, status: "error", result: ^error}]}] =
+               chat_snapshot(view).messages
+
+      {:ok, call} =
+        Synapsis.Message.append(session.id, %{
+          role: "assistant",
+          parts: [%Part.ToolUse{tool: "file_read", tool_use_id: tool_id, input: input}]
+        })
+
+      {:ok, _result} =
+        Synapsis.Message.append(session.id, %{
+          role: "user",
+          parts: [%Part.ToolResult{tool_use_id: tool_id, content: error, is_error: true}]
+        })
+
+      {:ok, answer} =
+        Synapsis.Message.append(session.id, %{
+          role: "assistant",
+          parts: [%Part.Text{content: "I could not read the file."}]
+        })
+
+      send(view.pid, {"done", %{}})
+      render(view)
+      call_id = call.id
+      answer_id = answer.id
+
+      assert [
+               %{
+                 id: ^call_id,
+                 metadata: %{parts: [%{id: ^tool_id, status: "error", result: ^error}]}
+               },
+               %{id: ^answer_id, content: "I could not read the file."}
+             ] = chat_snapshot(view).messages
     end
 
     test "durable tool results settle their tool card instead of rendering as user turns",

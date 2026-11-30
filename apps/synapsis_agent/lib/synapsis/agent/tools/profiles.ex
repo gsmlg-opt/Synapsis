@@ -364,12 +364,12 @@ defmodule Synapsis.Agent.Tools.Profiles do
       paired = Map.get(snapshot.issued_descriptors, "synapsis::skills_read")
 
       # Cloud bodies are read only by explicit locator. Searching a cloud-only
-      # assignment needs metadata, even when the paired reader is authorized.
+      # catalog needs metadata, even when the paired reader is authorized.
       indexable? =
-        Enum.any?(SkillReader.bindings(snapshot.skill_snapshot), fn %{entry: entry} ->
-          entry.enabled and entry.prompt_visible and
-            entry.loader.type in [:inline, :local, :workshop]
-        end)
+        Enum.any?(
+          SkillReader.bindings(snapshot.skill_snapshot),
+          &Skills.body_searchable?(&1.entry)
+        )
 
       if indexable? and is_map(reader) and reader === paired and reader.backend == Skills and
            reader.tool_revision == search.tool_revision and
@@ -422,7 +422,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
 
   defp skill_search_targets(snapshot, reader_binding) do
     SkillReader.bindings(snapshot.skill_snapshot)
-    |> Enum.filter(&(&1.entry.enabled and &1.entry.prompt_visible))
+    |> Enum.filter(&Skills.body_searchable?(&1.entry))
     |> Enum.reduce_while({:ok, %{}}, fn assigned, {:ok, targets} ->
       with {:ok, target} <- Skills.read_target(snapshot.skill_snapshot, assigned),
            target =

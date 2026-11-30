@@ -38,8 +38,6 @@ defmodule Synapsis.Agent.Tools.SkillsTest do
         system_prompt_fragment: "Inert instructions"
       })
 
-    {:ok, _} = Synapsis.Skills.assign_skills(agent, [record.id])
-
     on_exit(fn ->
       Store.delete(:agent, agent.id)
       Store.delete(:skill, record.id)
@@ -271,8 +269,8 @@ defmodule Synapsis.Agent.Tools.SkillsTest do
     end
   end
 
-  test "live reassignment rejects the old backend context", ctx do
-    {:ok, _} = Synapsis.Skills.assign_skills(ctx.agent, [])
+  test "global disablement rejects the old backend context", ctx do
+    {:ok, _} = Synapsis.Skills.set_enabled(ctx.record.id, false)
 
     assert {:error, %Error{class: :forbidden, details: %{code: "stale_snapshot"}}} =
              Skills.execute(operation(ctx, @read, %{"locator" => ctx.locator}))
@@ -444,9 +442,23 @@ defmodule Synapsis.Agent.Tools.SkillsTest do
     end
   end
 
-  test "native Conversation executes both descriptors with runtime-enriched child context", ctx do
-    run_id = "/root/researcher:1"
-    ctx = put_in(ctx, [:context, :run_id], run_id)
+  test "native Conversations for two agents search and read the same skill without assignments",
+       ctx do
+    {:ok, other} = AgentConfigs.create(%{name: "other-skill-agent-#{Ecto.UUID.generate()}"})
+    on_exit(fn -> Store.delete(:agent, other.id) end)
+    caller = start_supervised!(Task.Supervisor)
+
+    for {agent, run_id} <- [{ctx.agent, "/root/researcher:1"}, {other, "/root/researcher:2"}] do
+      assert Synapsis.Skills.list_skill_ids(agent.id) == []
+      assert {:ok, resolved} = Synapsis.Agent.Resolver.resolve_configured(agent.name)
+      assert SkillReader.agent_id(resolved.skill_snapshot) == agent.id
+      context = %{ctx.context | snapshot: resolved.skill_snapshot, run_id: run_id}
+      assert_native_skill_conversation(%{ctx | context: context}, caller)
+    end
+  end
+
+  defp assert_native_skill_conversation(ctx, caller) do
+    run_id = ctx.context.run_id
     {:ok, descriptors} = Skills.descriptors(ctx.context)
 
     {:ok, bundle} =
@@ -484,8 +496,7 @@ defmodule Synapsis.Agent.Tools.SkillsTest do
         work: 10
       )
 
-    pid = start_supervised!({Conversation, options})
-    caller = start_supervised!(Task.Supervisor)
+    pid = start_supervised!(Supervisor.child_spec({Conversation, options}, id: run_id))
     assert {:ok, _} = Proof.prompt(caller, pid, "Read native resources")
     assert_receive {:agent_runtime, ^run_id, %{type: :run_completed}}, 2_000
     assert [search, read] = Enum.filter(Conversation.status(pid).messages, &(&1.role == :tool))

@@ -70,9 +70,9 @@ defmodule Synapsis.ConfigTest do
       refute "web_search" in config["agents"]["main"]["tools"]
     end
 
-    test "main agent is write-enabled with medium reasoning effort" do
+    test "main agent defaults to medium reasoning effort without a read-only setting" do
       config = Config.defaults()
-      assert config["agents"]["main"]["readOnly"] == false
+      refute Map.has_key?(config["agents"]["main"], "readOnly")
       assert config["agents"]["main"]["reasoningEffort"] == "medium"
     end
 

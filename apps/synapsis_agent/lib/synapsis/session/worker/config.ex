@@ -1,6 +1,7 @@
 defmodule Synapsis.Session.Worker.Config do
   @moduledoc "Provider and agent resolution for Session.Worker."
 
+  alias Synapsis.Agent.ModelOptions
   alias Synapsis.Session
   alias Synapsis.Session.Store
 
@@ -182,17 +183,40 @@ defmodule Synapsis.Session.Worker.Config do
   end
 
   defp selected_agent(agent, session) do
+    agent = Map.put_new(agent, :primary_reasoning_effort, agent[:reasoning_effort])
+    options = selected_model_options(agent, session)
+    context_window = Synapsis.Providers.model_context_window(session.provider, session.model)
+
     agent
     |> Map.put(:provider, session.provider)
     |> Map.put(:model, session.model)
+    |> Map.put(:reasoning_effort, options["reasoning_effort"] || agent.primary_reasoning_effort)
+    |> Map.put(:compact_ratio, ModelOptions.compact_ratio(options["compact_ratio"]))
     |> Map.put(
       :model_context_window,
-      Synapsis.Providers.model_context_window(session.provider, session.model)
+      ModelOptions.context_window(options["context_window"], context_window)
     )
     |> Map.put(
       :history_projection,
       if((session.config || %{})["history_projection"] == "portable", do: :portable)
     )
+  end
+
+  defp selected_model_options(agent, session) do
+    identity = %{provider: session.provider, model: session.model}
+    options = agent[:model_options] || %{}
+
+    if agent[:configured_default_model] == identity do
+      Map.take(options, ["context_window", "compact_ratio"])
+    else
+      candidate = Map.put(identity, :id, (session.config || %{})["model_id"])
+
+      Enum.find(
+        ModelOptions.backups(options, nil, nil),
+        %{},
+        &ModelOptions.matches?(&1, candidate)
+      )
+    end
   end
 
   defp resolve_catalog_identity(session, provider, model) do

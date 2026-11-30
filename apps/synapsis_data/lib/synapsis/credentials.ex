@@ -77,10 +77,12 @@ defmodule Synapsis.Credentials do
   end
 
   def references(id) do
-    Store.list(:provider)
-    |> Enum.filter(&(&1["credential_id"] == id))
-    |> Enum.map(&%{id: &1["id"], name: &1["name"]})
-    |> Enum.sort_by(& &1.id)
+    providers =
+      for provider <- Store.list(:provider),
+          provider["credential_id"] == id,
+          do: %{id: provider["id"], name: provider["name"]}
+
+    Enum.sort_by(providers ++ Synapsis.BuiltInTools.credential_references(id), & &1.id)
   end
 
   @doc "Import one legacy provider key, reusing its previous import after interrupted migration."

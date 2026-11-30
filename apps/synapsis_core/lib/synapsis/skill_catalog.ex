@@ -162,6 +162,18 @@ defmodule Synapsis.SkillCatalog do
 
   defp parse_document(_), do: {nil, false}
 
+  @doc "Whether the skill declares disable-model-invocation in its source metadata or document."
+  def model_invocation_disabled?(skill) do
+    config = value(skill, :config_overrides) || %{}
+    {document, _canonical?} = parse_document(value(skill, :system_prompt_fragment))
+    model_invocation_disabled?(map_value(config, "source_metadata") || %{}, document)
+  end
+
+  defp model_invocation_disabled?(source_metadata, document) do
+    map_value(source_metadata, "disable_model_invocation") == true or
+      match?(%{metadata: %{"disable-model-invocation" => true}}, document)
+  end
+
   defp authority(config) do
     case map_value(config, "source") do
       "backplane" -> :backplane
@@ -193,11 +205,9 @@ defmodule Synapsis.SkillCatalog do
     implicit = map_value(config, "allow_implicit_invocation")
     source_metadata = map_value(config, "source_metadata") || %{}
     source_implicit = map_value(source_metadata, "allow_implicit_invocation")
-    manual_only = map_value(source_metadata, "disable_model_invocation") == true
-    disabled_by_document = document && document.metadata["disable-model-invocation"] == true
 
-    configured != false and implicit != false and source_implicit != false and not manual_only and
-      disabled_by_document != true
+    configured != false and implicit != false and source_implicit != false and
+      not model_invocation_disabled?(source_metadata, document)
   end
 
   defp loader(:backplane, _skill, config, _canonical?) do

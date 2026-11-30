@@ -28,7 +28,8 @@ defmodule Synapsis.Backplane.ProviderSourceTest do
         config: %{"preset" => "backplane"}
       })
 
-    {:ok, config} = Synapsis.Backplane.select_mcp_provider(provider.id)
+    {:ok, config} = Synapsis.Backplane.select_mcp_provider(provider.id, "work-mcp")
+    assert config.name == "work-mcp"
     assert {:streamable_http, before} = Synapsis.MCP.Transport.build(config)
     assert before[:base_url] == "https://old.example.test"
     assert before[:mcp_path] == "/prefix/mcp"
@@ -40,7 +41,7 @@ defmodule Synapsis.Backplane.ProviderSourceTest do
     assert after_change[:base_url] == "https://new.example.test"
     assert after_change[:mcp_path] == "/gateway/mcp"
     override = "https://override.example.test/custom/mcp"
-    {:ok, overridden} = Synapsis.Backplane.select_mcp_provider(provider.id, override)
+    {:ok, overridden} = Synapsis.Backplane.select_mcp_provider(provider.id, "notes", override)
     assert overridden.id == config.id
     [source] = Connection.list()
     assert {:ok, runtime} = Connection.runtime(source)
@@ -59,11 +60,34 @@ defmodule Synapsis.Backplane.ProviderSourceTest do
              Sync.run(source.id, client: fn _, _ -> {:ok, snapshot} end, mcp_runtime: Runtime)
 
     assert refreshed.id == source.id
+    assert MCPConfigs.get(config.id).name == "notes"
     assert MCPConfigs.get(config.id).url == override
     assert MCPConfigs.get(config.id).provider_id == provider.id
 
     assert [%{"external_id" => "fresh"}] =
              MCPConfigs.get(config.id).config["backplane_tools"]
+  end
+
+  test "sync does not generate a name for a deleted provider-selected MCP" do
+    {:ok, provider} =
+      Providers.create(%{
+        name: "source",
+        type: "openai",
+        base_url: "https://source.example.test/v1",
+        config: %{"preset" => "backplane"}
+      })
+
+    {:ok, config} = Synapsis.Backplane.select_mcp_provider(provider.id, "notes")
+    assert {:ok, _} = MCPConfigs.delete(config)
+    [source] = Connection.list()
+
+    {:ok, snapshot} =
+      Snapshot.normalize(source, %{mcp_tools: {:ok, [%{"name" => "fresh"}]}})
+
+    assert {:ok, _} =
+             Sync.run(source.id, client: fn _, _ -> {:ok, snapshot} end, mcp_runtime: Runtime)
+
+    assert MCPConfigs.list() == []
   end
 
   test "skill-only source discovery contacts only the Skill Protocol catalog" do

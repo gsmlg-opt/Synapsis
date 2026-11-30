@@ -1,28 +1,11 @@
 defmodule SynapsisWeb.AgentLive.Toolsets do
-  @moduledoc "Agent module page for managing named toolsets."
+  @moduledoc "Manages named toolsets from the Agent and Settings pages."
   use SynapsisWeb, :live_view
   use SynapsisWeb.ReactFormEvents
 
   import SynapsisWeb.AgentLive.Components
 
   alias Synapsis.{Toolset, Toolsets}
-
-  @tool_categories [
-    {:filesystem, "Files"},
-    {:search, "Search"},
-    {:execution, "Runtime"},
-    {:web, "Web"},
-    {:media, "Media"},
-    {:planning, "Planning"},
-    {:orchestration, "Orchestration"},
-    {:interaction, "Interaction"},
-    {:session, "Sessions"},
-    {:memory, "Memory"},
-    {:communication, "Communication"},
-    {:workflow, "Workflow"},
-    {:swarm, "Swarm"},
-    {:uncategorized, "Other"}
-  ]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -53,9 +36,12 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
+    settings? = String.starts_with?(URI.parse(uri).path, "/settings/tools")
+
     socket =
       socket
+      |> assign(:settings?, settings?)
       |> assign_common()
       |> apply_action(socket.assigns.live_action, params)
       |> assign_tool_catalog()
@@ -92,7 +78,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
         {:noreply,
          socket
          |> put_flash(:info, "Toolset saved")
-         |> push_navigate(to: ~p"/agent/tools")}
+         |> push_navigate(to: toolsets_path(socket.assigns.settings?))}
 
       {:error, :protected} ->
         {:noreply, put_flash(socket, :error, "Built-in toolsets cannot be changed")}
@@ -144,18 +130,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
       |> tools_for_source(socket.assigns.selected_source)
       |> Enum.map(& &1.name)
 
-    selected_tool_names = merge_tool_names(socket.assigns.selected_tool_names, tool_names)
-
-    {:noreply,
-     socket
-     |> assign(
-       selected_tool_names: selected_tool_names,
-       selection_revision: socket.assigns.selection_revision + 1
-     )
-     |> reset_react_form(
-       "toolset-form",
-       toolset_form_values(socket.assigns.toolset, selected_tool_names)
-     )}
+    {:noreply, toggle_tool_selection(socket, tool_names)}
   end
 
   def handle_event("select_tool_group", %{"category" => category}, socket) do
@@ -165,18 +140,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
       |> Enum.filter(&(to_string(&1.category) == category))
       |> Enum.map(& &1.name)
 
-    selected_tool_names = merge_tool_names(socket.assigns.selected_tool_names, tool_names)
-
-    {:noreply,
-     socket
-     |> assign(
-       selected_tool_names: selected_tool_names,
-       selection_revision: socket.assigns.selection_revision + 1
-     )
-     |> reset_react_form(
-       "toolset-form",
-       toolset_form_values(socket.assigns.toolset, selected_tool_names)
-     )}
+    {:noreply, toggle_tool_selection(socket, tool_names)}
   end
 
   def handle_event("delete_toolset", %{"id" => id}, socket) do
@@ -195,26 +159,28 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
   @impl true
   def render(assigns) do
     ~H"""
-    <.agent_shell active={:tools}>
-      <div class="max-w-5xl mx-auto">
+    <.toolsets_layout settings?={@settings?}>
+      <div>
         <div class="flex items-center justify-between mb-6">
           <div>
-            <h1 class="text-2xl font-bold">Toolsets</h1>
+            <h1 :if={!@settings?} class="text-2xl font-bold">Toolsets</h1>
+            <h2 :if={@settings?} class="text-xl font-bold">Toolsets</h2>
             <p class="text-sm text-on-surface-variant">
               Combine predefined and MCP tools for agents.
             </p>
           </div>
-          <.dm_link :if={@live_action == :index} navigate={~p"/agent/tools/new"}>
+          <.dm_link :if={@live_action == :index} navigate={new_toolset_path(@settings?)}>
             <.dm_btn variant="primary" size="sm">
               <.dm_mdi name="plus" class="w-4 h-4" /> New Toolset
             </.dm_btn>
           </.dm_link>
         </div>
 
-        <div :if={@live_action in [:new, :edit]} class="mb-4">
+        <div :if={@live_action in [:new, :edit]} class="mb-4 flex flex-wrap items-center gap-3">
           <.dm_btn type="button" phx-click="refresh_mcp_tools" size="sm">
             Refresh local MCP catalog
           </.dm_btn>
+          <.dm_link navigate={~p"/settings/mcp"}>Configure MCP servers in Settings</.dm_link>
         </div>
 
         <.toolset_form
@@ -223,48 +189,76 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
           available_tools={@available_tools}
           selected_tool_names={@selected_tool_names}
           mcp_sources={@mcp_sources}
+          mcp_source_names={@mcp_source_names}
           selected_source={@selected_source}
           selection_revision={@selection_revision}
+          settings?={@settings?}
           draft={react_form_draft(assigns, "toolset-form")}
         />
 
-        <div :if={@live_action == :index} class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <.dm_card :for={toolset <- @toolsets} variant="bordered">
-            <div class="flex items-start justify-between gap-3">
-              <div class="min-w-0">
-                <div class="flex items-center gap-2">
-                  <h2 class="font-semibold">{toolset.name}</h2>
-                  <span class="text-xs text-on-surface-variant">
-                    {if toolset.tool_contract_version == 1, do: "Native v1", else: "Legacy v0"}
-                  </span>
-                  <.dm_badge :if={toolset.is_builtin} variant="primary" size="sm">built-in</.dm_badge>
-                </div>
-                <p class="text-xs text-on-surface-variant mt-1">{toolset.description}</p>
-                <div class="flex flex-wrap gap-1 mt-3">
-                  <.dm_badge :for={name <- toolset.tool_names || []} variant="ghost" size="sm">
-                    {name}
-                  </.dm_badge>
-                </div>
-              </div>
-              <div class="flex items-center gap-1 shrink-0">
-                <.dm_link navigate={~p"/agent/tools/#{toolset.id}/edit"}>
-                  <.dm_btn variant="ghost" size="xs">
-                    <.dm_mdi name="pencil" class="w-3.5 h-3.5" /> Edit
-                  </.dm_btn>
-                </.dm_link>
-                <.dm_btn
-                  variant="ghost"
-                  size="xs"
-                  class="text-error"
-                  phx-click="delete_toolset"
-                  phx-value-id={toolset.id}
-                  confirm="Remove this toolset?"
+        <div :if={@live_action == :index && @toolsets != []} class="overflow-x-auto">
+          <.dm_table id="toolsets-table" data={@toolsets} compact hover>
+            <:col :let={toolset} label="Name">
+              <span class="font-semibold break-words">{toolset.name}</span>
+              <.dm_badge :if={toolset.is_builtin} variant="primary" size="sm">built-in</.dm_badge>
+              <p
+                :if={toolset.description not in [nil, ""]}
+                class="text-xs text-on-surface-variant break-words"
+              >
+                {toolset.description}
+              </p>
+            </:col>
+            <:col :let={toolset} label="Version" class="whitespace-nowrap">
+              {if toolset.tool_contract_version == 1, do: "Native v1", else: "Legacy v0"}
+            </:col>
+            <:col :let={toolset} label="Tools" class="tabular-nums">
+              {length(Enum.uniq(toolset.tool_names || []))}
+            </:col>
+            <:col :let={toolset} label="Actions">
+              <div class="flex items-center gap-1">
+                <.dm_tooltip
+                  :let={attrs}
+                  id={"edit-toolset-#{toolset.id}"}
+                  content="Edit"
+                  position="bottom"
                 >
-                  Remove
-                </.dm_btn>
+                  <.dm_btn
+                    {attrs}
+                    id={"edit-toolset-action-#{toolset.id}"}
+                    navigate={edit_toolset_path(@settings?, toolset.id)}
+                    variant="ghost"
+                    shape="circle"
+                    size="sm"
+                    aria-label={"Edit toolset #{toolset.name}"}
+                  >
+                    <.dm_mdi name="pencil" class="w-4 h-4" />
+                  </.dm_btn>
+                </.dm_tooltip>
+                <.dm_tooltip
+                  :let={attrs}
+                  id={"remove-toolset-#{toolset.id}"}
+                  content="Remove"
+                  position="bottom"
+                >
+                  <.dm_btn
+                    {attrs}
+                    id={"remove-toolset-action-#{toolset.id}"}
+                    type="button"
+                    variant="ghost"
+                    shape="circle"
+                    size="sm"
+                    class="text-error"
+                    aria-label={"Remove toolset #{toolset.name}"}
+                    phx-click="delete_toolset"
+                    phx-value-id={toolset.id}
+                    confirm={"Remove toolset #{toolset.name}?"}
+                  >
+                    <.dm_mdi name="delete" class="w-4 h-4" />
+                  </.dm_btn>
+                </.dm_tooltip>
               </div>
-            </div>
-          </.dm_card>
+            </:col>
+          </.dm_table>
         </div>
 
         <.empty_state
@@ -274,20 +268,47 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
           description="Create a toolset to assign tools to agents."
         />
       </div>
-    </.agent_shell>
+    </.toolsets_layout>
     """
   end
+
+  attr :settings?, :boolean, required: true
+  slot :inner_block, required: true
+
+  defp toolsets_layout(%{settings?: true} = assigns) do
+    ~H"""
+    <SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout section={:toolsets}>
+      {render_slot(@inner_block)}
+    </SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout>
+    """
+  end
+
+  defp toolsets_layout(assigns) do
+    ~H"""
+    <.agent_shell>{render_slot(@inner_block)}</.agent_shell>
+    """
+  end
+
+  defp toolsets_path(true), do: ~p"/settings/tools"
+  defp toolsets_path(false), do: ~p"/agent/toolsets"
+  defp new_toolset_path(true), do: ~p"/settings/tools/new"
+  defp new_toolset_path(false), do: ~p"/agent/toolsets/new"
+  defp edit_toolset_path(true, id), do: ~p"/settings/tools/#{id}/edit"
+  defp edit_toolset_path(false, id), do: ~p"/agent/toolsets/#{id}/edit"
 
   attr :toolset, :map, required: true
   attr :available_tools, :list, required: true
   attr :selected_tool_names, :list, required: true
   attr :mcp_sources, :list, required: true
+  attr :mcp_source_names, :map, required: true
   attr :selected_source, :string, required: true
   attr :selection_revision, :integer, required: true
+  attr :settings?, :boolean, required: true
   attr :draft, :map, default: nil
 
   defp toolset_form(assigns) do
     selected_names = Enum.uniq(assigns.selected_tool_names)
+    selected_set = MapSet.new(selected_names)
     available_names = Enum.map(assigns.available_tools, & &1.name)
     legacy? = assigns.toolset.tool_contract_version == 0
 
@@ -297,8 +318,13 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
     source_options = tool_source_options(assigns.mcp_sources)
     source_tools = tools_for_source(assigns.available_tools, assigns.selected_source)
     source_names = Enum.map(source_tools, & &1.name)
-    tool_groups = available_tool_groups(source_tools)
+    tool_groups = SynapsisWeb.ToolSettingsLive.Components.tool_groups(source_tools)
     selected_source_label = source_label(assigns.selected_source, assigns.mcp_sources)
+
+    selected_groups =
+      for {category, _label, tools} <- tool_groups,
+          all_tools_selected?(Enum.map(tools, & &1.name), selected_set),
+          do: category
 
     assigns =
       assigns
@@ -319,6 +345,8 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
         )
       )
       |> assign(:tool_groups, tool_groups)
+      |> assign(:selected_groups, selected_groups)
+      |> assign(:source_all_selected?, all_tools_selected?(source_names, selected_set))
       |> assign(:selected_source_label, selected_source_label)
 
     ~H"""
@@ -328,7 +356,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
         Legacy selection · contract v0. Explicit migration required before native runtime use.
         Saving metadata keeps the saved selection and version. Native tools below are a read-only
         preview; create a new native Toolset to select them explicitly.
-        <.dm_link navigate={~p"/agent/tools/new"}>New native Toolset</.dm_link>
+        <.dm_link navigate={new_toolset_path(@settings?)}>New native Toolset</.dm_link>
       </p>
       <p :if={@toolset.tool_contract_version == 1} class="mb-4 text-sm text-on-surface-variant">
         Native contract v1. This catalog describes supported tools; it does not establish runtime
@@ -345,6 +373,8 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
           @selected_source,
           @available_tools,
           Enum.map(@mcp_sources, &Map.take(&1, [:id, :name, :enabled, :status, :tool_count])),
+          @source_all_selected?,
+          @selected_groups,
           @selection_revision
         ]}
         phx-submit="save_toolset"
@@ -385,7 +415,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
               class="flex items-start gap-2 rounded border border-warning/50 bg-surface p-2 text-sm"
             >
               <input type="checkbox" name="tool_names[]" value={name} checked />
-              <span class="font-mono text-xs break-all">{name}</span>
+              <span class="font-mono text-xs break-all">{tool_label(name, @mcp_source_names)}</span>
             </label>
           </div>
           <p :if={@legacy_names == []} class="text-xs text-on-surface-variant">
@@ -420,9 +450,12 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
               type="button"
               variant="ghost"
               size="xs"
+              disabled={@source_tools == []}
               phx-click="select_all_tools"
             >
-              Select all from source
+              {if @source_all_selected?,
+                do: "Deselect all from source",
+                else: "Select all from source"}
             </.dm_btn>
           </div>
           <div class="space-y-4">
@@ -430,7 +463,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
               :if={@source_tools == []}
               class="rounded-lg border border-outline-variant bg-surface-container-high p-4 text-sm text-on-surface-variant"
             >
-              No tools are present in the local MCP snapshot. Check Settings &gt; MCP Servers.
+              No tools are present in the local MCP snapshot.
             </div>
 
             <section
@@ -451,7 +484,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
                   phx-click="select_tool_group"
                   phx-value-category={category}
                 >
-                  Select all
+                  {if category in @selected_groups, do: "Deselect all", else: "Select all"}
                 </.dm_btn>
               </div>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
@@ -467,7 +500,9 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
                     checked={tool.name in @selected_tool_names}
                   />
                   <span class="min-w-0">
-                    <span class="font-mono text-xs break-all">{tool.name}</span>
+                    <span class="font-mono text-xs break-all">
+                      {tool_label(tool.name, @mcp_source_names)}
+                    </span>
                     <span class="block text-xs text-on-surface-variant truncate">
                       {tool.description}
                     </span>
@@ -492,7 +527,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
                 >
                   <input type="checkbox" name="tool_names[]" value={name} checked />
                   <span class="min-w-0">
-                    <span class="font-mono text-xs">{name}</span>
+                    <span class="font-mono text-xs">{tool_label(name, @mcp_source_names)}</span>
                     <span class="block text-xs text-warning">Unavailable</span>
                   </span>
                 </label>
@@ -502,7 +537,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
         </div>
 
         <:actions>
-          <.dm_link navigate={~p"/agent/tools"}>
+          <.dm_link navigate={toolsets_path(@settings?)}>
             <.dm_btn type="button" variant="ghost">Cancel</.dm_btn>
           </.dm_link>
           <.dm_btn type="submit" variant="primary">Save Toolset</.dm_btn>
@@ -528,7 +563,12 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
         do: socket.assigns.selected_source,
         else: initial_tool_source(socket.assigns.selected_tool_names, known_sources)
 
-    assign(socket, available_tools: tools, mcp_sources: sources, selected_source: selected_source)
+    assign(socket,
+      available_tools: tools,
+      mcp_sources: sources,
+      mcp_source_names: Map.new(sources, &{&1.id, &1.name}),
+      selected_source: selected_source
+    )
   end
 
   defp native_mcp_catalog do
@@ -546,7 +586,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
                %{
                  name: "mcp::#{source.id}::#{tool.raw_name}",
                  description: tool.description || "",
-                 category: :uncategorized,
+                 category: mcp_tool_category(tool.raw_name),
                  source: source.id
                }
              end), :available}
@@ -592,7 +632,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
       nil ->
         socket
         |> put_flash(:error, "Toolset not found")
-        |> push_navigate(to: ~p"/agent/tools")
+        |> push_navigate(to: toolsets_path(socket.assigns.settings?))
     end
   end
 
@@ -625,18 +665,33 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
     }
   end
 
-  defp merge_tool_names(existing, additions) do
-    existing = existing |> List.wrap() |> active_tool_names()
+  defp toggle_tool_selection(socket, []), do: socket
 
-    additions =
-      additions
-      |> List.wrap()
-      |> active_tool_names()
-      |> Enum.uniq()
-      |> Enum.reject(&(&1 in existing))
+  defp toggle_tool_selection(socket, tool_names) do
+    existing = active_tool_names(socket.assigns.selected_tool_names)
+    selected_set = MapSet.new(existing)
 
-    existing ++ additions
+    selected_tool_names =
+      if all_tools_selected?(tool_names, selected_set) do
+        target_set = MapSet.new(tool_names)
+        Enum.reject(existing, &MapSet.member?(target_set, &1))
+      else
+        existing ++ Enum.reject(Enum.uniq(tool_names), &MapSet.member?(selected_set, &1))
+      end
+
+    socket
+    |> assign(
+      selected_tool_names: selected_tool_names,
+      selection_revision: socket.assigns.selection_revision + 1
+    )
+    |> reset_react_form(
+      "toolset-form",
+      toolset_form_values(socket.assigns.toolset, selected_tool_names)
+    )
   end
+
+  defp all_tools_selected?(tool_names, selected_set),
+    do: tool_names != [] and Enum.all?(tool_names, &MapSet.member?(selected_set, &1))
 
   defp active_tool_names(tool_names) do
     Enum.reject(tool_names, &(&1 in [nil, ""]))
@@ -664,6 +719,21 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
     end
   end
 
+  defp tool_label("mcp::" <> qualified = name, source_names) do
+    case String.split(qualified, "::", parts: 2) do
+      [id, raw_name] when id != "" and raw_name != "" ->
+        case Map.fetch(source_names, id) do
+          {:ok, source_name} -> "mcp::#{source_name}::#{raw_name}"
+          :error -> raw_name
+        end
+
+      _ ->
+        name
+    end
+  end
+
+  defp tool_label(name, _source_names), do: name
+
   defp initial_tool_source(tool_names, known_sources) do
     Enum.find_value(tool_names, "built-in", fn
       "mcp::" <> rest ->
@@ -675,20 +745,10 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
     end)
   end
 
-  defp available_tool_groups(tools) do
-    tools
-    |> Enum.group_by(& &1.category)
-    |> then(fn grouped ->
-      @tool_categories
-      |> Enum.map(fn {category, label} ->
-        category_tools =
-          grouped
-          |> Map.get(category, [])
-          |> Enum.sort_by(& &1.name)
-
-        {category, label, category_tools}
-      end)
-      |> Enum.reject(fn {_category, _label, category_tools} -> category_tools == [] end)
-    end)
+  defp mcp_tool_category(raw_name) do
+    case String.split(raw_name, "::", parts: 2) do
+      [namespace, name] when namespace != "" and name != "" -> "mcp:#{namespace}"
+      _ -> :uncategorized
+    end
   end
 end

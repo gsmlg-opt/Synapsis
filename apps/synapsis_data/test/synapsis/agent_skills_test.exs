@@ -5,8 +5,8 @@ defmodule Synapsis.AgentSkillsTest do
   alias Synapsis.{AgentConfig, AgentConfigs, AgentSkills, Skill, Skills}
 
   setup do
-    clear_config_store(:backplane)
-    on_exit(fn -> clear_config_store(:backplane) end)
+    Enum.each([:skill, :backplane], &clear_config_store/1)
+    on_exit(fn -> Enum.each([:skill, :backplane], &clear_config_store/1) end)
     :ok
   end
 
@@ -39,7 +39,7 @@ defmodule Synapsis.AgentSkillsTest do
   end
 
   describe "skills context" do
-    test "omits locally disabled and unavailable managed skills without changing assignments" do
+    test "all agents share available skills regardless of legacy assignments" do
       suffix = System.unique_integer([:positive])
       {:ok, agent} = AgentConfigs.create(%{name: "availability-agent-#{suffix}"})
 
@@ -86,12 +86,15 @@ defmodule Synapsis.AgentSkillsTest do
           }
         })
 
-      assigned = [local.id, local_disabled.id, managed.id, unavailable.id]
+      {:ok, second} = AgentConfigs.create(%{name: "another-agent-#{suffix}"})
+      assigned = [local_disabled.id, unavailable.id]
       assert {:ok, assigned_agent} = AgentSkills.assign_skills(agent, assigned)
 
       assert Enum.map(AgentSkills.list_skills_for_agent(assigned_agent), & &1.id) ==
                [local.id, managed.id]
 
+      assert Skills.list_skills_for_agent(second) == [local, managed]
+      assert AgentSkills.list_skill_ids(second.id) == []
       assert AgentSkills.list_skill_ids(assigned_agent.id) == assigned
       assert Enum.all?(assigned, &Skills.get(&1))
     end
@@ -160,6 +163,22 @@ defmodule Synapsis.AgentSkillsTest do
                })
 
       assert Skills.list_skills_for_agent(assigned_agent) == []
+
+      for {options, available?} <- [
+            {%{"enabled_surfaces" => ["skills"]}, true},
+            {%{"enabled_surfaces" => ["models", "tools"]}, false},
+            {%{"enabled_surfaces" => []}, false},
+            {%{"enabled_surfaces" => "skills"}, false}
+          ] do
+        assert {:ok, _connection} =
+                 Store.put(:backplane, %{
+                   "id" => source_id,
+                   "enabled" => true,
+                   "connection_options_json" => Formata.JSON.encode!(options)
+                 })
+
+        assert Skills.runtime_available?(skill) == available?
+      end
 
       assert :ok = Store.delete(:backplane, source_id)
       assert Skills.list_skills_for_agent(assigned_agent) == []

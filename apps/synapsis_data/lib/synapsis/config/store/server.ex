@@ -32,6 +32,19 @@ defmodule Synapsis.Config.Store.Server do
   end
 
   @doc false
+  def ids(type) when type in [:skill, :mcp],
+    do: stored_ids(type) ++ Enum.map(Synapsis.PluginInventory.components(type), & &1["id"])
+
+  def ids(type), do: stored_ids(type)
+
+  defp stored_ids(type) do
+    case :ets.info(table(type), :type) do
+      :undefined -> []
+      _ -> :ets.select(table(type), [{{:"$1", :_}, [], [:"$1"]}])
+    end
+  end
+
+  @doc false
   def agent_directory_snapshot(requester, deadline)
       when is_binary(requester) and byte_size(requester) in 1..256 and is_integer(deadline) do
     deadline = min(deadline, System.monotonic_time(:millisecond) + 5_000)
@@ -103,6 +116,14 @@ defmodule Synapsis.Config.Store.Server do
   def merge_existing(type, id, attrs) do
     GenServer.call(via(type), {:merge_existing, id, attrs})
   end
+
+  @doc false
+  def set_skills_enabled(ids, enabled),
+    do: GenServer.call(via(:skill), {:set_skills_enabled, MapSet.new(ids), enabled})
+
+  @doc false
+  def put_skill_records([]), do: :ok
+  def put_skill_records(records), do: GenServer.call(via(:skill), {:put_skill_records, records})
 
   @doc false
   def routine_schedule_write(type, id, generation, operation) when type in [:routine, :heartbeat],
@@ -320,6 +341,24 @@ defmodule Synapsis.Config.Store.Server do
     end
   end
 
+  def handle_call({:set_skills_enabled, ids, enabled}, _from, %{type: :skill} = state) do
+    entries = Map.new(:ets.tab2list(state.table))
+    selected = Map.take(entries, MapSet.to_list(ids))
+
+    if map_size(selected) == MapSet.size(ids) do
+      updated = Map.new(selected, fn {id, skill} -> {id, Map.put(skill, :enabled, enabled)} end)
+
+      persist_skill_updates(state, entries, updated)
+    else
+      {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  def handle_call({:put_skill_records, records}, _from, %{type: :skill} = state) do
+    updated = Map.new(records, fn record -> {id_of(record), atomize_keys(record)} end)
+    persist_skill_updates(state, Map.new(:ets.tab2list(state.table)), updated)
+  end
+
   def handle_call({:delete, id}, _from, state) do
     candidate_entries =
       state.table
@@ -344,7 +383,7 @@ defmodule Synapsis.Config.Store.Server do
         replace_entries(state.table, entries)
         {:reply, :ok, %{state | load_error: nil}}
 
-      {:error, {:read_failed, :enoent}} when state.type == :memory ->
+      {:error, {:read_failed, :enoent}} when state.type in [:memory, :built_in_tools] ->
         replace_entries(state.table, [])
         {:reply, :ok, %{state | load_error: nil}}
 
@@ -662,6 +701,15 @@ defmodule Synapsis.Config.Store.Server do
     end
   end
 
+  defp prepare_loaded_entries(:agent, table, entries) do
+    if Enum.any?(entries, fn {id, entry} ->
+         current = current_entry(table, id)
+         current && agent_kind(current) != agent_kind(entry)
+       end),
+       do: {:error, {:invalid_entry, :immutable_agent_kind}},
+       else: {:ok, entries}
+  end
+
   defp prepare_loaded_entries(_type, _table, entries), do: {:ok, entries}
 
   defp load_entries(type) do
@@ -672,7 +720,7 @@ defmodule Synapsis.Config.Store.Server do
         case Formata.decode(content, :toml) do
           {:ok, map} ->
             entries =
-              if type == :memory,
+              if type in [:memory, :built_in_tools],
                 do: if(map == %{}, do: [], else: [Map.put(map, "id", "default")]),
                 else: Map.get(map, Atom.to_string(type) <> "s", [])
 
@@ -736,6 +784,17 @@ defmodule Synapsis.Config.Store.Server do
     )
   end
 
+  defp persist_skill_updates(state, entries, updated) do
+    case persist(:skill, Map.values(Map.merge(entries, updated))) do
+      :ok ->
+        :ets.insert(state.table, Map.to_list(updated))
+        {:reply, :ok, %{state | load_error: nil}}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
   defp persist(type, entries) do
     with :ok <- validate_identities(type, entries), do: persist_entries(type, entries)
   end
@@ -764,7 +823,7 @@ defmodule Synapsis.Config.Store.Server do
         {_, []} ->
           %{}
 
-        {:memory, [entry]} ->
+        {type, [entry]} when type in [:memory, :built_in_tools] ->
           entry |> toml_fields() |> Map.delete("id")
 
         {type, entries} ->
@@ -775,7 +834,7 @@ defmodule Synapsis.Config.Store.Server do
          {:ok, document} <- Formata.Transform.drop_nils(document),
          {:ok, content} <- Formata.encode(document, :toml),
          :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(path, content) do
+         :ok <- write_config(type, path, content) do
       :ok
     else
       {:error, [%Formata.Error{code: code} | _]} ->
@@ -789,6 +848,52 @@ defmodule Synapsis.Config.Store.Server do
         )
 
         {:error, {:persist_failed, reason}}
+    end
+  end
+
+  defp write_config(:skill, path, content), do: replace_skill_file(path, content, 0)
+  defp write_config(_type, path, content), do: File.write(path, content)
+
+  defp replace_skill_file(_path, _content, 40), do: {:error, :eloop}
+
+  defp replace_skill_file(path, content, depth) do
+    case File.lstat(path) do
+      {:ok, %{type: :symlink}} ->
+        with {:ok, target} <- File.read_link(path) do
+          replace_skill_file(Path.expand(target, Path.dirname(path)), content, depth + 1)
+        end
+
+      {:ok, %{type: :regular, access: access, mode: mode}} when access in [:write, :read_write] ->
+        publish_skill_file(path, content, mode)
+
+      {:error, :enoent} ->
+        publish_skill_file(path, content, nil)
+
+      {:ok, _stat} ->
+        {:error, :eacces}
+
+      error ->
+        error
+    end
+  end
+
+  defp publish_skill_file(path, content, mode) do
+    temp = path <> "." <> Ecto.UUID.generate() <> ".tmp"
+
+    case File.open(temp, [:write, :binary, :exclusive], fn file ->
+           with :ok <- if(mode, do: File.chmod(temp, mode), else: :ok),
+                :ok <- IO.binwrite(file, content),
+                do: :file.sync(file)
+         end) do
+      {:ok, result} ->
+        try do
+          with :ok <- result, do: File.rename(temp, path)
+        after
+          File.rm(temp)
+        end
+
+      error ->
+        error
     end
   end
 
@@ -838,7 +943,20 @@ defmodule Synapsis.Config.Store.Server do
     end
   end
 
+  defp prepare_entry(:agent, attrs, current) when is_map(current) do
+    if agent_kind(attrs) == agent_kind(current),
+      do: {:ok, attrs},
+      else: {:error, :immutable_agent_kind}
+  end
+
   defp prepare_entry(_type, attrs, _current), do: {:ok, attrs}
+
+  defp agent_kind(attrs) do
+    case Ecto.Enum.cast_value(Synapsis.AgentConfig, :kind, value(attrs, :kind)) do
+      {:ok, kind} -> kind || :standard
+      :error -> :standard
+    end
+  end
 
   defp prepare_routine_schedule(attrs, current) do
     legacy? =
@@ -917,6 +1035,8 @@ defmodule Synapsis.Config.Store.Server do
   end
 
   defp validate_entry(:agent, attrs) when is_map(attrs) do
+    attrs = Map.drop(attrs, [:read_only, "read_only"])
+
     if value(attrs, :kind) in [:host_voice, "host_voice"] do
       id = id_of(attrs)
 
@@ -944,6 +1064,9 @@ defmodule Synapsis.Config.Store.Server do
   end
 
   defp validate_entry(:memory, _), do: {:error, :invalid_memory}
+
+  defp validate_entry(:built_in_tools, attrs),
+    do: Synapsis.BuiltInTools.validate_record(stringify_keys(attrs))
 
   defp validate_entry(:model, attrs) when is_map(attrs) do
     case Synapsis.ModelConfig.changeset(%Synapsis.ModelConfig{}, attrs) do

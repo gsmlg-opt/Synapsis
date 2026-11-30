@@ -41,20 +41,21 @@ defmodule Synapsis.Session.NativeGrokSearchFunctionalTest do
     base = Gaoxy.Test.url(harness.provider.fixture, "/grok/v1")
 
     config =
-      harness.agent_config.config
-      |> Map.put("web_search", %{
-        "provider" => "grok",
-        "credential_id" => credential.id,
-        "base_url" => base <> "///",
-        "model" => " grok-4.7-latest ",
-        "inline_citations" => true,
-        "timeout_ms" => 15_000,
-        "cache_ttl_ms" => 60_000,
-        "count" => 3
-      })
+      %{
+        "web_search" => %{
+          "provider" => "grok",
+          "credential_id" => credential.id,
+          "base_url" => base <> "///",
+          "model" => " grok-4.7-latest ",
+          "inline_citations" => true,
+          "timeout_ms" => 15_000,
+          "cache_ttl_ms" => 60_000,
+          "count" => 3
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     args = %{
       "query" => ~s( 雪🙂 "语言模型" site:example.org ),
@@ -242,13 +243,15 @@ defmodule Synapsis.Session.NativeGrokSearchFunctionalTest do
     end)
 
     config =
-      Map.put(harness.agent_config.config, "web_search", %{
-        "provider" => "grok",
-        "credential_id" => credential.id
-      })
+      %{
+        "web_search" => %{
+          "provider" => "grok",
+          "credential_id" => credential.id
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     admitted = assert_admitted(harness)
     install_provider(harness, [])
@@ -410,7 +413,7 @@ defmodule Synapsis.Session.NativeGrokSearchFunctionalTest do
     uses = Enum.filter(req["input"], &(&1["type"] == "function_call"))
 
     assert Enum.map(uses, fn call ->
-             update_in(call, ["function", "arguments"], &Formata.JSON.decode!/1)
+             Map.update!(call, "arguments", &Formata.JSON.decode!/1)
            end) ==
              Enum.map(calls, fn {id, name, input} ->
                %{

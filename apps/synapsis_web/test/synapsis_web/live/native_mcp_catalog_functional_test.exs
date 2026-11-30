@@ -111,7 +111,7 @@ defmodule SynapsisWeb.NativeMCPCatalogFunctionalTest do
 
     on_exit(fn -> AgentConfigs.delete(agent) end)
 
-    {:ok, view, _} = live(ctx.conn, ~p"/agent/agents/#{agent.id}/config")
+    {:ok, view, _} = live(ctx.conn, ~p"/agent/agents/#{agent.id}/config/tools")
     render_async(view)
     selector = "[data-mcp-source='#{ctx.source.id}']"
     assert has_element?(view, "#{selector} input[value='echo'][checked]")
@@ -149,7 +149,7 @@ defmodule SynapsisWeb.NativeMCPCatalogFunctionalTest do
       })
 
     on_exit(fn -> AgentConfigs.delete(agent) end)
-    {:ok, view, _} = live(ctx.conn, ~p"/agent/agents/#{agent.id}/config")
+    {:ok, view, _} = live(ctx.conn, ~p"/agent/agents/#{agent.id}/config/tools")
     render_async(view)
     selector = "[data-mcp-source='#{ctx.source.id}'] input[value='recovered']"
     refute has_element?(view, selector)
@@ -170,7 +170,7 @@ defmodule SynapsisWeb.NativeMCPCatalogFunctionalTest do
       })
 
     on_exit(fn -> Toolsets.delete(toolset) end)
-    {:ok, view, _} = live(ctx.conn, ~p"/agent/tools/#{toolset.id}/edit")
+    {:ok, view, _} = live(ctx.conn, ~p"/agent/toolsets/#{toolset.id}/edit")
     render_async(view)
     assert has_element?(view, "input[value='#{echo}'][checked]")
     assert has_element?(view, "input[value='#{saved}'][checked]")
@@ -204,7 +204,7 @@ defmodule SynapsisWeb.NativeMCPCatalogFunctionalTest do
       })
 
     on_exit(fn -> AgentConfigs.delete(agent) end)
-    {:ok, view, _} = live(ctx.conn, ~p"/agent/agents/#{agent.id}/config")
+    {:ok, view, _} = live(ctx.conn, ~p"/agent/agents/#{agent.id}/config/tools")
     selector = "[data-mcp-source='#{ctx.source.id}']"
     assert has_element?(view, "#{selector} input[value='echo'][checked]")
     set_tools(ctx, [{"fresh", "Fresh"}])
@@ -225,7 +225,7 @@ defmodule SynapsisWeb.NativeMCPCatalogFunctionalTest do
       })
 
     on_exit(fn -> Toolsets.delete(toolset) end)
-    {:ok, view, _} = live(ctx.conn, ~p"/agent/tools/#{toolset.id}/edit")
+    {:ok, view, _} = live(ctx.conn, ~p"/agent/toolsets/#{toolset.id}/edit")
     assert has_element?(view, "input[value='#{native}'][checked]")
     set_tools(ctx, [{"fresh", "Fresh"}])
     assert has_element?(view, "input[value='mcp::#{ctx.source.id}::fresh']")

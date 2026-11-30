@@ -9,6 +9,7 @@ defmodule Synapsis.SkillSearch do
                 with you your)
   @non_plurals ~w(news status alias canvas focus bonus virus atlas lens axis basis analysis gas bus plus)
   @suffixes ~w(ies ing ed ly es er s e)
+  @single_word ~r/\A\p{Lu}?\p{Ll}+\z/u
   @uppercase ~r/^\p{Lu}$/u
   @lowercase ~r/^\p{Ll}$/u
   @number ~r/^\p{N}$/u
@@ -36,7 +37,8 @@ defmodule Synapsis.SkillSearch do
       entries
       |> Enum.with_index()
       |> Enum.map(fn {entry, position} ->
-        document(tokenize(entry.name <> " " <> entry.description), position)
+        doc = document(tokenize(entry.name <> " " <> entry.description), position)
+        %{doc | frequencies: Map.take(doc.frequencies, terms)}
       end)
       |> corpus()
 
@@ -106,9 +108,13 @@ defmodule Synapsis.SkillSearch do
     @separators
     |> Regex.split(input, trim: true)
     |> Enum.flat_map(fn raw ->
-      parts = word_parts(String.codepoints(raw), [])
-      words = if length(parts) >= 2, do: [raw | parts], else: [raw]
-      Enum.map(words, &lowercase/1)
+      if Regex.match?(@single_word, raw) do
+        [lowercase(raw)]
+      else
+        parts = word_parts(String.codepoints(raw), [])
+        words = if length(parts) >= 2, do: [raw | parts], else: [raw]
+        Enum.map(words, &lowercase/1)
+      end
     end)
     |> Enum.reject(&(&1 in @stopwords))
     |> Enum.flat_map(&stem_variants/1)

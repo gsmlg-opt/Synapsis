@@ -144,15 +144,22 @@ defmodule SynapsisWeb.MCPLive.Index do
 
   def handle_event("create_config", %{"provider_id" => provider_id} = params, socket)
       when is_binary(provider_id) and provider_id != "" do
-    case Synapsis.Backplane.select_mcp_provider(provider_id, params["url"]) do
-      {:ok, _config} ->
+    case Synapsis.Backplane.select_mcp_provider(provider_id, params["name"], params["url"]) do
+      {:ok, config} ->
         {:noreply,
          socket
+         |> refresh_renamed_server(config)
          |> refresh_states()
          |> assign(show_form: false, modal_error: nil)
          |> reset_react_form("mcp-create-form")
          |> put_flash(:info, "MCP server added")
          |> push_patch(to: ~p"/settings/mcp")}
+
+      {:error, :invalid_mcp_name} ->
+        {:noreply, modal_error(socket, "Enter an MCP name of up to 255 characters")}
+
+      {:error, :mcp_name_taken} ->
+        {:noreply, modal_error(socket, "Name already taken")}
 
       {:error, _} ->
         {:noreply, modal_error(socket, "Provider connection is unavailable")}
@@ -352,6 +359,20 @@ defmodule SynapsisWeb.MCPLive.Index do
     )
   end
 
+  defp refresh_renamed_server(socket, %{enabled: true, id: id, name: name}) do
+    case Enum.find(socket.assigns.configs, &(&1.id == id)) do
+      %{name: previous} when previous != name ->
+        socket
+        |> assign(catalog_loading: true, catalog_errors: %{})
+        |> start_async(:mcp_catalog, fn -> %{id => Synapsis.MCP.refresh(id)} end)
+
+      _ ->
+        socket
+    end
+  end
+
+  defp refresh_renamed_server(socket, _config), do: socket
+
   defp stop_disabled_server(socket, name) do
     case Synapsis.MCP.stop(name) do
       :ok ->
@@ -504,14 +525,9 @@ defmodule SynapsisWeb.MCPLive.Index do
       )
 
     ~H"""
-    <.settings_layout current_path="/settings/mcp" content_class="max-w-5xl">
-      <.breadcrumb class="mb-4">
-        <:crumb to={~p"/settings"}>Settings</:crumb>
-        <:crumb>MCP Servers</:crumb>
-      </.breadcrumb>
-
+    <SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout section={:mcp}>
       <div class="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center mb-6">
-        <h1 class="text-2xl font-bold">MCP Servers</h1>
+        <h2 class="text-xl font-bold">MCP Servers</h2>
         <div class="flex flex-wrap items-center gap-2">
           <.dm_btn variant="ghost" size="sm" phx-click="refresh_catalog" disabled={@catalog_loading}>
             {if @catalog_loading, do: "Refreshing tools…", else: "Refresh live tools"}
@@ -628,6 +644,16 @@ defmodule SynapsisWeb.MCPLive.Index do
                 | Enum.map(@source_providers, &%{value: &1.id, label: &1.name})
               ]}
             />
+            <.dm_input
+              type="text"
+              id="mcp-create-name"
+              autofocus
+              name="name"
+              value={form_value(@custom_form, "name")}
+              placeholder="Server name"
+              required
+              label="Name"
+            />
             <div :if={@custom_provider != ""} class="space-y-4">
               <p class="text-sm text-on-surface-variant">
                 Uses the selected provider's MCP endpoint and credentials.
@@ -644,16 +670,6 @@ defmodule SynapsisWeb.MCPLive.Index do
             </div>
             <div :if={@custom_provider == ""} class="space-y-4">
               <%!-- # WORKAROUND(upstream): duskmoon-dev/phoenix-duskmoon-ui#191 - preserve required, placeholders and textarea layout attributes. --%>
-              <.dm_input
-                type="text"
-                id="mcp-create-name"
-                autofocus
-                name="name"
-                value={form_value(@custom_form, "name")}
-                placeholder="Server name"
-                required
-                label="Name"
-              />
               <.dm_react_field
                 type="select"
                 name="transport"
@@ -857,7 +873,7 @@ defmodule SynapsisWeb.MCPLive.Index do
       <div :if={@configs == []} class="text-center text-on-surface-variant py-12">
         No MCP servers configured. Click "+ Add MCP Server" to get started.
       </div>
-    </.settings_layout>
+    </SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout>
     """
   end
 

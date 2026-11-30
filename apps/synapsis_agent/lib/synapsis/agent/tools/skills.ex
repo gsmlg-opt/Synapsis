@@ -96,7 +96,7 @@ defmodule Synapsis.Agent.Tools.Skills do
     {description, properties, required} =
       case name do
         @search ->
-          {"Search assigned and Agent-private learned skills. To list currently usable skills, pass query=\"*\" without source_id. Pass source_id to search an enabled Backplane source, including unassigned metadata. Results identify assignment requirements. Read complete instructions before applying a skill.",
+          {"Search global and Agent-private learned skills. To list currently usable skills, pass query=\"*\" without source_id. Pass source_id to search an enabled Backplane source, including skills outside the current snapshot. Results indicate whether each revision is readable. Read complete instructions before applying a skill.",
            %{
              "query" => %{"type" => "string", "minLength" => 1, "maxLength" => 2048},
              "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 20},
@@ -105,7 +105,7 @@ defmodule Synapsis.Agent.Tools.Skills do
            }, ["query"]}
 
         @read ->
-          {"Read an assigned or Agent-private learned skill by exact locator. For an assigned Backplane skill, pass resource to read a relative file from its verified bundle.",
+          {"Read a global or Agent-private learned skill by exact locator. For a Backplane skill, pass resource to read a relative file from its verified bundle.",
            %{
              "locator" => %{"type" => "string", "minLength" => 1, "maxLength" => 4096},
              "resource" => %{"type" => "string", "minLength" => 1, "maxLength" => 4096}
@@ -366,6 +366,11 @@ defmodule Synapsis.Agent.Tools.Skills do
 
   defp checked_view(_, _, _), do: {:error, :stale_snapshot}
 
+  @doc false
+  def body_searchable?(entry),
+    do:
+      entry.enabled and entry.prompt_visible and entry.loader.type in [:inline, :local, :workshop]
+
   defp search_bindings(snapshot) do
     Enum.filter(SkillReader.bindings(snapshot), fn %{entry: entry} ->
       entry.enabled and entry.prompt_visible and
@@ -412,6 +417,7 @@ defmodule Synapsis.Agent.Tools.Skills do
 
     result =
       selected
+      |> Enum.filter(fn {binding, _position} -> body_searchable?(binding.entry) end)
       |> Enum.chunk_every(4)
       |> Enum.reduce_while({:ok, [], 0}, fn batch, {:ok, documents, truncated} ->
         # Start the entire batch before joining any result. IO belongs to these
@@ -492,8 +498,8 @@ defmodule Synapsis.Agent.Tools.Skills do
       Enum.map_join(results, "\n", fn hit ->
         status =
           case hit do
-            %{assignment_required: true} -> "\nAgent assignment required before reading."
-            %{readable: true} -> "\nAssigned to this Agent and readable."
+            %{readable: false} -> "\nUnavailable in the current skill catalog."
+            %{readable: true} -> "\nAvailable to read."
             _ -> ""
           end
 

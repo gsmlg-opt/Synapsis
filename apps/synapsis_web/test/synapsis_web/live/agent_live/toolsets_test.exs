@@ -44,7 +44,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
 
   test "Backplane creation is selectable through Toolsets and Agent Tools", %{conn: conn} do
     name = "synapsis::skills_create"
-    {:ok, view, _} = live(conn, ~p"/agent/tools/new")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/new")
     assert has_element?(view, "input[name='tool_names[]'][value='#{name}']")
 
     react_form_submit(view, "toolset-form", %{
@@ -63,7 +63,9 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       })
 
     refute name in Synapsis.Agent.Resolver.resolve(agent.name).tools
-    {:ok, agent_view, _} = live(conn, ~p"/agent/agents/#{agent.id}/config")
+    {:ok, agent_view, _} = live(conn, ~p"/agent/agents/#{agent.id}/config/tools")
+    assert has_element?(agent_view, "a[href='/settings/tools']", "Manage Toolsets")
+    assert has_element?(agent_view, "a[href='/settings/tools/new']", "New Toolset")
 
     react_form_submit(agent_view, "agent-config-form", %{
       "agent" => %{"toolset_ids" => [toolset.id]}
@@ -145,12 +147,16 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
 
   defp legacy_editor(conn) do
     {:ok, toolset} = Toolsets.create(%{name: "legacy-editor", tool_names: []})
-    live(conn, ~p"/agent/tools/#{toolset.id}/edit")
+    live(conn, ~p"/agent/toolsets/#{toolset.id}/edit")
   end
 
-  defp snapshot_source(name, raw_name) do
+  defp snapshot_source(name, raw_names) do
     {:ok, source} = MCPConfigs.create(%{name: name, transport: "stdio", command: "false"})
-    tools = [%{raw_name: raw_name, description: "Snapshot tool", permission_level: :read}]
+
+    tools =
+      Enum.map(List.wrap(raw_names), fn name ->
+        %{raw_name: name, description: "Snapshot tool", permission_level: :read}
+      end)
 
     start_supervised!(
       Supervisor.child_spec({SnapshotSource, {source.id, self(), tools}}, id: source.id)
@@ -190,7 +196,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       raw =
         saved_retired_toolset(1, ["synapsis::file_read", selected, selected, "missing-native"])
 
-      {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
 
       react_form_change(view, "toolset-form", %{
         "toolset" => %{"description" => "Retained rename draft"},
@@ -220,7 +226,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
 
       unavailable = "mcp::#{offline.id}::saved::raw"
       raw = saved_retired_toolset(1, [unavailable, "synapsis::file_read", unavailable])
-      {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
 
       react_form_change(view, "toolset-form", %{
         "toolset" => %{"description" => "Retained status draft"},
@@ -257,12 +263,55 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
   end
 
   describe "native display selection" do
+    test "groups MCP tools by namespace and toggles only that group", %{conn: conn} do
+      source =
+        snapshot_source("backplane", [
+          "agent-note::get_note",
+          "agent-note::nested::set",
+          "day::now",
+          "ping"
+        ])
+
+      note = "mcp::#{source.id}::agent-note::get_note"
+      nested = "mcp::#{source.id}::agent-note::nested::set"
+      day = "mcp::#{source.id}::day::now"
+      group = "[data-tool-category='mcp:agent-note']"
+      button = "#{group} button[phx-click='select_tool_group']"
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/new")
+      render_click(view, "select_tool_source", %{"source" => source.id})
+
+      assert has_element?(view, "#{group} h3", "agent-note")
+      assert has_element?(view, "#{group} .font-mono", "mcp::backplane::agent-note::get_note")
+      assert has_element?(view, "#{group} .font-mono", "mcp::backplane::agent-note::nested::set")
+      refute has_element?(view, "#{group} .font-mono", note)
+      assert has_element?(view, "[data-tool-category='mcp:day'] input[value='#{day}']")
+
+      assert has_element?(
+               view,
+               "[data-tool-category='uncategorized'] .font-mono",
+               "mcp::backplane::ping"
+             )
+
+      react_form_change(view, "toolset-form", %{
+        "toolset" => %{"name" => "grouped-mcp"},
+        "tool_names" => [day]
+      })
+
+      view |> element(button, "Select all") |> render_click()
+      assert Enum.sort(browser_tool_names(view)) == Enum.sort([day, note, nested])
+      view |> element(button, "Deselect all") |> render_click()
+      assert browser_tool_names(view) == [day]
+
+      react_form_submit(view, "toolset-form", %{"tool_names" => browser_tool_names(view)})
+      assert toolset_by_name("grouped-mcp").tool_names == [day]
+    end
+
     test "rendering a native static catalog does not automatically refresh every MCP source", %{
       conn: conn
     } do
       Application.put_env(:synapsis_core, :mcp_refresh, {BlockingRefresh, :refresh, []})
       Application.put_env(:synapsis_web, :toolset_refresh_owner, self())
-      {:ok, view, _} = live(conn, ~p"/agent/tools/new")
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/new")
       assert has_element?(view, "input[value='synapsis::read']")
       refute_receive {:toolset_refresh_started, _}
     end
@@ -270,7 +319,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
     test "new toolset version is server authored even when the form forges legacy version", %{
       conn: conn
     } do
-      {:ok, view, _} = live(conn, ~p"/agent/tools/new")
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/new")
 
       react_form_change(view, "toolset-form", %{
         "toolset" => %{"name" => "native-created", "tool_contract_version" => "0"},
@@ -303,7 +352,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
         ]
 
         raw = saved_retired_toolset(unquote(version), names)
-        {:ok, view, html} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+        {:ok, view, html} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
 
         if unquote(version) == 0 do
           assert html =~ "Legacy selection"
@@ -349,7 +398,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       first_name = "mcp::#{first.id}::#{raw_name}"
       second_name = "mcp::#{second.id}::#{raw_name}"
       raw = saved_retired_toolset(1, [first_name])
-      {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
 
       for source <- [first, second] do
         assert has_element?(
@@ -376,6 +425,13 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       render_async(view)
       assert has_element?(view, "[phx-value-source='#{first.id}']", "renamed-label")
       assert has_element?(view, "input[value='#{first_name}'][checked]")
+
+      assert has_element?(
+               view,
+               "[data-tool-category='mcp:namespace'] .font-mono",
+               "mcp::renamed-label::#{raw_name}"
+             )
+
       react_form_submit(view, "toolset-form", %{"tool_names" => browser_tool_names(view)})
       assert toolset_by_name("uuid-native").tool_names == [first_name]
       assert_receive {:display_snapshot, _}
@@ -392,7 +448,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
 
       unavailable = "mcp::#{offline.id}::gone::raw"
       raw = saved_retired_toolset(1, [unavailable, "synapsis::file_read", unavailable])
-      {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
       assert has_element?(view, "[phx-value-source='#{disabled.id}']", "disabled")
       assert has_element?(view, "[phx-value-source='#{offline.id}']", "unavailable")
       assert has_element?(view, "[phx-value-source='#{disabled.id}']", "0")
@@ -412,20 +468,49 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
   end
 
   describe "toolsets routes" do
-    test "lists toolsets and available tools", %{conn: conn} do
-      {:ok, _} = Toolsets.create(%{name: "readers", tool_names: ["file_read"]})
+    test "lists toolsets in a table with counts and row actions", %{conn: conn} do
+      {:ok, toolset} = Toolsets.create(%{name: "readers", tool_names: ["file_read"]})
+      {:ok, _} = Toolsets.create(%{name: "empty"})
 
-      {:ok, view, html} = live(conn, ~p"/agent/tools")
+      {:ok, view, html} = live(conn, ~p"/agent/toolsets")
 
       assert html =~ "Toolsets"
-      assert html =~ "readers"
-      assert has_element?(view, "aside", "Agents")
-      assert has_element?(view, "aside .app-left-menu a.app-left-menu-item", "Agents")
-      assert html =~ "file_read"
+      assert has_element?(view, "[data-testid='agent-layout'] #toolsets-table")
+
+      assert has_element?(view, "#toolsets-table th", "Tools")
+      assert has_element?(view, "#toolsets-table td[data-label='Name']", "readers")
+      assert has_element?(view, "#toolsets-table td[data-label='Version']", "Legacy v0")
+      assert has_element?(view, "#toolsets-table td[data-label='Tools']", "1")
+      assert has_element?(view, "#toolsets-table td[data-label='Tools']", "0")
+
+      assert has_element?(
+               view,
+               ~s(#toolsets-table a[href="/agent/toolsets/#{toolset.id}/edit"][aria-label="Edit toolset readers"])
+             )
+
+      assert has_element?(view, ~s(#toolsets-table button[aria-label="Remove toolset readers"]))
+      refute html =~ "file_read"
+    end
+
+    test "overview counts distinct saved tools without rendering their names", %{conn: conn} do
+      {:ok, source} = MCPConfigs.create(%{name: "backplane", command: "false", enabled: false})
+      selected = "mcp::#{source.id}::agent-note::get_note"
+      removed = "mcp::#{Ecto.UUID.generate()}::other::read"
+
+      raw = saved_retired_toolset(1, [selected, removed, "synapsis::read", selected])
+      {:ok, view, html} = live(conn, ~p"/agent/toolsets")
+
+      assert has_element?(view, "#toolsets-table td[data-label='Version']", "Native v1")
+      assert has_element?(view, "#toolsets-table td[data-label='Tools']", "3")
+      refute html =~ "agent-note::get_note"
+      refute html =~ "other::read"
+      refute html =~ "synapsis::read"
+      assert Toolsets.get(raw["id"]).tool_names == raw["tool_names"]
     end
 
     test "creates a toolset from selected tool names", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/agent/tools/new")
+      {:ok, view, _html} = live(conn, ~p"/agent/toolsets/new")
+      assert has_element?(view, "a[href='/settings/mcp']", "Configure MCP servers in Settings")
 
       view
       |> react_form_submit("toolset-form", %{
@@ -439,11 +524,11 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       toolset = toolset_by_name("research-tools")
       assert toolset.tool_names == ["synapsis::file_read", "synapsis::grep"]
       assert toolset.tool_contract_version === 1
-      assert_redirect(view, ~p"/agent/tools")
+      assert_redirect(view, ~p"/agent/toolsets")
     end
 
     test "groups available tools by category on the toolset form", %{conn: conn} do
-      {:ok, view, html} = live(conn, ~p"/agent/tools/new")
+      {:ok, view, html} = live(conn, ~p"/agent/toolsets/new")
 
       assert has_element?(view, "[data-form-id='toolset-form']")
       assert has_element?(view, "[data-tool-category='filesystem']", "Files")
@@ -458,23 +543,37 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       assert_unique_form_ids(html)
     end
 
-    test "select all marks every available tool", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/agent/tools/new")
+    test "source selection toggles all available tools and preserves other selections", %{
+      conn: conn
+    } do
+      source = snapshot_source("other-source", "read")
+      off_source = "mcp::#{source.id}::read"
+      unavailable = "missing-native"
+      {:ok, view, _html} = live(conn, ~p"/agent/toolsets/new")
+      button = "button[phx-click='select_all_tools']"
 
-      view
-      |> element("button[phx-click='select_all_tools']", "Select all from source")
-      |> render_click()
+      react_form_change(view, "toolset-form", %{
+        "toolset" => %{"name" => "source-toggle"},
+        "tool_names" => [off_source, unavailable, "synapsis::read"]
+      })
 
-      assert has_element?(
-               view,
-               "input[name='tool_names[]'][value='synapsis::read'][checked]"
-             )
+      view |> element(button, "Select all from source") |> render_click()
 
-      assert has_element?(view, "input[name='tool_names[]'][value='web::fetch'][checked]")
+      built_in = Enum.map(Synapsis.Agent.Tools.DisplayCatalog.list(), & &1.name)
+
+      assert Enum.sort(browser_tool_names(view)) ==
+               Enum.sort([off_source, unavailable | built_in])
+
+      view |> element(button, "Deselect all from source") |> render_click()
+      assert has_element?(view, button, "Select all from source")
+      assert Enum.sort(browser_tool_names(view)) == Enum.sort([off_source, unavailable])
+
+      react_form_submit(view, "toolset-form", %{"tool_names" => browser_tool_names(view)})
+      assert toolset_by_name("source-toggle").tool_names == [off_source, unavailable]
     end
 
     test "group selection does not add disabled computer tools", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/agent/tools/new")
+      {:ok, view, _html} = live(conn, ~p"/agent/toolsets/new")
 
       react_form_change(view, "toolset-form", %{
         "toolset" => %{"name" => "available-group"},
@@ -505,29 +604,37 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
 
       html = render(view)
       assert html =~ "No tools are present in the local MCP snapshot"
-      assert html =~ "MCP"
-      assert html =~ "Servers"
+      assert has_element?(view, "a[href='/settings/mcp']", "Configure MCP servers in Settings")
     end
 
-    test "select all in group marks only that group", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/agent/tools/new")
+    test "group selection toggles only that group and follows individual checkboxes", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, ~p"/agent/toolsets/new")
+      group = "[data-tool-category='web']"
+      button = "#{group} button[phx-click='select_tool_group']"
 
-      view
-      |> element(
-        "[data-tool-category='web'] button[phx-click='select_tool_group']",
-        "Select all"
-      )
-      |> render_click()
+      view |> element(button, "Select all") |> render_click()
 
       assert has_element?(
                view,
-               "[data-tool-category='web'] input[name='tool_names[]'][value='web::fetch'][checked]"
+               "#{group} input[name='tool_names[]'][value='web::fetch'][checked]"
              )
 
       refute has_element?(
                view,
                "[data-tool-category='filesystem'] input[name='tool_names[]'][value='synapsis::read'][checked]"
              )
+
+      react_form_change(view, "toolset-form", %{
+        "tool_names" => ["synapsis::read" | browser_tool_names(view, "web::fetch")]
+      })
+
+      view |> element(button, "Select all") |> render_click()
+      view |> element(button, "Deselect all") |> render_click()
+
+      assert has_element?(view, button, "Select all")
+      assert browser_tool_names(view) == ["synapsis::read"]
     end
 
     test "preserves unavailable MCP tool names when editing", %{conn: conn} do
@@ -538,7 +645,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
           tool_names: ["mcp:demo:search_docs"]
         })
 
-      {:ok, _view, html} = live(conn, ~p"/agent/tools/#{toolset.id}/edit")
+      {:ok, _view, html} = live(conn, ~p"/agent/toolsets/#{toolset.id}/edit")
 
       assert html =~ "mcp:demo:search_docs"
       assert html =~ "Unavailable"
@@ -547,7 +654,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
     test "removes a custom toolset", %{conn: conn} do
       {:ok, toolset} = Toolsets.create(%{name: "temporary"})
 
-      {:ok, view, _html} = live(conn, ~p"/agent/tools")
+      {:ok, view, _html} = live(conn, ~p"/agent/toolsets")
 
       view
       |> element(~s(button[phx-click="delete_toolset"][phx-value-id="#{toolset.id}"]))

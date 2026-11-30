@@ -1,149 +1,145 @@
 defmodule SynapsisWeb.SkillLive.Show do
   use SynapsisWeb, :live_view
-  use SynapsisWeb.ReactFormEvents
+
+  alias Synapsis.{SkillPreview, Skills}
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
     if connected?(socket), do: Synapsis.Providers.subscribe()
-
-    case Synapsis.Skills.get(id) do
-      nil ->
-        {:ok,
-         socket
-         |> put_flash(:error, "Skill not found")
-         |> push_navigate(to: ~p"/settings/skills")}
-
-      skill ->
-        remote = (skill.config_overrides || %{})["backplane_source_id"] != nil
-        {:ok, assign(socket, skill: skill, page_title: skill.name, remote: remote)}
-    end
-  end
-
-  @impl true
-  def handle_event("update_skill", _params, %{assigns: %{remote: true}} = socket),
-    do: {:noreply, put_flash(socket, :error, "Remote skills are managed by their source")}
-
-  def handle_event("update_skill", params, socket) do
-    attrs = %{
-      name: params["name"],
-      description: params["description"],
-      system_prompt_fragment: params["system_prompt_fragment"],
-      scope: params["scope"]
-    }
-
-    case Synapsis.Skills.update(socket.assigns.skill, attrs) do
-      {:ok, skill} ->
-        {:noreply,
-         socket
-         |> assign(skill: skill)
-         |> reset_react_form("edit-skill-form", skill_form_values(skill))
-         |> put_flash(:info, "Skill updated")}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Failed to update skill")}
-    end
+    {:ok, load_skill(socket, id)}
   end
 
   @impl true
   def handle_info({:provider_catalog_changed}, socket) do
-    case Synapsis.Skills.get(socket.assigns.skill.id) do
+    {:noreply, load_skill(socket, socket.assigns.skill.id)}
+  end
+
+  defp load_skill(socket, id) do
+    case Skills.get(id) do
       nil ->
-        {:noreply,
-         socket
-         |> put_flash(:error, "Skill not found")
-         |> push_navigate(to: ~p"/settings/skills")}
+        socket
+        |> put_flash(:error, "Skill not found")
+        |> push_navigate(to: ~p"/settings/skills")
 
       skill ->
-        {:noreply, assign(socket, skill: skill, page_title: skill.name)}
+        socket
+        |> assign(skill: skill, page_title: skill.name, selected_file: nil)
+        |> assign_async(
+          :preview,
+          fn ->
+            with {:ok, preview} <- SkillPreview.load(skill), do: {:ok, %{preview: preview}}
+          end,
+          reset: true
+        )
     end
   end
 
-  defp skill_form_values(skill) do
-    %{
-      "name" => skill.name,
-      "scope" => skill.scope,
-      "description" => skill.description || "",
-      "system_prompt_fragment" => skill.system_prompt_fragment || ""
-    }
+  @impl true
+  def handle_event("view_file", %{"path" => path}, socket) do
+    case socket.assigns.preview do
+      %{ok?: true, result: preview} ->
+        if Enum.any?(preview.files, &(&1.path == path)),
+          do: {:noreply, assign(socket, :selected_file, path)},
+          else: {:noreply, socket}
+
+      _ ->
+        {:noreply, socket}
+    end
   end
+
+  def handle_event("retry_preview", _params, socket),
+    do: {:noreply, load_skill(socket, socket.assigns.skill.id)}
 
   @impl true
   def render(assigns) do
     ~H"""
-    <.settings_layout current_path="/settings/skills" content_class="max-w-4xl">
+    <.settings_layout current_path="/settings/skills">
       <.breadcrumb class="mb-4">
         <:crumb to={~p"/settings"}>Settings</:crumb>
         <:crumb to={~p"/settings/skills"}>Skills</:crumb>
         <:crumb>{@skill.name}</:crumb>
       </.breadcrumb>
 
-      <.dm_card :if={@remote} variant="bordered">
-        <:title>{@skill.name}</:title>
-        <p>{@skill.description}</p>
-        <dl class="text-sm space-y-2 mt-3">
-          <dt>Source</dt><dd>{@skill.config_overrides["backplane_source_id"]}</dd>
-          <dt>Skill ID</dt><dd>{@skill.config_overrides["external_id"]}</dd>
-          <dt>Revision</dt><dd>
-            {get_in(@skill.config_overrides, ["source_metadata", "revision"]) ||
-              @skill.config_overrides["external_revision"]}
-          </dd>
-          <dt>Artifact digest</dt><dd class="break-all">
-            {get_in(@skill.config_overrides, ["source_metadata", "artifact_digest"])}
-          </dd>
-          <dt>Availability</dt><dd>
-            {if Synapsis.Skills.runtime_available?(@skill), do: "Available", else: "Unavailable"}
-          </dd>
-        </dl>
-        <p class="text-sm mt-4">The pinned body is fetched when the agent reads this skill.</p>
-        <.dm_link navigate={~p"/agent/skills/#{@skill.id}/edit"}>Assign to agents</.dm_link>
-      </.dm_card>
-      <.dm_card :if={!@remote} variant="bordered">
-        <:title>{@skill.name}</:title>
+      <section id="skill-detail" class="min-w-0 space-y-5">
+        <.dm_link navigate={~p"/settings/skills"} class="inline-flex items-center gap-2">
+          <.dm_mdi name="arrow-left" class="size-4" /> Back to Skills
+        </.dm_link>
+        <h1 class="break-words text-2xl font-bold">{@skill.name}</h1>
 
-        <.react_form
-          for={to_form(%{})}
-          as={:skill}
-          id="edit-skill-form"
-          values={skill_form_values(@skill)}
-          draft={react_form_draft(assigns, "edit-skill-form")}
-          phx-submit="update_skill"
-          class="space-y-4"
-        >
-          <%!-- # WORKAROUND(upstream): duskmoon-dev/phoenix-duskmoon-ui#191 --%>
-          <.dm_input
-            type="text"
-            name="name"
-            value={@skill.name}
-            required={true}
-            label="Name"
-          />
-
-          <.dm_react_field name="scope" type="select" options={[%{value: "global", label: "Global"}]} />
-
-          <.dm_textarea
-            name="description"
-            value={@skill.description}
-            rows={2}
-            label="Description"
-            resize="none"
-          />
-
-          <.dm_textarea
-            name="system_prompt_fragment"
-            value={@skill.system_prompt_fragment}
-            rows={10}
-            label="System Prompt Fragment"
-            resize="vertical"
-          />
-
-          <:actions>
-            <.dm_btn type="submit" variant="primary">
-              Save Changes
-            </.dm_btn>
-          </:actions>
-        </.react_form>
-      </.dm_card>
+        <.async_result :let={preview} assign={@preview}>
+          <:loading>
+            <p role="status">Loading skill…</p>
+          </:loading>
+          <:failed :let={_reason}>
+            <div role="alert" class="flex flex-wrap items-center gap-3">
+              <span>Could not load the skill contents.</span>
+              <.dm_btn type="button" size="sm" phx-click="retry_preview">Retry</.dm_btn>
+            </div>
+          </:failed>
+          <div class="grid min-w-0 gap-6 lg:grid-cols-[minmax(12rem,16rem)_minmax(0,1fr)]">
+            <nav aria-label="Skill files" class="min-w-0">
+              <h2 class="mb-2 font-semibold">Files</h2>
+              <ul class="max-h-64 space-y-1 overflow-auto lg:max-h-[65vh]">
+                <li :for={file <- preview.files}>
+                  <button
+                    type="button"
+                    phx-click="view_file"
+                    phx-value-path={file.path}
+                    aria-current={file.path == (@selected_file || preview.entrypoint) && "true"}
+                    class="w-full break-all rounded px-3 py-2 text-left font-mono text-sm hover:bg-surface-container aria-[current=true]:bg-primary-container aria-[current=true]:text-on-primary-container"
+                  >
+                    {file.path}
+                  </button>
+                </li>
+              </ul>
+            </nav>
+            <article id="skill-file-preview" class="min-w-0 space-y-4">
+              <h2 class="break-all font-mono text-lg font-semibold">
+                {@selected_file || preview.entrypoint}
+              </h2>
+              <%= if @selected_file in [nil, preview.entrypoint] do %>
+                <% {origin, yaml} = preview.frontmatter %>
+                <section :if={yaml not in [nil, ""]} aria-labelledby="frontmatter-heading">
+                  <h3 id="frontmatter-heading" class="mb-2 text-sm font-semibold">
+                    {if origin == :original, do: "YAML front matter", else: "Stored metadata (YAML)"}
+                  </h3>
+                  <pre
+                    id="skill-frontmatter"
+                    class="overflow-auto rounded bg-surface-container p-4 text-sm"
+                  ><code class="language-yaml">{yaml}</code></pre>
+                </section>
+                <.skill_markdown source={preview.body} />
+              <% else %>
+                <%= case SkillPreview.file(preview, @selected_file) do %>
+                  <% {:markdown, content} -> %>
+                    <.skill_markdown source={content} />
+                  <% {:text, content, language} -> %>
+                    <pre class="overflow-auto rounded bg-surface-container p-4 text-sm"><code class={"language-#{language}"}>{content}</code></pre>
+                  <% {:image, uri} -> %>
+                    <img src={uri} alt={@selected_file} class="max-w-full" />
+                  <% :too_large -> %>
+                    <p>This file is too large to preview.</p>
+                  <% :binary -> %>
+                    <p>Preview unavailable for this file type.</p>
+                <% end %>
+              <% end %>
+            </article>
+          </div>
+        </.async_result>
+      </section>
     </.settings_layout>
+    """
+  end
+
+  defp skill_markdown(assigns) do
+    ~H"""
+    <.dm_markdown_body
+      id="skill-markdown"
+      class="min-w-0 overflow-x-auto"
+      source={@source}
+      plugins={[MDExGFM]}
+      options={[render: [unsafe: false], sanitize: [rm_tags: ["img"]]]}
+    />
     """
   end
 end

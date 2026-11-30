@@ -81,7 +81,7 @@ defmodule Synapsis.SkillReaderTest do
     end
   end
 
-  test "assignment changes, disablement, content changes and agent disablement invalidate frozen reads",
+  test "global skills stay readable across legacy assignment changes and reject stale state",
        ctx do
     record = skill(%{name: "frozen", system_prompt_fragment: "initial"})
     assign(ctx.agent, [record.id])
@@ -89,7 +89,7 @@ defmodule Synapsis.SkillReaderTest do
     locator = "synapsis://skills/#{record.id}"
 
     assign(ctx.agent, [])
-    assert {:error, :stale_snapshot} = SkillReader.read(snapshot, locator)
+    assert {:ok, %{content: "initial"}} = SkillReader.read(snapshot, locator)
     assign(ctx.agent, [record.id])
     {:ok, _} = Skills.update(record, %{enabled: false})
     assert {:error, :stale_snapshot} = SkillReader.search(snapshot, "frozen")
@@ -155,7 +155,7 @@ defmodule Synapsis.SkillReaderTest do
     assert {:error, :unsafe_path} = SkillReader.read(snapshot, "local://project/review")
   end
 
-  test "strict inputs and bounded candidate selection reject limits without silent truncation",
+  test "strict search inputs and result limits are independent of obsolete assignment limits",
        ctx do
     record = skill(%{name: "bounded", system_prompt_fragment: "small"})
     assign(ctx.agent, [record.id])
@@ -175,7 +175,7 @@ defmodule Synapsis.SkillReaderTest do
     assert {:error, :not_found} = SkillReader.read(snapshot, "synapsis://skills/unassigned")
     assert {:error, :invalid_input} = SkillReader.read(snapshot, "")
     assign(ctx.agent, Enum.map(1..129, fn _ -> Ecto.UUID.generate() end))
-    assert {:error, :candidate_limit} = SkillReader.snapshot(ctx.agent.id)
+    assert {:ok, ^snapshot} = SkillReader.snapshot(ctx.agent.id)
   end
 
   test "remote reads preserve exact source revision and digest and reject live source changes before loading",
@@ -372,14 +372,15 @@ defmodule Synapsis.SkillReaderTest do
       })
 
     disabled = skill(%{name: "disabled-explicit", enabled: false})
-    foreign = skill(%{name: "foreign-explicit"})
+    global = skill(%{name: "global-explicit", system_prompt_fragment: "Globally readable"})
     assign(ctx.agent, [manual.id, hidden.id, disabled.id])
     {:ok, snapshot} = SkillReader.snapshot(ctx.agent.id)
 
     for record <- [manual, hidden] do
       locator = "synapsis://skills/#{record.id}"
       assert {:error, :not_found} = SkillReader.read(snapshot, locator)
-      assert {:ok, %{results: []}} = SkillReader.search(snapshot, record.name)
+      assert {:ok, %{results: results}} = SkillReader.search(snapshot, record.name)
+      assert Enum.map(results, & &1.record_id) == [global.id]
       assert {:ok, binding} = SkillReader.select_explicit(snapshot, %{"locator" => locator})
       assert binding.record_id == record.id
 
@@ -391,12 +392,13 @@ defmodule Synapsis.SkillReaderTest do
       assert page.artifact_digest == nil
     end
 
-    for record <- [disabled, foreign] do
-      assert {:error, :not_found} =
-               SkillReader.read_explicit(snapshot, %{
-                 "locator" => "synapsis://skills/#{record.id}"
-               })
-    end
+    assert {:error, :not_found} =
+             SkillReader.read_explicit(snapshot, %{
+               "locator" => "synapsis://skills/#{disabled.id}"
+             })
+
+    assert {:ok, %{content: "Globally readable"}} =
+             SkillReader.read_explicit(snapshot, %{"locator" => "synapsis://skills/#{global.id}"})
   end
 
   test "explicit selection preserves unique-name compatibility and locator precedence", ctx do
@@ -442,7 +444,7 @@ defmodule Synapsis.SkillReaderTest do
              SkillReader.read_explicit(snapshot, %{"name" => unique.name}, root: "/")
   end
 
-  test "duplicate exact local locators retain first-assigned selection while names stay ambiguous",
+  test "duplicate exact local locators select deterministically regardless of legacy assignment order",
        ctx do
     records =
       for {directory, body} <- [
@@ -469,14 +471,15 @@ defmodule Synapsis.SkillReaderTest do
     assert first.id != second.id
     locator = "local://project/duplicate-local"
 
-    for {assigned, expected_body} <- [
-          {[second, first], "Second source body"},
-          {[first, second], "First source body"}
-        ] do
+    expected = Enum.min_by(records, & &1.id)
+
+    expected_body =
+      if expected.id == first.id, do: "First source body", else: "Second source body"
+
+    for assigned <- [[second, first], [first, second]] do
       assign(ctx.agent, Enum.map(assigned, & &1.id))
       {:ok, snapshot} = SkillReader.snapshot(ctx.agent.id)
       assert Enum.map(snapshot.bindings, & &1.entry.locator) == [locator, locator]
-      [expected | _] = assigned
 
       assert {:ok, binding} =
                SkillReader.select_explicit(snapshot, %{"locator" => locator})
@@ -504,13 +507,14 @@ defmodule Synapsis.SkillReaderTest do
     end
   end
 
-  test "explicit frozen reads reject reassignment, record changes and disabled agents", ctx do
+  test "explicit frozen reads ignore legacy assignment changes and reject changed records or disabled agents",
+       ctx do
     record = skill(%{name: "explicit-frozen", system_prompt_fragment: "Original"})
     assign(ctx.agent, [record.id])
     {:ok, snapshot} = SkillReader.snapshot(ctx.agent.id)
     input = %{"locator" => "synapsis://skills/#{record.id}"}
     assign(ctx.agent, [])
-    assert {:error, :stale_snapshot} = SkillReader.read_explicit(snapshot, input)
+    assert {:ok, %{content: "Original"}} = SkillReader.read_explicit(snapshot, input)
     assign(ctx.agent, [record.id])
     {:ok, _} = Skills.update(record, %{system_prompt_fragment: "Changed"})
     assert {:error, :stale_snapshot} = SkillReader.read_explicit(snapshot, input)

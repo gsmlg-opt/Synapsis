@@ -39,29 +39,19 @@ defmodule SynapsisWeb.ProviderCleanupLiveTest do
     {:ok, provider: provider}
   end
 
-  test "an open agent skill list removes skills deleted with their provider", %{
+  test "an open Settings skill list removes skills deleted with their provider", %{
     conn: conn,
     provider: provider
   } do
     skill = remote_skill(provider)
-    {:ok, view, _} = live(conn, ~p"/agent/skills")
-    assert has_element?(view, "a[href='/agent/skills/#{skill.id}/edit']")
+    {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
+    assert has_element?(view, "a[href='/settings/skills/#{skill.id}']")
 
     assert {:ok, _} = Providers.delete(provider.id)
 
-    refute has_element?(view, "a[href='/agent/skills/#{skill.id}/edit']")
-  end
-
-  test "an open agent skill editor redirects when its provider deletes the skill", %{
-    conn: conn,
-    provider: provider
-  } do
-    skill = remote_skill(provider)
-    {:ok, view, _} = live(conn, ~p"/agent/skills/#{skill.id}/edit")
-
-    assert {:ok, _} = Providers.delete(provider.id)
-
-    assert_redirect(view, ~p"/agent/skills")
+    render_async(view)
+    refute has_element?(view, "a[href='/settings/skills/#{skill.id}']")
   end
 
   test "an open skill detail redirects when its provider deletes the skill", %{
@@ -80,7 +70,7 @@ defmodule SynapsisWeb.ProviderCleanupLiveTest do
     conn: conn,
     provider: provider
   } do
-    {:ok, config} = Backplane.select_mcp_provider(provider.id)
+    {:ok, config} = Backplane.select_mcp_provider(provider.id, "cleanup-mcp")
     {:ok, view, _} = live(conn, ~p"/settings/mcp/#{config.id}")
     render_async(view)
     assert_receive :cleanup_refresh
@@ -95,7 +85,7 @@ defmodule SynapsisWeb.ProviderCleanupLiveTest do
     conn: conn,
     provider: provider
   } do
-    {:ok, config} = Backplane.select_mcp_provider(provider.id)
+    {:ok, config} = Backplane.select_mcp_provider(provider.id, "cleanup-mcp")
     {:ok, view, _} = live(conn, ~p"/settings/mcp/#{config.id}")
     render_async(view)
     assert_receive :cleanup_refresh

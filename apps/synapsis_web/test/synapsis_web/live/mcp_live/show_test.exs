@@ -73,7 +73,9 @@ defmodule SynapsisWeb.MCPLive.ShowTest do
         preset: "backplane"
       })
 
-    {:ok, config} = Synapsis.Backplane.select_mcp_provider(provider.id)
+    {:ok, config} = Synapsis.Backplane.select_mcp_provider(provider.id, "work-mcp")
+    legacy_name = "backplane-provider-" <> provider.id
+    {:ok, config} = MCPConfigs.update(config, %{name: legacy_name})
 
     on_exit(fn ->
       for source <- Synapsis.Backplane.Connection.list(),
@@ -84,6 +86,8 @@ defmodule SynapsisWeb.MCPLive.ShowTest do
     end)
 
     {:ok, view, _} = live(conn, ~p"/settings/mcp/#{config.id}")
+    assert has_element?(view, "#mcp-config-name[name='name']")
+    assert has_element?(view, "h2", legacy_name)
     react_form_submit(view, "mcp-config-form", %{"headers" => "X-Custom: retained"})
     unchanged = MCPConfigs.get(config.id)
     refute unchanged.config["provider_url_override"]
@@ -112,6 +116,14 @@ defmodule SynapsisWeb.MCPLive.ShowTest do
     assert {:streamable_http, overridden_transport} = Synapsis.MCP.Transport.build(overridden)
     assert overridden_transport[:base_url] == "https://override.example.test"
     assert overridden_transport[:mcp_path] == "/custom/mcp"
+
+    react_form_submit(view, "mcp-config-form", %{"name" => "  notes  ", "enabled" => "false"})
+    assert has_element?(view, "h2", "notes")
+    assert renamed = MCPConfigs.get(config.id)
+    assert renamed.name == "notes"
+    assert renamed.provider_id == config.provider_id
+    assert renamed.config["backplane_source_id"] == config.config["backplane_source_id"]
+    assert renamed.url == override
   end
 
   test "shows explicit live discovery status and action", %{conn: conn, config: config} do
@@ -165,7 +177,7 @@ defmodule SynapsisWeb.MCPLive.ShowTest do
 
   test "heading displays config name", %{conn: conn, config: config} do
     {:ok, view, _html} = live(conn, ~p"/settings/mcp/#{config.id}")
-    assert has_element?(view, "h1", config.name)
+    assert has_element?(view, "h2", config.name)
   end
 
   test "update_config shows success flash", %{conn: conn, config: config} do

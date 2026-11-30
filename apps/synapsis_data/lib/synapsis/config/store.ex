@@ -35,7 +35,8 @@ defmodule Synapsis.Config.Store do
     :memory,
     :samgita,
     :local_agent,
-    :title_service
+    :title_service,
+    :built_in_tools
   ]
 
   def types, do: @types
@@ -65,7 +66,7 @@ defmodule Synapsis.Config.Store do
   def put(type, attrs) when type in @types do
     with_write_lock(fn ->
       with :ok <- validate_references(type, attrs) do
-        Server.put(type, attrs) |> notify_credential_change(type, [attrs[:id] || attrs["id"]])
+        Server.put(type, attrs) |> notify_config_change(type, [attrs[:id] || attrs["id"]])
       end
     end)
   end
@@ -79,7 +80,7 @@ defmodule Synapsis.Config.Store do
           with {:ok, current} <- Server.get(type, id),
                merged = Map.merge(current, stringify_keys(attrs)),
                :ok <- validate_references(type, merged),
-               do: Server.merge_existing(type, id, attrs) |> notify_credential_change(type, [id])
+               do: Server.merge_existing(type, id, attrs) |> notify_config_change(type, [id])
         end)
 
   @doc "Apply a scheduler outcome only while the persisted schedule generation still owns it."
@@ -100,7 +101,7 @@ defmodule Synapsis.Config.Store do
     with_write_lock(fn ->
       with {:ok, _} <- Server.get(type, id),
            :ok <- validate_references(type, attrs),
-           do: Server.replace_existing(type, id, attrs) |> notify_credential_change(type, [id])
+           do: Server.replace_existing(type, id, attrs) |> notify_config_change(type, [id])
     end)
   end
 
@@ -109,7 +110,7 @@ defmodule Synapsis.Config.Store do
   def delete(type, id) when type in @types do
     with_write_lock(fn ->
       with :ok <- validate_deletion(type, id) do
-        Server.delete(type, id) |> notify_credential_change(type, [id])
+        Server.delete(type, id) |> notify_config_change(type, [id])
       end
     end)
   end
@@ -133,7 +134,7 @@ defmodule Synapsis.Config.Store do
         |> Enum.uniq()
         |> Enum.filter(&(Map.get(old, &1) != Map.get(current, &1)))
 
-      notify_credential_change(result, type, changed_ids)
+      notify_config_change(result, type, changed_ids)
     end)
   end
 
@@ -316,14 +317,24 @@ defmodule Synapsis.Config.Store do
 
   defp validate_deletion(_type, _id), do: :ok
 
-  defp notify_credential_change(result, :credential, ids)
+  defp notify_config_change(result, :credential, ids)
        when result == :ok or elem(result, 0) == :ok do
     key = {__MODULE__, :credential_changes}
     Process.put(key, Enum.uniq(Process.get(key, []) ++ Enum.reject(ids, &is_nil/1)))
     result
   end
 
-  defp notify_credential_change(result, _type, _ids), do: result
+  defp notify_config_change(result, type, _ids)
+       when type in [:backplane, :provider] and (result == :ok or elem(result, 0) == :ok) do
+    case Application.get_env(:synapsis_data, :backplane_sources_changed) do
+      callback when is_function(callback, 0) -> callback.()
+      _ -> :ok
+    end
+
+    result
+  end
+
+  defp notify_config_change(result, _type, _ids), do: result
 
   defp dispatch_credential_changes([]), do: :ok
 
@@ -380,6 +391,7 @@ defmodule Synapsis.Config.Store do
         :samgita -> "samgita.toml"
         :local_agent -> "local_agents.toml"
         :title_service -> "titles.toml"
+        :built_in_tools -> "built_in_tools.toml"
       end
 
     Path.join(config_dir(), name)

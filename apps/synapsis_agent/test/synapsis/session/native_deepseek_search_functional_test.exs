@@ -39,17 +39,19 @@ defmodule Synapsis.Session.NativeDeepSeekSearchFunctionalTest do
     install_search(harness)
 
     config =
-      Map.put(harness.agent_config.config, "web_search", %{
-        "provider" => "deepseek",
-        "credential_id" => credential.id,
-        "base_url" => Gaoxy.Test.url(harness.provider.fixture, "/"),
-        "timeout_ms" => 5000,
-        "cache_ttl_ms" => 60_000,
-        "count" => 3
-      })
+      %{
+        "web_search" => %{
+          "provider" => "deepseek",
+          "credential_id" => credential.id,
+          "base_url" => Gaoxy.Test.url(harness.provider.fixture, "/"),
+          "timeout_ms" => 5000,
+          "cache_ttl_ms" => 60_000,
+          "count" => 3
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     args = %{
       "query" => ~s( 雪🙂 "语言模型" site:example.org -site:archive.example lang:zh after:2026-01-01 ),

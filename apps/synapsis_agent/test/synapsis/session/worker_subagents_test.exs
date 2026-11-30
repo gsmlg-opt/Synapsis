@@ -87,6 +87,12 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
   } do
     owner = self()
 
+    assert {:ok, _} =
+             Synapsis.AgentConfigs.update(harness.agent_config, %{
+               assistant_name: "Nova Text",
+               assistant_profile: "I coordinate research across agents."
+             })
+
     {_state, worker_data} = :sys.get_state(worker_pid(id))
     assert worker_data.project_path == Path.expand(harness.tmp_dir)
 
@@ -145,6 +151,8 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
       assert length(:binary.matches(root_prompt, marker)) == 1
     end
 
+    assert root_prompt =~ ~s(Your configured name is "Nova Text".)
+    assert root_prompt =~ "I coordinate research across agents."
     assert_receive {:http_request, true, %{"instructions" => child_prompt}}, 10_000
 
     for {name, marker} <- files do

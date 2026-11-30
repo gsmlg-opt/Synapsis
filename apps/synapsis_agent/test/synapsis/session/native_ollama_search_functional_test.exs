@@ -27,15 +27,17 @@ defmodule Synapsis.Session.NativeOllamaSearchFunctionalTest do
     install_search(harness)
 
     config =
-      Map.put(harness.agent_config.config, "web_search", %{
-        "provider" => "ollama",
-        "base_url" => Gaoxy.Test.url(harness.provider.fixture, "/ordinary/v1/V1///"),
-        "cache_ttl_ms" => 60_000,
-        "count" => 3
-      })
+      %{
+        "web_search" => %{
+          "provider" => "ollama",
+          "base_url" => Gaoxy.Test.url(harness.provider.fixture, "/ordinary/v1/V1///"),
+          "cache_ttl_ms" => 60_000,
+          "count" => 3
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     args = %{
       "query" => ~s( 雪🙂 "语言模型" site:example.org -site:archive.example lang:zh after:2026-01-01 ),
@@ -314,7 +316,7 @@ defmodule Synapsis.Session.NativeOllamaSearchFunctionalTest do
     uses = Enum.filter(req["input"], &(&1["type"] == "function_call"))
 
     assert Enum.map(uses, fn call ->
-             update_in(call, ["function", "arguments"], &Formata.JSON.decode!/1)
+             Map.update!(call, "arguments", &Formata.JSON.decode!/1)
            end) ==
              Enum.map(calls, fn {id, name, input} ->
                %{

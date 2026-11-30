@@ -38,16 +38,18 @@ defmodule Synapsis.Session.NativeExaSearchFunctionalTest do
     base = Gaoxy.Test.url(harness.provider.fixture, "/exa/search/?route=ordinary#local")
 
     config =
-      Map.put(harness.agent_config.config, "web_search", %{
-        "provider" => "exa",
-        "credential_id" => credential.id,
-        "base_url" => "  " <> base <> "  ",
-        "timeout_ms" => 5000,
-        "count" => 100
-      })
+      %{
+        "web_search" => %{
+          "provider" => "exa",
+          "credential_id" => credential.id,
+          "base_url" => "  " <> base <> "  ",
+          "timeout_ms" => 5000,
+          "count" => 100
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     args = %{
       "query" => " native Exa search ",

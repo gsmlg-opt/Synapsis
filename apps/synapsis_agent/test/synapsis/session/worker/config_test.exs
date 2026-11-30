@@ -33,6 +33,49 @@ defmodule Synapsis.Session.Worker.ConfigTest do
     refute Map.has_key?(google, :provider_id)
   end
 
+  test "session selection applies the chosen model's context and Think level" do
+    backup_id = Ecto.UUID.generate()
+    identity = %{provider: "openai", model: "gpt-4.1"}
+
+    agent = %{
+      configured_default_model: identity,
+      reasoning_effort: "high",
+      max_tokens: 4096,
+      model_options: %{
+        "context_window" => 80_000,
+        "compact_ratio" => 0.95,
+        "backups" => [
+          %{
+            "model_id" => backup_id,
+            "reasoning_effort" => "low",
+            "context_window" => 16_000,
+            "compact_ratio" => 0.45
+          }
+        ]
+      }
+    }
+
+    backup = %Session{
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      config: %{"model_id" => backup_id}
+    }
+
+    primary = struct!(Session, identity)
+
+    selected = Config.ensure_agent_model(agent, backup)
+    assert selected.reasoning_effort == "low"
+    assert selected.model_context_window == 16_000
+    assert selected.compact_ratio == 0.45
+    assert selected.max_tokens == 4096
+
+    restored = Config.ensure_agent_model(selected, primary)
+    assert restored.reasoning_effort == "high"
+    assert restored.model_context_window == 80_000
+    assert restored.compact_ratio == 0.95
+    assert restored.max_tokens == 4096
+  end
+
   for native_snapshot? <- [false, true] do
     test "refresh preserves the Skill catalog frozen at session boot, native snapshot: #{native_snapshot?}" do
       session = %Session{

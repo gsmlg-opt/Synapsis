@@ -483,12 +483,8 @@ defmodule Synapsis.Session.InputProvenanceFunctionalTest do
 
           blocks when is_list(blocks) ->
             Enum.map_join(blocks, "", fn
-              %{"type" => type, "text" => text}
-              when type in ["text", "input_text", "output_text"] ->
-                text
-
-              _ ->
-                ""
+              %{"type" => type, "text" => text} when type in ["input_text", "output_text"] -> text
+              _ -> ""
             end)
 
           nil ->

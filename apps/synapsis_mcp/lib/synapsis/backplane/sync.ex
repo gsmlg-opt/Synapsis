@@ -857,6 +857,29 @@ defmodule Synapsis.Backplane.Sync do
     )
   end
 
+  defp reconcile_skills(connection, capabilities, Skills, complete?) do
+    existing =
+      Map.new(owned_skills(connection.id), &{marker(&1.config_overrides, "external_id"), &1})
+
+    {returned, omitted} =
+      Enum.map_reduce(capabilities, existing, fn capability, remaining ->
+        {current, remaining} = Map.pop(remaining, capability.external_id)
+        {{current && current.id, skill_attrs(capability, current)}, remaining}
+      end)
+
+    missing =
+      for {_id, skill} <- omitted do
+        attrs =
+          if complete?,
+            do: %{config_overrides: mark_disappeared(skill.config_overrides)},
+            else: %{}
+
+        {skill.id, attrs}
+      end
+
+    Skills.import_many(connection.id, returned ++ missing)
+  end
+
   defp reconcile_skills(connection, capabilities, skill_store, complete?) do
     original = owned_skills(connection.id, skill_store)
     existing = Map.new(original, &{marker(&1.config_overrides, "external_id"), &1})
@@ -1091,7 +1114,34 @@ defmodule Synapsis.Backplane.Sync do
          generation
        ) do
     mcp = find_mcp(connection.id, capability.external_id, mcp_store)
-    source_name = available_mcp_name(connection, mcp)
+
+    with {:ok, source_name} <- available_mcp_name(connection, mcp) do
+      persist_mcp_config(
+        connection,
+        mcp,
+        source_name,
+        capability,
+        tools,
+        runtime,
+        mcp_store,
+        generation
+      )
+    end
+  end
+
+  defp reconcile_mcp_config(_connection, _snapshot, _runtime, _mcp_store, _generation),
+    do: {:error, :missing_mcp_server_capability}
+
+  defp persist_mcp_config(
+         connection,
+         mcp,
+         source_name,
+         capability,
+         tools,
+         runtime,
+         mcp_store,
+         generation
+       ) do
     available = capability.enabled_by_source
 
     config =
@@ -1185,9 +1235,6 @@ defmodule Synapsis.Backplane.Sync do
       end
     end
   end
-
-  defp reconcile_mcp_config(_connection, _snapshot, _runtime, _mcp_store, _generation),
-    do: {:error, :missing_mcp_server_capability}
 
   defp reconciled_mcp_url(connection, nil), do: Connection.mcp_url(connection)
 
@@ -1555,13 +1602,19 @@ defmodule Synapsis.Backplane.Sync do
     available_name(connection, names)
   end
 
+  defp available_mcp_name(%{provider_id: id, name: "provider-" <> id}, nil),
+    do: {:error, :mcp_name_required}
+
+  defp available_mcp_name(%{provider_id: id, name: "provider-" <> id}, current),
+    do: {:ok, current.name}
+
   defp available_mcp_name(connection, current) do
     names =
       MCPConfigs.list()
       |> Enum.reject(&(&1.id == id_of(current)))
       |> Enum.map(& &1.name)
 
-    available_name(connection, names)
+    {:ok, available_name(connection, names)}
   end
 
   defp available_name(connection, occupied) do

@@ -108,6 +108,11 @@ defmodule SynapsisWeb.CredentialLive.Index do
      assign(socket, form_error: message)}
   end
 
+  defp reference_path(%{kind: :built_in_tool, id: section}),
+    do: SynapsisWeb.ToolSettingsLive.Components.built_in_settings_path(section)
+
+  defp reference_path(reference), do: ~p"/settings/providers/#{reference.id}"
+
   defp close_form(socket) do
     socket
     |> reset_react_form("credential-form")
@@ -134,7 +139,7 @@ defmodule SynapsisWeb.CredentialLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
-    <.settings_layout current_path="/settings/credentials" content_class="max-w-5xl">
+    <.settings_layout current_path="/settings/credentials">
       <.breadcrumb class="mb-4">
         <:crumb to={~p"/settings"}>Settings</:crumb>
         <:crumb>Credentials</:crumb>
@@ -148,13 +153,13 @@ defmodule SynapsisWeb.CredentialLive.Index do
       </div>
 
       <div :if={@delete_references != []} role="alert" class="mb-4 text-sm text-error">
-        This credential is in use. Change or remove its reference in these Providers before deleting:
+        This credential is in use. Update its references before deleting it.
         <.link
-          :for={provider <- @delete_references}
-          navigate={~p"/settings/providers/#{provider.id}"}
+          :for={reference <- @delete_references}
+          navigate={reference_path(reference)}
           class="link ml-2"
         >
-          {provider.name}
+          {reference.name}
         </.link>
       </div>
 
@@ -193,21 +198,21 @@ defmodule SynapsisWeb.CredentialLive.Index do
           </div>
           <div class="text-sm mt-2">
             <span :if={@references[credential.id] == []} class="text-on-surface-variant">
-              No Providers use this credential.
+              No references.
             </span>
             <.link
-              :for={provider <- @references[credential.id]}
-              navigate={~p"/settings/providers/#{provider.id}"}
+              :for={reference <- @references[credential.id]}
+              navigate={reference_path(reference)}
               class="link mr-3"
             >
-              {provider.name}
+              {reference.name}
             </.link>
           </div>
         </.dm_card>
       </div>
 
       <p :if={@credentials == []} class="text-center text-on-surface-variant py-12">
-        No credentials configured. Add a credential to use it with your Providers.
+        No credentials configured.
       </p>
 
       <.dm_modal

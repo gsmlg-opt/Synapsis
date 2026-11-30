@@ -131,12 +131,7 @@ defmodule Synapsis.Session.NativeReadableWebFetchFunctionalTest do
 
     on_exit(fn -> SessionHarness.cleanup!(h) end)
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(h.agent_config, %{
-               tools: [@name],
-               config:
-                 Map.put(h.agent_config.config, "web_allowed_hosts", ["localhost", "127.0.0.1"])
-             })
+    assert {:ok, _} = Synapsis.AgentConfigs.update(h.agent_config, %{tools: [@name]})
 
     Agent.update(h.counter, &Map.put(&1, :http_paths, []))
     h

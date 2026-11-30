@@ -304,7 +304,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   defp load_devices(socket) do
     internal =
       Enum.map(Synapsis.AgentConfigs.list_enabled(), fn agent ->
-        {"agent:#{agent.id}", "Synapsis · #{agent.label || agent.name}"}
+        {"agent:#{agent.id}", "Synapsis · #{Synapsis.AgentConfig.display_name(agent)}"}
       end)
 
     local =

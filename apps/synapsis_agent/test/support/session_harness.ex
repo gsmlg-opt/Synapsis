@@ -4,6 +4,7 @@ defmodule Synapsis.Agent.TestSupport.SessionHarness do
   """
 
   alias Synapsis.Agent.TestSupport.DeterministicProvider
+  alias Synapsis.Config.Store, as: ConfigStore
   alias Synapsis.Session.DynamicSupervisor
 
   @doc "Build an agent + session wired to a deterministic provider (and optional tool)."
@@ -79,6 +80,27 @@ defmodule Synapsis.Agent.TestSupport.SessionHarness do
       Agent.stop(harness.counter)
     end
 
+    :ok
+  end
+
+  @doc "Install the host search configuration for a synchronous fixture and restore it on exit."
+  def set_host_search!(sections) do
+    previous = ConfigStore.get(:built_in_tools, "default")
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case previous do
+        {:ok, record} -> ConfigStore.put(:built_in_tools, record)
+        {:error, :not_found} -> ConfigStore.delete(:built_in_tools, "default")
+      end
+    end)
+
+    settings =
+      Synapsis.BuiltInTools.get()
+      |> Map.drop(~w(web_search tavily_search firecrawl_search))
+      |> Map.merge(sections)
+      |> Map.put("id", "default")
+
+    {:ok, _} = ConfigStore.put(:built_in_tools, settings)
     :ok
   end
 

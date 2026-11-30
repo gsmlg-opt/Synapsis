@@ -1006,7 +1006,8 @@ defmodule Synapsis.VoiceSession do
       prompt =
         ContextBuilder.build_system_prompt(:voice,
           agent_config: agent,
-          agent_id: agent.name
+          agent_id: agent.name,
+          assistant_identity: false
         )
 
       voice_instructions =
@@ -1496,7 +1497,20 @@ defmodule Synapsis.VoiceSession do
     if run == :waiting do
       SessionAdapter.voice_input(state.adapter, input)
     else
-      context = Map.put(state.context, :native_history, state.canonical)
+      {name, profile} =
+        case AgentConfigs.get(state.context.agent.id) do
+          %AgentConfig{} = agent ->
+            {AgentConfig.display_name(agent), agent.assistant_profile}
+
+          nil ->
+            {state.context.agent.label, Map.get(state.context.agent, :assistant_profile)}
+        end
+
+      context =
+        state.context
+        |> Map.put(:native_history, state.canonical)
+        |> Map.put(:voice_assistant_identity, {name, profile})
+
       SessionAdapter.prompt(state.adapter, context, input)
     end
 

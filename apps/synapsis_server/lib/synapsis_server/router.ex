@@ -10,7 +10,6 @@ defmodule SynapsisServer.Router do
               SynapsisWeb.AgentLive.Agents,
               SynapsisWeb.AgentLive.Sessions,
               SynapsisWeb.AgentLive.Toolsets,
-              SynapsisWeb.AgentLive.Skills,
               SynapsisWeb.SettingsLive,
               SynapsisWeb.PluginMarketplaceLive,
               SynapsisWeb.CredentialLive.Index,
@@ -21,6 +20,7 @@ defmodule SynapsisServer.Router do
               SynapsisWeb.MemoryLive.Show,
               SynapsisWeb.SkillLive.Index,
               SynapsisWeb.SkillLive.Show,
+              SynapsisWeb.ToolSettingsLive.BuiltIn,
               SynapsisWeb.MCPLive.Index,
               SynapsisWeb.MCPLive.Show,
               SynapsisWeb.ModelTierLive.Index,
@@ -98,6 +98,14 @@ defmodule SynapsisServer.Router do
     pipe_through :browser
 
     get "/agent", RedirectController, :agent
+    get "/agent/tools", RedirectController, :toolsets
+    get "/agent/tools/new", RedirectController, :new_toolset
+    get "/agent/tools/:id/edit", RedirectController, :edit_toolset
+    get "/agent/skills", RedirectController, :skills
+    get "/agent/skills/:id/edit", RedirectController, :skill
+    get "/agent/memory", RedirectController, :memory_records
+    get "/agent/memory/new", RedirectController, :new_memory_record
+    get "/agent/memory/:id", RedirectController, :memory_record
   end
 
   scope "/", SynapsisWeb do
@@ -107,15 +115,13 @@ defmodule SynapsisServer.Router do
 
     live "/agent/daemon", AgentLive.Daemon, :index
     live "/agent/agents", AgentLive.Agents, :index
-    live "/agent/agents/new", AgentLive.Agents, :new
+    live "/agent/agents/new", AgentLive.Agents, :select_type
+    live "/agent/agents/new/type/:kind", AgentLive.Agents, :new
     live "/agent/agents/:id/config", AgentLive.Agents, :config
     live "/agent/agents/:id/config/:tab", AgentLive.Agents, :config
-    live "/agent/tools", AgentLive.Toolsets, :index
-    live "/agent/tools/new", AgentLive.Toolsets, :new
-    live "/agent/tools/:id/edit", AgentLive.Toolsets, :edit
-    live "/agent/skills", AgentLive.Skills, :index
-    live "/agent/skills/new", AgentLive.Skills, :new
-    live "/agent/skills/:id/edit", AgentLive.Skills, :edit
+    live "/agent/toolsets", AgentLive.Toolsets, :index
+    live "/agent/toolsets/new", AgentLive.Toolsets, :new
+    live "/agent/toolsets/:id/edit", AgentLive.Toolsets, :edit
     live "/agent/agents/:agent_id/sessions", AgentLive.Sessions, :sessions
     live "/agent/agents/:agent_id/sessions/:session_id", AgentLive.Sessions, :session
 
@@ -140,12 +146,18 @@ defmodule SynapsisServer.Router do
     live "/settings/models", ModelTierLive.Index, :index
 
     live "/settings/memory", MemorySettingsLive.Index, :index
-    live "/agent/memory", MemoryLive.Index, :index
-    live "/agent/memory/new", MemoryLive.Index, :new
-    live "/agent/memory/:id", MemoryLive.Show, :show
+    live "/settings/memory/records", MemoryLive.Index, :index
+    live "/settings/memory/records/new", MemoryLive.Index, :new
+    live "/settings/memory/records/:id", MemoryLive.Show, :show
 
     live "/settings/skills", SkillLive.Index, :index
     live "/settings/skills/:id", SkillLive.Show, :show
+
+    live "/settings/tools", AgentLive.Toolsets, :index
+    live "/settings/tools/new", AgentLive.Toolsets, :new
+    live "/settings/tools/built-in", ToolSettingsLive.BuiltIn, :index
+    live "/settings/tools/built-in/:name", ToolSettingsLive.BuiltIn, :show
+    live "/settings/tools/:id/edit", AgentLive.Toolsets, :edit
 
     live "/settings/mcp", MCPLive.Index, :index
     live "/settings/mcp/new", MCPLive.Index, :new

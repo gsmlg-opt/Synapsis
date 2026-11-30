@@ -28,7 +28,7 @@ defmodule SynapsisWeb.SettingsLiveTest do
   test "keeps other settings in the sidebar instead of overview cards", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/settings")
 
-    for path <- ["providers", "models", "memory", "mcp"] do
+    for path <- ["providers", "models", "memory", "tools"] do
       assert has_element?(view, "[data-testid='settings-sidebar'] a[href='/settings/#{path}']")
 
       refute has_element?(

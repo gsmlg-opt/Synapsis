@@ -20,17 +20,27 @@ OpenClaw 只作为**产品形态参考**（常驻、记忆、技能、自动化�
 - Skills、MCP、Memory 与 Sigma 等其他 Backplane agent 共享相同的运行时代码和调用方式，Synapsis 不另造一套协议。
 - 存储沿用 ADR-006：会话进程是在途回合的读权威，Concord 保存每回合快照，配置为 TOML，记忆为文件。
 
+Agent 的 Overview 中，Agent ID 为只读。可编辑的 Name 用于显示，Name 和 Assistant profile 会加入文字与实时语音的助手身份上下文。旧配置沿用原显示名，原 Description 不会进入上下文。Name 旁的头像可长按打开编辑弹窗，上传或恢复默认头像后随配置保存。头像显示在 Agent 列表与会话中。
+
+Agent 的启停统一在 Management 中管理。旧配置中的 `read_only` 在加载时忽略，保存时清除。
+
 已保存的 Agent 可以在配置的 Workspace 页设置工作区路径，并在同页的 Files 中编辑该目录下的四个 Markdown 文件。`AGENTS.md` 写工作规则，`SOUL.md` 写助手风格，`USER.md` 写用户偏好，`MEMORY.md` 保存长期记忆。路径和文件独立保存，文件编辑器始终使用已保存的路径。使用同一工作区的 Agent 共享这些文件。私有主会话可读取全部四项，子会话和关闭记忆上下文的会话只读取其中的工作规则和助手风格。
 
 **工作区初始化**分为准备文件和首次私有对话两步。已保存的 Agent 可在 Management → **Initialize workspace files** 检查目标目录并确认。系统从随应用发布的 Markdown 模板补齐四份文件，并升级与上一版起始模板逐字节一致的文件。用户编辑过的文件和主动留空的文件保留。文字会话启动或恢复、语音首次连接也会补齐缺失的文件；首次使用空目录时会一并准备引导，已有项目可从 Management 主动开启引导。
 
 **首次私有对话**使用工作区的临时 `BOOTSTRAP.md`。Agent 优先处理用户当前的请求，再逐项商定角色与语气、用户偏好、工作约定和需要长期记住的决定。Agent 将用户同意的内容写入对应文件，回读核对，完成后移除引导。用户也可自行在 Workspace 编辑文件，再到 Management 点击 **Finish setup**。工作区记录已生成过引导，完成后重启或再次初始化都会沿用这一状态。子会话、共享会话和自动化任务不会收到首次对话引导。后续模型运行仍会在首次请求前按会话范围和上下文预算读取工作区文件。
 
-原生 Agent 在 Skills 配置中选择 Backplane 发现来源，保存为 `config["backplane_skill_source_ids"]`。会话独立读取来源的常驻摘要。使用 `synapsis::skills_search(query="*")` 并省略 `source_id`，可列出当前 Agent 有权自动使用的已分配技能和私有技能，结果遵循 `limit` 并标明截断。该来源已分配的其他技能仍可搜索与读取。`synapsis::skills_search` 的 `source_id` 参数搜索该来源，其结果带精确 revision/digest 和分配条件。完整清单同步继续更新可分配记录，发现结果通过既有 `skill_ids` 分配约束读取。`synapsis::skills_read` 的可选 `resource` 读取同一已验证包中列出的相对文件，读取结束清理临时目录。常驻发现与搜索通过 Backplane Skill Protocol SDK 调用。未确认发现视图的旧服务端返回 `unsupported_capability`。
+文本 Agent 的 Model 卡片从 Settings → Models 选择主力和备用模型。新会话使用主力模型，聊天中可以手动选择配置好的备用模型。各项可以独立选择 Think level、上下文预算和 Compact ratio。上下文预算以 token 计量，也可以沿用 Settings 中的模型上下文窗口。Compact ratio 默认 0.9，可在 0.45–0.95 内设置。预计 token 使用量超过该比例时，系统压缩旧消息。OpenAI GPT-6 系列的 Light 档位使用 API 值 `low`。备用项可以设置聊天选择器中的显示名。
 
-`synapsis::skills_create` 使用来源当前凭据创建 Backplane 技能，必填 `source_id`、小写连字符 `slug`、显示名称 `name`、`description` 与 Markdown 正文 `content`。新 Agent 沿用原生写工具默认策略。已有 Agent 可在 Agent → Tools 页面创建或编辑 Toolset，于 Workflow 分类选中该工具，再在具体 Agent 的 Tools 配置选择这个 Toolset，并在 Skills 选择目标 Backplane 发现来源。来源凭据需要 `skill::write` 权限。创建返回精确版本引用，分配与常驻展示由各自配置管理。私有技能继续通过 `synapsis::skill_workshop` 编辑。
+Settings → Skills 中启用且来源可用的技能对所有已配置的原生 Agent 开放。点击技能可只读浏览其文件、SKILL.md 的 YAML front matter 和正文。带有 `disable-model-invocation: true` 的技能仅供显式调用。
 
-原生技能发现使用显式分配的本地根和 Agent 私有 workshop。显式本地根可以指向 `~/.agents/skills`。通过 Synapsis 连接的 Sigma 使用 Sigma 执行端的来源策略。外部 Codex 的技能发现由其实际 app-server 版本与配置决定。
+原生 Agent 在 Skills 配置中选择 Backplane 发现来源，保存为 `config["backplane_skill_source_ids"]`。会话独立读取来源的常驻摘要。使用 `synapsis::skills_search(query="*")` 并省略 `source_id`，可列出当前 Agent 可自动使用的全局技能和自己的私有技能，结果遵循 `limit` 并标明截断。`synapsis::skills_search` 的 `source_id` 参数搜索该来源，其结果带精确 revision/digest，并标明该版本是否已同步且可读取。`synapsis::skills_read` 的可选 `resource` 读取同一已验证包中列出的相对文件，读取结束清理临时目录。常驻发现与搜索通过 Backplane Skill Protocol SDK 调用。未确认发现视图的旧服务端返回 `unsupported_capability`。
+
+Synapsis 监督 Backplane Skill Protocol 的共享 `Directory`。每个启用的 Skill Protocol 来源用当前凭据订阅 `/skill-protocol/v1/events`。SDK 接收初始目录，按通知更新变更的技能，重连时使用上一次 generation。新会话快照读取该目录，根据技能启用状态、来源可用性和精确版本判断读取资格。旧服务对通知端点返回 404 时，使用 `catalog?view=always`。权限拒绝会撤下该来源的目录。搜索、精确版本读取和全局技能清单同步继续走各自的 HTTP 接口。
+
+`synapsis::skills_create` 使用来源当前凭据创建 Backplane 技能，必填 `source_id`、小写连字符 `slug`、显示名称 `name`、`description` 与 Markdown 正文 `content`。新 Agent 沿用原生写工具默认策略。已有 Agent 可在 Settings → Tools → Toolset 页面创建或编辑 Toolset，于 Workflow 分类选中该工具，再在具体 Agent 的 Tools 配置选择这个 Toolset，并在 Skills 选择目标 Backplane 发现来源。来源凭据需要 `skill::write` 权限。创建返回精确版本引用，全局启用状态与来源的常驻展示分别管理。私有技能继续通过 `synapsis::skill_workshop` 编辑。
+
+原生技能发现使用已配置的本地技能目录和 Agent 私有 workshop。显式本地根可以指向 `~/.agents/skills`。通过 Synapsis 连接的 Sigma 使用 Sigma 执行端的来源策略。外部 Codex 的技能发现由其实际 app-server 版本与配置决定。
 
 ## 3. 工具范围
 
@@ -42,7 +52,17 @@ OpenClaw 只作为**产品形态参考**（常驻、记忆、技能、自动化�
 
 新增工具需要说明它服务于第 1 节的哪个用途。
 
+Settings → Tools → Built in 按分类列出本机的全部内置工具，可按名称、分类或说明搜索。点击工具会在当前列表上打开弹窗。有独立配置的工具显示表单，其他工具显示说明及适用的共享设置入口。保存成功或取消后回到原来的筛选结果。内置工具的独立配置保存在 `built_in_tools.toml`，供本机所有 Agent 共用。每个 Agent 仍通过 Toolset 选择可调用的工具。
+
+- Web Fetch 默认通过 Elixir 获取 HTTP(S) 页面，可切换到本机 Lightpanda 或 Firecrawl。请求和重定向可访问任意主机。Lightpanda 可指定可执行文件，Firecrawl 可指定服务地址和已保存的凭据。
+- Web Search 默认关闭，可选择 Ollama Cloud、Exa 或 Tavily，使用 Settings → Credentials 中保存的凭据。Tavily Search 和 Firecrawl Search 可分别配置自己的连接。清除独立连接后，仅在 Web Search 使用对应后端时继承其配置。
+- Browser 使用 `backplane_cdp` 连接本机端口（默认 9222）。首次浏览时若端口未监听，Synapsis 会执行配置的启动命令并等待 CDP 就绪。各会话分别持有页面编号和元素引用。Synapsis 启动的浏览器可由 `stop` 关闭，默认空闲 300 秒后自动关闭，设为 0 可改为仅手动关闭。连接到已经运行的浏览器时，其进程由原启动方管理。
+
+旧 Agent 的浏览器 profile 和网页工具设置不再用于运行时配置。Browser 工具 revision 2 使用 CDP 的数字 `pageId` 和快照中的元素 `uid`。
+
 模型直接调用 MCP 工具时，函数名包含来源名称，例如 `mcp__backplane__agent-note__get_note`。普通会话和实时语音均按本次请求的工具目录将调用映射回来源 ID 和原始工具名。
+
+在 Agents → 具体 Agent → Automation 中添加定时任务时，任务绑定当前 Agent 并使用其配置的工具。执行时间可填 UTC cron 或带时区偏移的一次性时间。该页显示当前 Agent 的下次执行时间和最近结果，并提供立即运行与启停。全局队列和 Daemon 就绪状态可通过 `/api/agent/daemon/status` 查看，调度器健康可通过 `/api/health` 查看。
 
 ## 4. 委派与 Samgita
 

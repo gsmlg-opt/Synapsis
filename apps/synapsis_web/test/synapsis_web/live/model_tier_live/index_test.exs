@@ -320,7 +320,8 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
       Models.create(%{provider_id: provider.id, model: "manual", context_window: 32768})
 
     {:ok, view, _} = live(conn, ~p"/settings/models")
-    render_hook(view, "edit_model", %{"id" => model.id})
+    assert has_element?(view, "button[aria-label='Edit model manual'] svg")
+    view |> element("button[aria-label='Edit model manual']") |> render_click()
     assert has_element?(view, "#model-modal-title", "Edit Model")
     assert has_element?(view, "#model-modal option[value='32768'][selected]")
 
@@ -336,7 +337,13 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
     assert edited.context_window == 8192
     refute edited.enabled
     assert render(view) =~ "Edited"
-    render_hook(view, "delete_model", %{"id" => model.id})
+
+    assert has_element?(
+             view,
+             "button[aria-label='Delete model manual'][command='show-modal'] svg"
+           )
+
+    view |> element("#delete-model-action-#{model.id}-confirm") |> render_click()
     assert {:error, :not_found} = Models.get(model.id)
   end
 

@@ -14,7 +14,8 @@ defmodule SynapsisAgent.Application do
       {Registry, keys: :unique, name: Synapsis.Voice.Registry},
       {DynamicSupervisor, strategy: :one_for_one, name: Synapsis.Voice.Supervisor},
       Synapsis.Agent.Supervisor,
-      Synapsis.Voice.DeviceCallRestorer
+      Synapsis.Voice.DeviceCallRestorer,
+      Synapsis.Browser.Host
     ]
 
     opts = [strategy: :rest_for_one, name: SynapsisAgent.Supervisor]

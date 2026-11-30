@@ -1,8 +1,8 @@
 defmodule Synapsis.SkillReader do
   @moduledoc """
-  Bounded, inert reads of assigned and private learned skills for a persisted agent.
+  Bounded, inert reads of global and private learned skills for a persisted agent.
 
-  Snapshots bind assignment UUIDs separately from source-qualified catalog IDs.
+  Snapshots bind global record UUIDs separately from source-qualified catalog IDs.
   Schema-2 discovery pairs assigned bindings with revision-qualified workshop
   bindings. Search can use a trusted prepared body view. Reads recheck assigned
   source configuration and validate only the selected learned tree/document.
@@ -29,7 +29,6 @@ defmodule Synapsis.SkillReader do
 
   @max_document 2 * 1_024 * 1_024
   @non_prompt_instruction_bytes 256 * 1_024
-  @max_candidates 128
   @timeout 1_000
 
   def snapshot(agent_id) do
@@ -39,18 +38,23 @@ defmodule Synapsis.SkillReader do
   def valid_snapshot?(%{schema: 2} = snapshot), do: SkillDiscovery.valid_snapshot?(snapshot)
 
   def valid_snapshot?(%{agent_id: agent_id, assignment_ids: ids, bindings: bindings} = snapshot) do
-    Map.keys(snapshot) |> Enum.sort() == [:agent_id, :assignment_ids, :bindings] and
-      valid_id?(agent_id) and is_list(ids) and length(ids) <= @max_candidates and
-      Enum.all?(ids, &valid_id?/1) and ids == Enum.uniq(ids) and
-      is_list(bindings) and length(bindings) <= @max_candidates and
-      Enum.all?(bindings, fn
-        %{record_id: id, entry: %Entry{}, fingerprint: fingerprint} = binding ->
-          Enum.sort(Map.keys(binding)) == [:entry, :fingerprint, :record_id] and
-            id in ids and is_binary(fingerprint) and byte_size(fingerprint) == 64
+    if is_list(ids) and is_list(bindings) do
+      record_ids = MapSet.new(ids)
 
-        _ ->
-          false
-      end)
+      Map.keys(snapshot) |> Enum.sort() == [:agent_id, :assignment_ids, :bindings] and
+        valid_id?(agent_id) and Enum.all?(ids, &valid_id?/1) and
+        MapSet.size(record_ids) == length(ids) and
+        Enum.all?(bindings, fn
+          %{record_id: id, entry: %Entry{}, fingerprint: fingerprint} = binding ->
+            map_size(binding) == 3 and MapSet.member?(record_ids, id) and
+              is_binary(fingerprint) and byte_size(fingerprint) == 64
+
+          _ ->
+            false
+        end)
+    else
+      false
+    end
   end
 
   def valid_snapshot?(_), do: false
@@ -76,7 +80,7 @@ defmodule Synapsis.SkillReader do
          true <- is_binary(query) and String.valid?(query) and byte_size(query) in 1..2048,
          limit = Keyword.get(opts, :limit, 5),
          true <- is_integer(limit) and limit in 1..20,
-         :ok <- body_view(snapshot, Keyword.get(opts, :body_view)) do
+         :ok <- validate_body_view(snapshot, Keyword.get(opts, :body_view)) do
       bounded(opts, fn _ ->
         with :ok <- current(snapshot) do
           matches =
@@ -102,9 +106,10 @@ defmodule Synapsis.SkillReader do
     end
   end
 
-  defp body_view(_snapshot, nil), do: :ok
+  @doc false
+  def validate_body_view(_snapshot, nil), do: :ok
 
-  defp body_view(snapshot, %{snapshot: same, index: index, coverage: coverage}) do
+  def validate_body_view(snapshot, %{snapshot: same, index: index, coverage: coverage}) do
     count = Enum.count(bindings(snapshot), &eligible?(&1.entry))
 
     if same === snapshot and is_map(index) and
@@ -118,7 +123,7 @@ defmodule Synapsis.SkillReader do
        else: {:error, :invalid_input}
   end
 
-  defp body_view(_, _), do: {:error, :invalid_input}
+  def validate_body_view(_, _), do: {:error, :invalid_input}
 
   defp rank(entries, "*", _view), do: Enum.sort_by(entries, &{&1.name, &1.binding.entry.locator})
   defp rank(entries, query, nil), do: SkillSearch.rank(entries, query)
@@ -336,6 +341,24 @@ defmodule Synapsis.SkillReader do
     end
   end
 
+  @doc "Exact locators that uniquely identify an automatically readable catalog entry."
+  def readable_locators(snapshot) do
+    case bindings(snapshot) do
+      bindings when is_list(bindings) ->
+        bindings
+        |> Enum.filter(&eligible?(&1.entry))
+        |> Enum.frequencies_by(& &1.entry.locator)
+        |> Enum.flat_map(fn
+          {locator, 1} -> [locator]
+          _ -> []
+        end)
+        |> MapSet.new()
+
+      _ ->
+        MapSet.new()
+    end
+  end
+
   def select(snapshot, locator) do
     with true <- valid_snapshot?(snapshot),
          true <- is_binary(locator) and String.valid?(locator) and byte_size(locator) in 1..4096 do
@@ -460,52 +483,51 @@ defmodule Synapsis.SkillReader do
 
   defp capture(agent_id) do
     with true <- valid_id?(agent_id),
-         %{enabled: true, config: config} <- AgentConfigs.get(agent_id),
-         ids when is_list(ids) <- Map.get(config || %{}, "skill_ids", []),
-         true <- Enum.all?(ids, &valid_id?/1) and ids == Enum.uniq(ids),
-         true <- length(ids) <= @max_candidates do
-      bindings =
-        Enum.flat_map(ids, fn id ->
-          case Skills.get(id) do
-            nil ->
-              []
-
-            skill ->
-              if Skills.runtime_available?(skill) do
-                [entry] = SkillCatalog.snapshot([skill])
-                [%{record_id: id, entry: entry, fingerprint: fingerprint(skill, entry)}]
-              else
-                []
-              end
-          end
+         %{enabled: true} <- AgentConfigs.get(agent_id) do
+      {rows, _sources} =
+        Skills.reduce_available({[], %{}}, fn skill, {rows, sources} ->
+          [entry] = SkillCatalog.snapshot([skill])
+          {fingerprint, sources} = fingerprint(skill, entry, sources)
+          binding = %{record_id: skill.id, entry: entry, fingerprint: fingerprint}
+          {[{skill.name, skill.id, binding} | rows], sources}
         end)
 
-      {:ok, %{agent_id: agent_id, assignment_ids: ids, bindings: bindings}}
+      rows = Enum.sort(rows)
+
+      {:ok,
+       %{
+         agent_id: agent_id,
+         assignment_ids: Enum.map(rows, &elem(&1, 1)),
+         bindings: Enum.map(rows, &elem(&1, 2))
+       }}
     else
-      false ->
-        case AgentConfigs.get(agent_id) do
-          %{config: %{"skill_ids" => ids}} when is_list(ids) and length(ids) > @max_candidates ->
-            {:error, :candidate_limit}
-
-          _ ->
-            {:error, :unavailable}
-        end
-
-      _ ->
-        {:error, :unavailable}
+      _ -> {:error, :unavailable}
     end
   end
 
   defp current(%{schema: 2} = snapshot), do: SkillDiscovery.assigned_current(snapshot)
 
   defp current(snapshot) do
-    case capture(agent_id(snapshot)) do
+    case snapshot(agent_id(snapshot)) do
       {:ok, fresh} when fresh === snapshot -> :ok
       _ -> {:error, :stale_snapshot}
     end
   end
 
-  defp fingerprint(skill, %Entry{authority: :backplane, source_id: source_id}) do
+  defp fingerprint(skill, %Entry{authority: :backplane, source_id: id}, sources) do
+    case Map.fetch(sources, id) do
+      {:ok, state} ->
+        {hash({skill, state}), sources}
+
+      :error ->
+        state = source_fingerprint(id)
+        {hash({skill, state}), Map.put(sources, id, state)}
+    end
+  end
+
+  defp fingerprint(skill, _entry, sources), do: {hash(skill), sources}
+
+  defp source_fingerprint(source_id) do
     case Store.get(:backplane, source_id) do
       {:ok, source} ->
         provider =
@@ -514,14 +536,12 @@ defmodule Synapsis.SkillReader do
             id -> provider_state(Store.get(:provider, id))
           end
 
-        hash({skill, source_state(source), provider})
+        hash({source_state(source), provider})
 
       _ ->
-        hash({skill, :unavailable})
+        :unavailable
     end
   end
-
-  defp fingerprint(skill, _entry), do: hash(skill)
 
   # Connection/ProviderSource route by these identities and endpoint fields.
   # Credentials are deliberately resolved live by the loader: rotating their
@@ -639,6 +659,14 @@ defmodule Synapsis.SkillReader do
       {:ok, content} when is_binary(content) -> {:ok, content}
       _ -> {:error, :unavailable}
     end
+  end
+
+  @doc "Read one configured local skill document with path, identity, size and digest checks."
+  def local_document(%Entry{authority: :local, loader: %{root: root}, skill_id: id} = entry) do
+    with :ok <- local_path(root, id),
+         {:ok, raw} <- local_content(root, id, @max_document),
+         :ok <- local_digest(entry, raw),
+         do: Parser.parse(raw)
   end
 
   defp local_content(root, skill_id, limit) do
@@ -890,7 +918,7 @@ defmodule Synapsis.SkillReader do
          {:ok, content} <- File.read(descriptor.path) do
       {:ok, content}
     else
-      nil -> {:error, "Assigned local Skill is no longer available"}
+      nil -> {:error, "Local skill is no longer available"}
       {:error, reason} -> {:error, format_error(reason)}
     end
   end

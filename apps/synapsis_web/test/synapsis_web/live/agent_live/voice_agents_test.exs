@@ -6,20 +6,30 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
   alias Synapsis.Provider.Registry
   alias Synapsis.Voice.History
 
-  test "voice setup shows required fields first and validates them before save", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/agent/agents/new")
-    react_form_change(view, "agent-config-form", %{"agent" => %{"kind" => "voice"}})
+  test "voice creation validates required fields in Voice setup and Model", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/voice")
 
     assert has_element?(view, "[data-form-id='agent-config-form'][phx-change='validate']")
     assert has_element?(view, "[data-voice-required] input[name='agent[name]'][required]")
+    assert has_element?(view, "[data-voice-model-settings].hidden")
+
+    view |> element("button[phx-value-tab='model']", "Model") |> render_click()
+
+    assert has_element?(view, "[data-voice-model-settings]:not(.hidden)")
+    assert has_element?(view, "[data-voice-settings].hidden")
 
     assert has_element?(
              view,
-             "[data-voice-required] select[name='agent[voice_provider]'][aria-required='true']"
+             "[data-voice-model-settings] select[name='agent[voice_provider]'][aria-required='true']"
            )
 
-    assert has_element?(view, "[data-voice-required] input[name='agent[voice_model]'][required]")
-    refute has_element?(view, "[data-voice-required] [name='agent[description]']")
+    assert has_element?(
+             view,
+             "[data-voice-model-settings] input[name='agent[voice_model]'][required]"
+           )
+
+    assert has_element?(view, "#agent-assistant-profile")
+    refute has_element?(view, "[name='agent[description]']")
     assert field_errors(view) == %{}
 
     react_form_change(view, "agent-config-form", %{
@@ -44,16 +54,13 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
   test "new and edit forms persist voice settings through the existing Agent editor", %{
     conn: conn
   } do
-    {:ok, view, _} = live(conn, ~p"/agent/agents/new")
-    assert has_element?(view, "select[name='agent[kind]']")
-    assert has_element?(view, "[data-agent-editor='standard'] #agent-provider-model-picker")
-    refute has_element?(view, "[data-voice-settings]")
+    {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/voice")
+    refute has_element?(view, "[name='agent[kind]']")
 
     react_form_change(view, "agent-config-form", %{
       "agent" => %{
-        "kind" => "voice",
         "name" => "voice-helper",
-        "label" => "Voice helper",
+        "assistant_name" => "Voice helper",
         "voice_provider" => "backplane",
         "voice_model" => "openai/gpt-realtime"
       }
@@ -68,6 +75,8 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
     refute has_element?(view, "#agent-backup-model-picker")
     refute has_element?(view, "select[name='agent[reasoning_effort]']")
     refute has_element?(view, "button[phx-value-tab='runtime']")
+    refute has_element?(view, "[name='agent[read_only]']")
+    refute has_element?(view, "[name='agent[enabled]']")
 
     view |> element("button[phx-value-tab='audio']", "Audio") |> render_click()
 
@@ -121,20 +130,59 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
     assert html =~ "Voice Agent"
     assert has_element?(edit, "[data-agent-editor='voice'] [data-voice-settings]:not(.hidden)")
     refute has_element?(edit, "#agent-provider-model-picker")
-    react_form_submit(edit, "agent-config-form", %{"agent" => %{"voice" => "marin"}})
+    refute has_element?(edit, "[name='agent[kind]']")
+
+    react_form_change(edit, "agent-config-form", %{"agent" => %{"kind" => "standard"}})
+    assert has_element?(edit, "[data-agent-editor='voice']")
+
+    react_form_submit(edit, "agent-config-form", %{
+      "agent" => %{"kind" => "host_voice", "voice" => "marin"}
+    })
+
     updated = AgentConfigs.get(agent.id)
+    assert updated.kind == :voice
     assert updated.audio_mode == "browser"
     assert updated.voice == "marin"
     assert updated.browser_audio_input_device == "web-mic"
+    refute has_element?(edit, "[name='agent[voice_model]']")
+
+    model_path = ~p"/agent/agents/#{agent.id}/config/model"
+    edit |> element("a[href='#{model_path}']", "Model") |> render_click()
+    assert_patch(edit, model_path)
+    assert has_element?(edit, "[data-voice-model-settings] input[name='agent[voice_model]']")
+    refute has_element?(edit, "[name='agent[voice]']")
+
+    react_form_submit(edit, "agent-config-form", %{
+      "agent" => %{"voice_model" => "openai/gpt-realtime-mini", "voice" => "cedar"}
+    })
+
+    assert %{voice_model: "openai/gpt-realtime-mini", voice: "marin"} = AgentConfigs.get(agent.id)
+
+    audio_path = ~p"/agent/agents/#{agent.id}/config/audio"
+    edit |> element("a[href='#{audio_path}']") |> render_click()
+    assert_patch(edit, audio_path)
+    assert has_element?(edit, "[data-voice-audio-settings]")
+    refute has_element?(edit, "[data-voice-settings]")
+
+    react_form_submit(edit, "agent-config-form", %{
+      "agent" => %{
+        "browser_audio_output_volume" => "95",
+        "host_audio_output_volume" => "25",
+        "voice" => "cedar"
+      }
+    })
+
+    assert AgentConfigs.get(agent.id).browser_audio_output_volume == 95
+    assert AgentConfigs.get(agent.id).host_audio_output_volume == agent.host_audio_output_volume
+    assert AgentConfigs.get(agent.id).voice == "marin"
   end
 
   test "Device Voice Agent setup exposes only host devices and rejects a second Device Voice Agent",
        %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/agent/agents/new")
+    {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/host_voice")
 
     react_form_change(view, "agent-config-form", %{
       "agent" => %{
-        "kind" => "host_voice",
         "name" => "host-helper",
         "voice_provider" => "backplane",
         "voice_model" => "openai/gpt-realtime"
@@ -155,11 +203,10 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
 
     cleanup_agent(agent)
 
-    {:ok, duplicate, _} = live(conn, ~p"/agent/agents/new")
+    {:ok, duplicate, _} = live(conn, ~p"/agent/agents/new/type/host_voice")
 
     react_form_change(duplicate, "agent-config-form", %{
       "agent" => %{
-        "kind" => "host_voice",
         "name" => "second-host",
         "voice_provider" => "backplane",
         "voice_model" => "openai/gpt-realtime"
@@ -207,10 +254,12 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
              SynapsisWeb.AgentLive.Agents.handle_event("test_voice_audio", params, draft)
   end
 
-  test "voice history becomes read-only after conversion to the Device Voice Agent", %{conn: conn} do
+  test "voice history becomes read-only when a Device Voice Agent replaces a Voice Agent", %{
+    conn: conn
+  } do
     {:ok, agent} =
       AgentConfigs.create(%{
-        name: "converted-host",
+        name: "replacement-host",
         kind: :voice,
         provider: "backplane",
         voice_model: "openai/gpt-realtime"
@@ -219,7 +268,17 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
     cleanup_agent(agent)
     {:ok, old_session} = Synapsis.Sessions.create(agent.name)
     on_exit(fn -> Synapsis.Sessions.delete(old_session.id) end)
-    {:ok, agent} = AgentConfigs.update(agent, %{kind: :host_voice})
+    {:ok, _} = AgentConfigs.delete(agent)
+
+    {:ok, agent} =
+      AgentConfigs.create(%{
+        name: agent.name,
+        kind: :host_voice,
+        provider: agent.provider,
+        voice_model: agent.voice_model
+      })
+
+    cleanup_agent(agent)
     {:ok, fixed} = Synapsis.Sessions.create(agent.name)
     assert fixed.id == agent.id
     assert old_session.id != fixed.id
@@ -239,7 +298,7 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
              "Device Voice Agent history is read-only"
   end
 
-  test "a former Device Voice Agent conversation stays read-only after changing its Agent type",
+  test "a former Device Voice Agent conversation stays read-only when replaced by a Voice Agent",
        %{conn: conn} do
     {:ok, agent} =
       AgentConfigs.create(%{
@@ -251,7 +310,17 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
 
     cleanup_agent(agent)
     {:ok, old_session} = Synapsis.Sessions.create(agent.name)
-    {:ok, agent} = AgentConfigs.update(agent, %{kind: :voice})
+    {:ok, _} = AgentConfigs.delete(agent)
+
+    {:ok, agent} =
+      AgentConfigs.create(%{
+        name: agent.name,
+        kind: :voice,
+        provider: agent.provider,
+        voice_model: agent.voice_model
+      })
+
+    cleanup_agent(agent)
 
     {:ok, history, _} = live(conn, ~p"/agent/agents/#{agent.name}/sessions/#{old_session.id}")
     assert has_element?(history, "[data-host-history]", "read-only history")
@@ -327,14 +396,17 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
 
     on_exit(fn -> Registry.unregister(provider) end)
 
-    {:ok, view, _} = live(conn, ~p"/agent/agents/new")
-    react_form_change(view, "agent-config-form", %{"agent" => %{"kind" => "voice"}})
+    {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/voice")
 
     assert react_form_submit(view, "agent-config-form", %{"agent" => %{"name" => "Voice Test"}}) =~
              "Name must start with a letter or digit"
 
+    assert has_element?(view, "[data-voice-settings]:not(.hidden)")
+
     assert react_form_submit(view, "agent-config-form", %{"agent" => %{"name" => "voice-test"}}) =~
              "Select a Backplane connection."
+
+    assert has_element?(view, "[data-voice-model-settings]:not(.hidden)")
 
     react_form_change(view, "agent-config-form", %{"agent" => %{"voice_provider" => provider}})
     view |> element("[phx-click='refresh_realtime_models']") |> render_click()
@@ -562,39 +634,25 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
     end
   end
 
-  test "type changes preserve unsubmitted text and voice fields", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/agent/agents/new")
+  test "creation uses the selected type even if a form event supplies another type", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/voice")
 
     react_form_change(view, "agent-config-form", %{
       "agent" => %{
-        "kind" => "voice",
-        "provider" => "text-provider",
-        "voice_provider" => "voice-gateway",
-        "label" => "Keep my draft",
-        "voice_model" => "openai/gpt-realtime",
-        "browser_audio_input_device" => "browser-input"
+        "kind" => "standard",
+        "name" => "fixed-type",
+        "voice_provider" => "backplane",
+        "voice_model" => "openai/gpt-realtime"
       }
     })
 
-    react_form_change(view, "agent-config-form", %{"agent" => %{"kind" => "standard"}})
-    assert has_element?(view, "#agent-provider-hidden[value='text-provider']")
-    refute has_element?(view, "[data-voice-settings]")
+    assert has_element?(view, "[data-agent-editor='voice']")
+    refute has_element?(view, "[data-agent-editor='standard']")
 
-    react_form_change(view, "agent-config-form", %{"agent" => %{"kind" => "voice"}})
+    react_form_submit(view, "agent-config-form", %{"agent" => %{"kind" => "host_voice"}})
 
-    assert has_element?(
-             view,
-             "select[name='agent[voice_provider]'] option[value='voice-gateway'][selected]"
-           )
-
-    assert has_element?(view, "input[name='agent[voice_model]'][value='openai/gpt-realtime']")
-
-    assert has_element?(
-             view,
-             "select[name='agent[browser_audio_input_device]'] option[value='browser-input'][selected]"
-           )
-
-    assert render(view) =~ "Keep my draft"
+    assert %{kind: :voice, audio_mode: "browser", voice_model: "openai/gpt-realtime"} =
+             AgentConfigs.get_by_name("fixed-type")
   end
 
   defp cleanup_agent(agent) do

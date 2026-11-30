@@ -1,13 +1,13 @@
 # 实时语音 Agent
 
-在 **Agents → New Agent** 的 **Agent type** 选择 **Voice Agent**（浏览器音频）或 **Device Voice Agent**（宿主音频），页面会切换到
-**Voice setup**。原有 Agent 的默认类型为
-**Standard**，现有普通 Provider 和 Responses 配置继续可用。
+在 **Agents → New Agent** 先选择 **Standard Agent**、**Voice Agent**（浏览器音频）或
+**Device Voice Agent**（宿主音频），再填写该类型的创建表单。Agent 创建后类型不可更改。
+缺省类型的旧配置按 **Standard Agent** 读取，现有普通 Provider 和 Responses 配置继续可用。
 
 ## 配置与通话
 
-1. 先填写 **Required settings** 中的名称、Backplane 连接和 Realtime 模型。编辑时会校验
-   字段格式，错误显示在对应字段下方。选择配置为 Backplane 根地址或根 `/v1` 的
+1. 在 **Voice setup** 填写名称，在 **Model** 选择 Backplane 连接和 Realtime 模型。字段错误显示在
+   对应字段下方。选择配置为 Backplane 根地址或根 `/v1` 的
    Provider 连接。语音使用这条连接的服务端
    bearer。从 **Refresh Realtime models** 读取独立目录，选择或输入包含 Provider
    限定名的模型，例如 `openai/gpt-realtime`。直通路由允许手工输入资格模型，实际准入
@@ -43,8 +43,7 @@
 
 每套宿主配置最多有一个 `kind = "host_voice"`，停用后仍占用名额。固定会话沿用该 Agent 的 UUID，
 不能单独删除或复制。升级后已有 `kind = "voice"` 使用浏览器端点，原宿主设备设置予以保留。
-需要继续使用宿主设备时，可将指定的 Voice Agent 原地改为 Device Voice Agent。原有会话历史保留，
-宿主通话统一进入该 Agent 的固定会话。
+需要使用宿主设备时，可新建一个 Device Voice Agent。宿主通话统一进入该 Agent 的固定会话。
 
 ## 端点支持
 
@@ -73,7 +72,7 @@ Synapsis 服务端持有长期 Realtime WebSocket 和音频控制器。VAD 自�
 工具、指令及历史核对并接管同一个响应。工具调用通过核对后才交给 Conversation 执行。Realtime 的函数参数描述省略其接口拒绝的顶层 JSON Schema 组合与约束关键字，
 例如 `anyOf`。Realtime 只接收 JSON 函数工具，自定义语法工具（如 `apply_patch`）仅在支持它的协议上提供。
 语音提示保留 Agent 指令、身份与记忆；函数说明随工具发送一次。选用技能搜索工具时，
-提示按 Backplane 来源列出已分配的可见技能名称，模型按需搜索描述和读取细节。Conversation 执行前仍按工具原始 schema 验证参数。
+提示列出所选 Backplane 来源的常驻可见技能名称，模型按需搜索描述和读取细节。Conversation 执行前仍按工具原始 schema 验证参数。
 媒体通道独立传递有界 PCM16、24 kHz、mono 帧，租约、代次、序号用于隔离浏览器
 和设备切换。宿主使用 Pulse 播放时钟和回声参考设备，浏览器使用设备输出时间戳。
 宿主起播时最多等待 360 毫秒，以吸收 Realtime 音频包的到达抖动；已有足够的 PCM 帧时立即播放。

@@ -104,7 +104,7 @@ defmodule Synapsis.Session.NativeSkillWorkshopFunctionalTest do
     [learned_entry] = snapshot.learned.bindings |> Enum.map(& &1.entry)
     assert learned_entry.name == assigned.name
     refute learned_entry.locator == "synapsis://skills/#{assigned.id}"
-    assert snapshot.assigned.assignment_ids == [assigned.id, manual.id]
+    assert snapshot.assigned.assignment_ids == [manual.id, assigned.id]
 
     {search, next} =
       invoke(ctx, first, "automatic-search", @search, %{"query" => "release evidence"})

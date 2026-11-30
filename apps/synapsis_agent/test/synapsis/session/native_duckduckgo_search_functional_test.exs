@@ -202,10 +202,10 @@ defmodule Synapsis.Session.NativeDuckDuckGoSearchFunctionalTest do
   end
 
   defp configure(harness, search) do
-    config = Map.put(harness.agent_config.config, "web_search", search)
+    config = %{"web_search" => search}
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
   end
 
   defp assert_admitted(harness) do
@@ -502,7 +502,7 @@ defmodule Synapsis.Session.NativeDuckDuckGoSearchFunctionalTest do
     uses = Enum.filter(req["input"], &(&1["type"] == "function_call"))
 
     assert Enum.map(uses, fn call ->
-             update_in(call, ["function", "arguments"], &Formata.JSON.decode!/1)
+             Map.update!(call, "arguments", &Formata.JSON.decode!/1)
            end) ==
              Enum.map(calls, fn {id, name, input} ->
                %{

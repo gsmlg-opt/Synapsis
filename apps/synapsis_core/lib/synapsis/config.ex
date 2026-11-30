@@ -35,7 +35,6 @@ defmodule Synapsis.Config do
           "model" => nil,
           "modelTier" => "default",
           "reasoningEffort" => "medium",
-          "readOnly" => false,
           "permissionMode" => "yolo"
         }
       },
@@ -133,7 +132,6 @@ defmodule Synapsis.Config do
       "tools" => :tools,
       "toolContractVersion" => :tool_contract_version,
       "reasoningEffort" => :reasoning_effort,
-      "readOnly" => :read_only,
       "maxTokens" => :max_tokens,
       "modelTier" => :model_tier,
       "fallbackModels" => :fallback_models,

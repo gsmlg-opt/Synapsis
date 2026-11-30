@@ -1,9 +1,11 @@
 defmodule SynapsisWeb.SkillLive.IndexTest do
   use SynapsisWeb.ConnCase
-  import SynapsisWeb.ReactFormHelpers
+
+  alias Synapsis.{AgentConfigs, Skills}
 
   test "an open source picker refreshes providers added and deleted elsewhere", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
 
     {:ok, provider} =
       Synapsis.Providers.create(%{
@@ -14,18 +16,20 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       })
 
     Phoenix.PubSub.broadcast(Synapsis.PubSub, "providers:catalog", {:provider_catalog_changed})
+    render_async(view)
 
     assert has_element?(
              view,
-             "[data-form-id='skill-source-form'] [data-dm-react-field*='#{provider.id}']"
+             "#skill-source-provider option[value='#{provider.id}']"
            )
 
     assert {:ok, _} = Synapsis.Providers.delete(provider.id)
     Phoenix.PubSub.broadcast(Synapsis.PubSub, "providers:catalog", {:provider_catalog_changed})
+    render_async(view)
 
     refute has_element?(
              view,
-             "[data-form-id='skill-source-form'] [data-dm-react-field*='#{provider.id}']"
+             "#skill-source-provider option[value='#{provider.id}']"
            )
   end
 
@@ -45,15 +49,35 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
 
     on_exit(fn -> Synapsis.Providers.delete(provider.id) end)
     refute Enum.any?(Synapsis.Backplane.Connection.list(), &(&1.provider_id == provider.id))
-    {:ok, view, html} = live(conn, ~p"/settings/skills")
-    assert html =~ "Remote skill sources"
-    assert has_element?(view, "[data-form-id='skill-source-form']")
-    react_form_submit(view, "skill-source-form", %{"provider_id" => provider.id})
+    {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "button[command='show-modal'][commandfor='skill-sources-modal']",
+             "Remote skill sources"
+           )
+
+    refute has_element?(view, "dialog#skill-sources-modal[open]")
+
+    view
+    |> form("dialog#skill-sources-modal #skill-source-form", %{"provider_id" => provider.id})
+    |> render_submit()
+
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "dialog#skill-sources-modal [role='status']",
+             "Remote skill source added"
+           )
 
     assert source =
              Enum.find(Synapsis.Backplane.Connection.list(), &(&1.provider_id == provider.id))
 
     assert source.connection_options["enabled_surfaces"] == ["skills"]
+    assert has_element?(view, "[data-source-id='#{source.id}']", provider.name)
+    refute has_element?(view, "[data-source-id='#{source.id}']", source.name)
     Synapsis.Backplane.Connection.delete(source)
   end
 
@@ -63,6 +87,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     :ok = Synapsis.Config.Store.Server.delete(:provider, provider.id)
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
 
     reason =
       "Provider #{provider.id} no longer exists. Choose a provider and click Add remote source."
@@ -89,6 +114,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     {:ok, _} = Synapsis.Providers.update(provider.id, %{enabled: false})
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
 
     assert has_element?(
              view,
@@ -102,6 +128,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     :ok = Synapsis.Config.Store.Server.delete(:provider, provider.id)
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
     refute has_element?(view, "[data-source-id='#{source.id}']")
     assert {:ok, _} = Synapsis.Backplane.Connection.get(source.id)
   end
@@ -126,6 +153,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     end)
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
     button = "[phx-click='refresh_source'][phx-value-id='#{source.id}']"
     row = "[data-source-id='#{source.id}']"
     view |> element(button) |> render_click()
@@ -133,6 +161,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     assert render_async(view) =~
              "Remote skill discovery failed. Backplane requires a valid credential"
 
+    render_async(view)
     assert has_element?(view, "#{row} [role='alert']", "HTTP 401")
     assert has_element?(view, "#{row} a[href='/settings/providers/#{provider.id}']")
 
@@ -148,6 +177,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
 
     view |> element(button) |> render_click()
     assert render_async(view) =~ "Remote skills refreshed"
+    render_async(view)
     refute has_element?(view, "#{row} [role='alert']")
   end
 
@@ -158,6 +188,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     :ok = Synapsis.Config.Store.Server.delete(:credential, credential.id)
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
 
     assert has_element?(
              view,
@@ -182,8 +213,10 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     end)
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
     view |> element("[phx-click='refresh_source'][phx-value-id='#{source.id}']") |> render_click()
     assert render_async(view) =~ "Remote skills refreshed. Check source status for tools."
+    render_async(view)
     assert has_element?(view, "[data-source-id='#{source.id}'] [role='alert']", "tools:")
   end
 
@@ -192,6 +225,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     {:ok, _} = Synapsis.Providers.update(provider.id, %{base_url: nil})
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
 
     assert has_element?(
              view,
@@ -204,6 +238,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     {_provider, source} = create_source(%{}, "tools")
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
+    render_async(view)
 
     assert has_element?(
              view,
@@ -224,10 +259,26 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
   end
 
   describe "skills page" do
-    test "mounts and renders heading", %{conn: conn} do
-      {:ok, view, html} = live(conn, ~p"/settings/skills")
-      assert html =~ "Skills"
+    test "renders the page shell before loading the skills table", %{conn: conn} do
+      {:ok, skill} = Skills.create(%{name: "asynchronously-loaded-skill"})
+
+      conn = get(conn, ~p"/settings/skills")
+      html = html_response(conn, 200)
+      assert html =~ "Loading skills"
+      refute html =~ ~s(id="skills-table")
+      refute html =~ skill.name
+
+      {:ok, view, _} = live(conn)
+      render_async(view)
       assert has_element?(view, "h1", "Skills")
+
+      assert has_element?(
+               view,
+               "#skills-table a[href='/settings/skills/#{skill.id}']",
+               skill.name
+             )
+
+      refute render(view) =~ "Loading skills"
     end
 
     test "shows breadcrumb navigation", %{conn: conn} do
@@ -235,68 +286,222 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       assert html =~ "Settings"
     end
 
-    test "shows create form", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills")
-      assert html =~ "Create"
+    test "lists local and remote skills in one table without creating or deleting them", %{
+      conn: conn
+    } do
+      {provider, source} = create_source()
+      {:ok, local} = Skills.create(%{name: "local-skill", is_builtin: true})
+
+      {:ok, remote} =
+        Skills.create(%{
+          name: "remote-skill",
+          config_overrides: %{"backplane_source_id" => source.id}
+        })
+
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      render_async(view)
+
+      assert has_element?(view, "table#skills-table tr", local.name)
+      assert has_element?(view, "table#skills-table tr", remote.name)
+      assert has_element?(view, "table#skills-table tr [data-label='Source']", provider.name)
+      refute has_element?(view, "#skills-table [data-label='Source']", source.name)
+      assert has_element?(view, "#skills-table [data-label='Scope'] .badge", "global")
+      refute has_element?(view, "form[phx-submit='create_skill']")
+      refute has_element?(view, "button[phx-click='delete_skill']")
     end
 
-    test "lists existing skills", %{conn: conn} do
-      Synapsis.Skills.create(%{name: "my-skill", scope: "global", description: "A test skill"})
+    test "shows skill descriptions in a fixed-width column with the full text in a popover", %{
+      conn: conn
+    } do
+      description = String.duplicate("A long skill description. ", 12) <> "Last sentence."
+      {:ok, skill} = Skills.create(%{name: "description-skill", description: description})
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      render_async(view)
+      popover_id = "skill-description-#{skill.id}"
 
-      {:ok, _view, html} = live(conn, ~p"/settings/skills")
-      assert html =~ "my-skill"
-      assert html =~ "global"
+      refute has_element?(view, "#skills-table [data-label='Name']", description)
+
+      assert has_element?(
+               view,
+               "#skills-table [data-label='Description'].w-64 button.w-64.truncate[commandfor='#{popover_id}']",
+               description
+             )
+
+      assert has_element?(view, "##{popover_id}[popover='auto']", description)
     end
 
-    test "deletes a skill", %{conn: conn} do
-      {:ok, skill} =
-        Synapsis.Skills.create(%{name: "to-delete", scope: "global", description: "bye"})
+    @tag :tmp_dir
+    test "reads manual invocation flags from configured local files", %{conn: conn, tmp_dir: root} do
+      manual = "---\nname: manual\ndisable-model-invocation: true\n---\nBody"
+      File.mkdir_p!(Path.join(root, "manual"))
+      File.write!(Path.join([root, "manual", "SKILL.md"]), manual)
 
-      {:ok, view, html} = live(conn, ~p"/settings/skills")
-      assert html =~ "to-delete"
+      for name <- ["manual", "missing"] do
+        {:ok, _} =
+          Skills.create(%{name: name, config_overrides: %{"source" => "local", "root" => root}})
+      end
 
-      view
-      |> element(~s(button[phx-click="delete_skill"][phx-value-id="#{skill.id}"]))
-      |> render_click()
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      render_async(view)
 
-      html = render(view)
-      refute html =~ "to-delete"
-    end
+      badge = "[title='disable-model-invocation: true']"
 
-    test "create_skill with empty name shows error flash", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills")
-      view |> react_form_submit("create-skill-form", %{"name" => "", "scope" => "global"})
-      assert render(view) =~ "Failed to create skill"
-    end
+      assert has_element?(
+               view,
+               "#skills-table tr:has(input[aria-label='Select manual']) #{badge}"
+             )
 
-    test "create_skill navigates to skill show page", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills")
+      assert has_element?(view, "#skills-table tr", "missing")
 
-      assert {:error, {:live_redirect, %{to: "/settings/skills/" <> _}}} =
-               view
-               |> react_form_submit("create-skill-form", %{
-                 "name" => "redirect-skill",
-                 "scope" => "global"
-               })
-    end
-
-    test "built-in skill does not show delete button", %{conn: conn} do
-      {:ok, skill} =
-        Synapsis.Skills.create(%{name: "builtin-skill", scope: "global", is_builtin: true})
-
-      {:ok, view, html} = live(conn, ~p"/settings/skills")
-      assert html =~ "builtin-skill"
-      # Built-in skills should not have a delete button
       refute has_element?(
                view,
-               ~s(button[phx-click="delete_skill"][phx-value-id="#{skill.id}"])
+               "#skills-table tr:has(input[aria-label='Select missing']) #{badge}"
              )
     end
 
-    test "scope selector has global option only", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills")
-      assert html =~ "Global"
-      refute html =~ "Project"
+    test "labels manual-only skills from front matter or synchronized metadata", %{conn: conn} do
+      {:ok, _local} =
+        Skills.create(%{
+          name: "local-manual",
+          system_prompt_fragment:
+            "---\nname: local-manual\ndescription: Manual\ndisable-model-invocation: true\n---\nBody"
+        })
+
+      for {name, flag} <- [{"remote-manual", true}, {"automatic", false}] do
+        {:ok, _skill} =
+          Skills.create(%{
+            name: name,
+            config_overrides: %{"source_metadata" => %{"disable_model_invocation" => flag}}
+          })
+      end
+
+      {:ok, _hidden} =
+        Skills.create(%{name: "hidden", config_overrides: %{"prompt_visible" => false}})
+
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      render_async(view)
+      badge = "[title='disable-model-invocation: true']"
+
+      for name <- ["local-manual", "remote-manual"] do
+        assert has_element?(
+                 view,
+                 "#skills-table tr:has(input[aria-label='Select #{name}']) #{badge}"
+               )
+      end
+
+      for name <- ["automatic", "hidden"] do
+        refute has_element?(
+                 view,
+                 "#skills-table tr:has(input[aria-label='Select #{name}']) #{badge}"
+               )
+      end
+    end
+
+    test "disables and re-enables a remote skill globally", %{conn: conn} do
+      {_provider, source} = create_source()
+      {:ok, agent} = AgentConfigs.create(%{name: "skill-status-agent"})
+
+      {:ok, skill} =
+        Skills.create(%{
+          name: "remote-status",
+          config_overrides: %{"backplane_source_id" => source.id, "external_revision" => "r1"}
+        })
+
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      render_async(view)
+      button = "#skills-table button[phx-click='set_skill_enabled'][phx-value-id='#{skill.id}']"
+
+      assert has_element?(view, "#{button}[aria-label='Disable remote-status'] svg")
+      assert has_element?(view, "#skill-status-#{skill.id}-tooltip[role='tooltip']", "Disable")
+      view |> element("#{button}[aria-label='Disable remote-status']") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#skills-table [data-label='Status'] .badge", "Disabled")
+      assert %{enabled: false, config_overrides: config} = Skills.get(skill.id)
+      assert config == skill.config_overrides
+      assert [] = Skills.list_skills_for_agent_name(agent.name)
+
+      view |> element("#{button}[aria-label='Enable remote-status']") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#skills-table [data-label='Status'] .badge", "Enabled")
+      assert [%{id: id, enabled: true}] = Skills.list_skills_for_agent_name(agent.name)
+      assert id == skill.id
+    end
+
+    test "bulk status changes affect only checked skills and support selecting all", %{conn: conn} do
+      {:ok, first} = Skills.create(%{name: "first-selected"})
+      {:ok, second} = Skills.create(%{name: "second-selected"})
+      {:ok, other} = Skills.create(%{name: "not-selected"})
+
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      render_async(view)
+
+      for skill <- [first, second] do
+        view |> element("input[aria-label='Select #{skill.name}']") |> render_click()
+      end
+
+      assert has_element?(
+               view,
+               "#skills-table thead th:first-child #skills-select-all[aria-checked='mixed']"
+             )
+
+      assert has_element?(view, "[role='status']", "2 selected")
+
+      view
+      |> element("button[phx-click='bulk_skill_status']", "Disable selected")
+      |> render_click()
+
+      render_async(view)
+
+      refute Skills.get(first.id).enabled
+      refute Skills.get(second.id).enabled
+      assert Skills.get(other.id).enabled
+
+      view |> element("#skills-select-all") |> render_click()
+      assert has_element?(view, "#skills-select-all[aria-checked='true'][checked]")
+      assert has_element?(view, "[role='status']", "3 selected")
+
+      view
+      |> element("button[phx-click='bulk_skill_status']", "Enable selected")
+      |> render_click()
+
+      render_async(view)
+
+      assert Enum.all?([first, second, other], &Skills.get(&1.id).enabled)
+
+      view |> element("#skills-select-all") |> render_click()
+      assert has_element?(view, "#skills-select-all[aria-checked='false']:not([checked])")
+      refute has_element?(view, "[phx-click='bulk_skill_status']")
+    end
+
+    test "loads skills in batches and selects skills beyond the visible rows", %{conn: conn} do
+      for index <- 1..61 do
+        {:ok, _} = Skills.create(%{name: "batch-skill-#{index}"})
+      end
+
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      render_async(view)
+
+      rows = "#skills-table tbody tr"
+      more = "button[phx-click='show_more_skills']"
+      assert has_element?(view, "#{rows}:nth-child(30)")
+      refute has_element?(view, "#{rows}:nth-child(31)")
+
+      view |> element("#skills-select-all") |> render_click()
+      assert has_element?(view, "[role='status']", "61 selected")
+
+      view |> element(more, "Show more skills") |> render_click()
+      assert has_element?(view, "#{rows}:nth-child(60) input[checked]")
+      refute has_element?(view, "#{rows}:nth-child(61)")
+
+      view |> element(more, "Show more skills") |> render_click()
+      assert has_element?(view, "#{rows}:nth-child(61) input[checked]")
+
+      refute has_element?(
+               view,
+               "#{rows} input[phx-click='toggle_skill_selection']:not([checked])"
+             )
+
+      refute has_element?(view, more)
     end
 
     test "heading displays Skills", %{conn: conn} do
@@ -309,7 +514,8 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
         Synapsis.Skills.create(%{name: name, scope: "global"})
       end
 
-      {:ok, _view, html} = live(conn, ~p"/settings/skills")
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      html = render_async(view)
       assert html =~ "alpha-skill"
       assert html =~ "beta-skill"
       assert html =~ "gamma-skill"
@@ -318,14 +524,16 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
     test "skill links to its show page", %{conn: conn} do
       {:ok, skill} = Synapsis.Skills.create(%{name: "link-test-skill", scope: "global"})
 
-      {:ok, _view, html} = live(conn, ~p"/settings/skills")
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      html = render_async(view)
       assert html =~ "/settings/skills/#{skill.id}"
     end
 
     test "skill with global scope shows 'global' label", %{conn: conn} do
       Synapsis.Skills.create(%{name: "global-scoped", scope: "global"})
 
-      {:ok, _view, html} = live(conn, ~p"/settings/skills")
+      {:ok, view, _} = live(conn, ~p"/settings/skills")
+      html = render_async(view)
       assert html =~ "global-scoped"
       assert html =~ "global"
     end

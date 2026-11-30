@@ -60,15 +60,17 @@ defmodule Synapsis.Session.NativeBraveSearchFiltersFunctionalTest do
     end)
 
     config =
-      Map.put(harness.agent_config.config, "web_search", %{
-        "provider" => "brave",
-        "credential_id" => credential.id,
-        "base_url" => Gaoxy.Test.url(harness.provider.fixture),
-        "timeout_ms" => 5_000
-      })
+      %{
+        "web_search" => %{
+          "provider" => "brave",
+          "credential_id" => credential.id,
+          "base_url" => Gaoxy.Test.url(harness.provider.fixture),
+          "timeout_ms" => 5_000
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     calls = calls()
     install_provider(harness, calls)

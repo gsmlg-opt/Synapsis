@@ -136,7 +136,8 @@ defmodule Synapsis.SkillBodySearchFunctionalTest do
 
     assign(ctx.agent, [inline, local])
     assert {:ok, snapshot} = SkillReader.snapshot(ctx.agent.id)
-    [inline_binding, local_binding] = snapshot.bindings
+    inline_binding = Enum.find(snapshot.bindings, &(&1.record_id == inline.id))
+    local_binding = Enum.find(snapshot.bindings, &(&1.record_id == local.id))
 
     assert {:ok, %{content: "Canary", truncated: false}} =
              SkillReader.search_body(snapshot, inline_binding, 16_384, recheck: fn -> :ok end)
@@ -147,7 +148,12 @@ defmodule Synapsis.SkillBodySearchFunctionalTest do
     view =
       body_view(
         snapshot,
-        [%{position: 0, content: "Canary"}, %{position: 1, content: content}],
+        snapshot.bindings
+        |> Enum.with_index()
+        |> Enum.map(fn {binding, position} ->
+          body = if binding.record_id == inline.id, do: "Canary", else: content
+          %{position: position, content: body}
+        end),
         0
       )
 

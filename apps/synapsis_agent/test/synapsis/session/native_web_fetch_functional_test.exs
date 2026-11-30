@@ -13,92 +13,90 @@ defmodule Synapsis.Session.NativeWebFetchFunctionalTest do
   @moduletag :tmp_dir
   @name "web::fetch"
 
-  for name <- [@name, "synapsis::web_search"] do
-    test "a selected unconfigured #{name} lets normal chat complete", %{tmp_dir: root} do
-      name = unquote(name)
+  test "a selected unconfigured search lets normal chat complete", %{tmp_dir: root} do
+    name = "synapsis::web_search"
 
-      harness =
-        SessionHarness.setup_session!(
-          tmp_dir: root,
-          install_provider?: false,
-          session_config: %{"subagents" => false, "memory_context" => false}
-        )
-
-      on_exit(fn -> SessionHarness.cleanup!(harness) end)
-      assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [name]})
-      owner = self()
-
-      Gaoxy.Test.expect(
-        harness.provider.fixture,
-        "POST",
-        "/v1/responses",
-        fn conn ->
-          {:ok, body, conn} = Plug.Conn.read_body(conn)
-          request = Formata.JSON.decode!(body)
-
-          index =
-            Agent.get_and_update(harness.counter, fn state ->
-              {length(state.provider_requests),
-               %{state | provider_requests: state.provider_requests ++ [request]}}
-            end)
-
-          chunks =
-            case index do
-              0 ->
-                send(owner, {:unconfigured_web_request, request})
-
-                [
-                  DeterministicProvider.text_chunk("Hello"),
-                  DeterministicProvider.finish_chunk("stop")
-                ]
-
-              1 ->
-                [
-                  DeterministicProvider.tool_call_chunk(
-                    ToolName.encode(name),
-                    "unavailable-web",
-                    %{}
-                  ),
-                  DeterministicProvider.finish_chunk("tool_calls")
-                ]
-
-              2 ->
-                send(owner, {:unavailable_web_result, request["input"]})
-
-                [
-                  DeterministicProvider.text_chunk("I can continue"),
-                  DeterministicProvider.finish_chunk("stop")
-                ]
-            end
-
-          DeterministicProvider.send_sse(conn, chunks)
-        end,
-        times: 3
+    harness =
+      SessionHarness.setup_session!(
+        tmp_dir: root,
+        install_provider?: false,
+        session_config: %{"subagents" => false, "memory_context" => false}
       )
 
-      SessionHarness.subscribe!(harness.session.id)
-      SessionHarness.ensure_running!(harness.session.id)
-      assert :ok = Worker.send_message(harness.session.id, "say hello")
-      assert_receive {:unconfigured_web_request, request}, 5_000
-      assert [%{"description" => description}] = request["tools"]
-      assert description =~ "unavailable"
-      assert_receive {:run_event, %{type: "session.completed"}}, 10_000
-      SessionHarness.await_waiting!(harness.session.id)
+    on_exit(fn -> SessionHarness.cleanup!(harness) end)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [name]})
+    owner = self()
 
-      assert :ok = Worker.send_message(harness.session.id, "Try the web tool")
-      assert_receive {:unavailable_web_result, items}, 10_000
+    Gaoxy.Test.expect(
+      harness.provider.fixture,
+      "POST",
+      "/v1/responses",
+      fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        request = Formata.JSON.decode!(body)
 
-      assert %{"type" => "function_call_output", "output" => explanation} =
-               Enum.find(
-                 items,
-                 &(&1["call_id"] == "unavailable-web" and &1["type"] == "function_call_output")
-               )
+        index =
+          Agent.get_and_update(harness.counter, fn state ->
+            {length(state.provider_requests),
+             %{state | provider_requests: state.provider_requests ++ [request]}}
+          end)
 
-      assert explanation =~ "requires"
-      assert explanation =~ if(name == @name, do: "web_allowed_hosts", else: "provider")
-      assert_receive {:run_event, %{type: "session.completed"}}, 10_000
-      assert Synapsis.AgentConfigs.get(harness.agent_config.id).tools == [name]
-    end
+        chunks =
+          case index do
+            0 ->
+              send(owner, {:unconfigured_web_request, request})
+
+              [
+                DeterministicProvider.text_chunk("Hello"),
+                DeterministicProvider.finish_chunk("stop")
+              ]
+
+            1 ->
+              [
+                DeterministicProvider.tool_call_chunk(
+                  ToolName.encode(name),
+                  "unavailable-web",
+                  %{}
+                ),
+                DeterministicProvider.finish_chunk("tool_calls")
+              ]
+
+            2 ->
+              send(owner, {:unavailable_web_result, request["input"]})
+
+              [
+                DeterministicProvider.text_chunk("I can continue"),
+                DeterministicProvider.finish_chunk("stop")
+              ]
+          end
+
+        DeterministicProvider.send_sse(conn, chunks)
+      end,
+      times: 3
+    )
+
+    SessionHarness.subscribe!(harness.session.id)
+    SessionHarness.ensure_running!(harness.session.id)
+    assert :ok = Worker.send_message(harness.session.id, "say hello")
+    assert_receive {:unconfigured_web_request, request}, 5_000
+    assert [%{"description" => description}] = request["tools"]
+    assert description =~ "unavailable"
+    assert_receive {:run_event, %{type: "session.completed"}}, 10_000
+    SessionHarness.await_waiting!(harness.session.id)
+
+    assert :ok = Worker.send_message(harness.session.id, "Try the web tool")
+    assert_receive {:unavailable_web_result, items}, 10_000
+
+    assert %{"type" => "function_call_output", "output" => explanation} =
+             Enum.find(
+               items,
+               &(&1["call_id"] == "unavailable-web" and &1["type"] == "function_call_output")
+             )
+
+    assert explanation =~ "Configure a Web Search backend"
+    assert explanation =~ "Settings → Tools → Built in"
+    assert_receive {:run_event, %{type: "session.completed"}}, 10_000
+    assert Synapsis.AgentConfigs.get(harness.agent_config.id).tools == [name]
   end
 
   test "selected original fetch reaches real HTTP, durable parts, next provider and restarted Worker",
@@ -144,13 +142,7 @@ defmodule Synapsis.Session.NativeWebFetchFunctionalTest do
         }
       end)
 
-    host = expected |> hd() |> get_in([:arguments, "url"]) |> URI.parse() |> Map.fetch!(:host)
-
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{
-               tools: [@name],
-               config: Map.put(harness.agent_config.config, "web_allowed_hosts", [host])
-             })
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     owner = self()
 
@@ -207,6 +199,10 @@ defmodule Synapsis.Session.NativeWebFetchFunctionalTest do
     assert descriptor.backend_context.family == :service
     assert descriptor.codex_input_kind == :function
     assert descriptor.backend_context.context.web_transport == Synapsis.Web.Transport
+    assert descriptor.backend_context.context.web_allowed_hosts == :all
+
+    assert descriptor.backend_context.context.web_fetch_options[:fetch_config]["backend"] ==
+             "elixir"
 
     assert {:ok, original} =
              Codex.profile(:service_compat, descriptor.backend_context.context, authority,
@@ -308,13 +304,17 @@ defmodule Synapsis.Session.NativeWebFetchFunctionalTest do
 
     assert {:ok, _} =
              Synapsis.AgentConfigs.update(agent, %{
-               config: Map.delete(agent.config, "web_allowed_hosts")
+               config: Map.put(agent.config, "web_allowed_hosts", ["old.example.invalid"])
              })
 
-    assert :ok = Worker.send_message(harness.session.id, "Continue with fetch unconfigured")
-    assert_receive {:fetch_request, 4, unconfigured}, 10_000
-    assert [%{"description" => description}] = unconfigured["tools"]
-    assert description =~ "unavailable"
+    assert :ok =
+             Worker.send_message(
+               harness.session.id,
+               "Continue after an unrelated Agent config change"
+             )
+
+    assert_receive {:fetch_request, 4, refreshed}, 10_000
+    assert refreshed["tools"] == first["tools"]
     assert_receive {:run_event, %{type: "session.completed"}}, 10_000
     assert Agent.get(harness.counter, & &1.tool_executions) == 2
     assert Synapsis.AgentConfigs.get(agent.id).tools == [@name]

@@ -46,6 +46,9 @@ config :phoenix_live_view, :test_warnings, missing_form_id: :raise
 
 config :synapsis_core, :file_system_enabled, false
 
+# Tests exercising push notifications start their own supervised directory.
+config :synapsis_mcp, :skill_directory_enabled, false
+
 # Memory port: isolated per-run file store for tests.
 config :synapsis_core, memory_dir: Path.join(test_run_dir, "memory_test")
 

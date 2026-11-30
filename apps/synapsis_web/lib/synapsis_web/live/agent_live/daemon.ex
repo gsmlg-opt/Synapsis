@@ -54,8 +54,8 @@ defmodule SynapsisWeb.AgentLive.Daemon do
   @impl true
   def render(assigns) do
     ~H"""
-    <.agent_shell active={:daemon}>
-      <div id="agent-daemon-console" class="mx-auto flex max-w-7xl flex-col gap-4">
+    <.agent_shell>
+      <div id="agent-daemon-console" class="flex flex-col gap-4">
         <header class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p class="text-xs font-semibold uppercase tracking-widest text-primary">Operations</p>

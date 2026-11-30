@@ -2,9 +2,11 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
   @moduledoc "Presentation projection for the Agent session React Chat island."
 
   alias Synapsis.{Message, Part}
+  alias Synapsis.Agent.ModelOptions
   alias Synapsis.Session.EventReply
   alias SynapsisServer.VoiceImageController
   alias SynapsisWeb.{MessageHelpers, ToolResultView}
+  alias SynapsisWeb.AgentLive.Components
 
   def live_id(session_id), do: "agent-live-#{session_id}"
 
@@ -50,12 +52,12 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
       end)
       |> Enum.reject(&is_nil/1)
 
+    results = settled_tool_results(displayed)
+
     live =
       if voice?,
         do: voice_reply(voice[:reply], label),
-        else: live_messages(assigns, label, active?)
-
-    results = settled_tool_results(displayed)
+        else: live_messages(assigns, label, active?, results)
 
     message_actions = %{
       voice: voice? or host_history?,
@@ -76,7 +78,7 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
         sessionKind: if(voice?, do: "Voice", else: "Chat"),
         model: composer_model(assigns, voice?, host_history?),
         assistantLabel: label,
-        assistantAvatar: assistant_avatar(assigns.agent_config),
+        assistantAvatar: Components.agent_portrait_src(Map.get(assigns.agent_config, :portrait)),
         attachmentsAllowed: not host_history?,
         canStop: not voice? and not host_history?,
         voiceCall: voice?,
@@ -112,7 +114,6 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
   end
 
   defp access_label(_assigns, true), do: "Read-only history"
-  defp access_label(%{agent_config: %{read_only: true}}, _), do: "Read only"
 
   defp access_label(
          %{
@@ -136,26 +137,29 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
   defp composer_model(assigns, false, false) do
     session = assigns.current_session
     saved_id = (session.config || %{})["model_id"]
+    choices = ModelOptions.choices(assigns.agent_config, assigns.configured_models)
 
-    selected =
-      Enum.find(assigns.configured_models, fn model ->
-        if saved_id,
-          do: model.id == saved_id,
-          else: model.provider == session.provider and model.model == session.model
-      end)
+    selected? = fn model ->
+      if saved_id,
+        do: model.id == saved_id,
+        else: model.provider == session.provider and model.model == session.model
+    end
+
+    selected = Enum.find(choices, selected?)
+    current = selected || Enum.find(assigns.configured_models, selected?)
 
     %{
       value: if(selected, do: selected.id, else: ""),
       label:
-        if(selected,
-          do: selected.name,
+        if(current,
+          do: current.name,
           else: "#{session.provider}/#{session.model} (unavailable)"
         ),
       disabled:
         assigns.awaiting_session_idle or assigns.session_status in ~w(streaming tool_executing),
       choices:
         Enum.map(
-          assigns.configured_models,
+          choices,
           &Map.take(&1, [:id, :provider, :name, :context_window])
         )
     }
@@ -314,16 +318,18 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
 
   def user_prompt_input(_message), do: :error
 
-  defp live_messages(assigns, label, active?) do
+  defp live_messages(assigns, label, active?, results) do
     presentation = Map.get(assigns, :reply_presentation)
     settled? = is_map(presentation) and presentation.phase in ["committed", "closed"]
     text = if is_map(presentation), do: presentation[:text] || "", else: assigns.streaming_text
+    # Once history can render a tool's outcome, use its original position.
+    live_tools = Map.reject(assigns.tool_calls, fn {id, _tool} -> is_map_key(results, id) end)
 
     if not settled? and
          (active? or text != "" or assigns.streaming_reasoning != "" or
-            map_size(assigns.tool_calls) > 0 or assigns.permission_requests != []) do
+            map_size(live_tools) > 0 or assigns.permission_requests != []) do
       tools =
-        Enum.map(Enum.sort(assigns.tool_calls), fn {id, tool} ->
+        Enum.map(Enum.sort(live_tools), fn {id, tool} ->
           %{
             id: id,
             name: tool[:name] || "tool",
@@ -479,14 +485,10 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
   defp author("system", _label), do: "System"
   defp author(_role, label), do: label
 
+  defp assistant_label(%{assistant_name: name}, _agent_id) when name not in [nil, ""], do: name
+
   defp assistant_label(%{label: label}, agent_id) do
     label = if label in [nil, ""], do: String.capitalize(agent_id), else: label
     if String.ends_with?(label, "Agent"), do: label, else: "#{label} Agent"
   end
-
-  defp assistant_avatar(%{icon: icon}) when is_binary(icon) do
-    if String.contains?(icon, "-") or length(String.graphemes(icon)) > 3, do: nil, else: icon
-  end
-
-  defp assistant_avatar(_config), do: nil
 end

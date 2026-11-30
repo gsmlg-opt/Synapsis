@@ -28,7 +28,7 @@ defmodule Synapsis.Agent.Tools.ExplicitSkill do
            tool_name: @name,
            tool_revision: 2,
            description:
-             "Read the complete assigned or Agent-private learned SKILL.md as inert text by exact locator or unique name, including manual-only skills.",
+             "Read the complete global or Agent-private learned SKILL.md as inert text by exact locator or unique name, including manual-only skills.",
            schema: %{
              "type" => "object",
              "properties" => %{

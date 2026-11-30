@@ -7,7 +7,8 @@ defmodule Synapsis.Web.Fetch do
   @behaviour Backplane.AgentRuntime.Codex.Web.ReadableFetch
   alias Backplane.AgentRuntime.{Error, InputSchema}
   alias Backplane.AgentRuntime.Codex.Web.ReadableFetch
-  alias Synapsis.Web.Fetch.{Cache, Document}
+  alias Synapsis.Provider.WebFetch.Firecrawl
+  alias Synapsis.Web.Fetch.{Cache, Document, Lightpanda}
   alias Synapsis.Web.Transport
 
   @fields %{
@@ -20,11 +21,15 @@ defmodule Synapsis.Web.Fetch do
   @headers_version "source488631c-accept-language-useragent-v1"
   @pin "488631c18fae7cc541ba8fc8beff6cbb0438787b"
 
+  def timeout_ms(%{"backend" => backend}) when backend in ["lightpanda", "firecrawl"], do: 30_000
+  def timeout_ms(_), do: 5_000
+
   @impl true
   def fetch(arguments, opts) do
     started = now()
 
-    with {:ok, ^arguments} <- InputSchema.validate(ReadableFetch.schema(), arguments),
+    with :ok <- current_host_config(opts),
+         {:ok, ^arguments} <- InputSchema.validate(ReadableFetch.schema(), arguments),
          {:ok, ceiling} <- ceiling(opts, started),
          {:ok, _uri} <- authorize(arguments["url"], opts),
          {:ok, live} <- deadline(opts, ceiling) do
@@ -52,8 +57,21 @@ defmodule Synapsis.Web.Fetch do
     end
   end
 
+  defp current_host_config(opts) do
+    case {opts[:runtime_context], opts[:cache_scope]} do
+      {runtime, %{config: config}} when is_map(runtime) ->
+        if config === Synapsis.BuiltInTools.get()["web_fetch"],
+          do: :ok,
+          else: failure(:forbidden, "Host Web Fetch configuration changed; prepare a new run")
+
+      _ ->
+        :ok
+    end
+  end
+
   defp acquire(arguments, controls, opts, ceiling, started, key) do
-    with {:ok, response, final_url} <- follow(arguments["url"], opts, ceiling, 3),
+    with {:ok, response, final_url} <- document(arguments["url"], opts, ceiling),
+         {:ok, _} <- authorize(final_url, opts),
          {:ok, live} <- deadline(opts, ceiling),
          metadata =
            Map.merge(controls, %{
@@ -93,6 +111,44 @@ defmodule Synapsis.Web.Fetch do
     end
   end
 
+  defp document(url, opts, ceiling) do
+    config = Keyword.get(opts, :fetch_config, %{"backend" => "elixir"})
+
+    with {:ok, live} <- deadline(opts, ceiling) do
+      case config do
+        %{"backend" => "elixir"} ->
+          follow(url, opts, ceiling, 3)
+
+        %{"backend" => "lightpanda"} ->
+          Lightpanda.document(url, config, opts[:node_executable], live)
+
+        %{"backend" => "firecrawl"} ->
+          case Firecrawl.document(url, config, live - now()) do
+            {:ok, document, final_url} ->
+              {:ok, document, final_url}
+
+            {:error, :credential_unavailable} ->
+              failure(
+                :unsupported_capability,
+                "Configure a Firecrawl credential in the host's built-in tool settings"
+              )
+
+            {:error, :response_too_large} ->
+              failure(:budget_exceeded, "Firecrawl document exceeds the byte limit")
+
+            {:error, :timeout} ->
+              failure(:timeout, "Firecrawl fetch timed out")
+
+            {:error, _} ->
+              failure(:transient_transport, "Firecrawl could not fetch the document")
+          end
+
+        _ ->
+          failure(:unsupported_capability, "Unknown host Web Fetch backend")
+      end
+    end
+  end
+
   defp follow(url, opts, ceiling, redirects) do
     with {:ok, uri} <- authorize(url, opts),
          {:ok, live} <- deadline(opts, ceiling),
@@ -117,20 +173,45 @@ defmodule Synapsis.Web.Fetch do
     end
   end
 
-  defp authorize(url, opts) when is_binary(url) do
-    uri = URI.parse(url)
-    hosts = Keyword.get(opts, :allowed_hosts, [])
+  @doc "Validate the HTTP(S) URL shape accepted by the native readable-fetch contract."
+  def http_uri(url) when is_binary(url) do
+    with {:ok, %URI{scheme: scheme, host: host, userinfo: nil, fragment: nil} = uri} <-
+           URI.new(url),
+         true <- scheme in ["http", "https"] and is_binary(host) and host != "" do
+      {:ok, uri}
+    else
+      _ ->
+        failure(
+          :forbidden,
+          "Document URL must be absolute HTTP(S) without credentials or a fragment"
+        )
+    end
+  end
 
-    if uri.scheme in ["http", "https"] and is_binary(uri.host) and uri.host != "" and
-         is_nil(uri.userinfo) and is_nil(uri.fragment) and
-         (hosts == :all or (is_list(hosts) and uri.host in hosts)),
-       do: {:ok, uri},
-       else: failure(:forbidden, "Document URL is not authorized")
+  def http_uri(_), do: failure(:validation, "Document URL is required")
+
+  defp authorize(url, opts) do
+    with {:ok, uri} <- http_uri(url) do
+      case Keyword.get(opts, :allowed_hosts, []) do
+        :all ->
+          {:ok, uri}
+
+        hosts when is_list(hosts) ->
+          if uri.host in hosts,
+            do: {:ok, uri},
+            else: failure(:forbidden, "Document URL is not authorized")
+
+        _ ->
+          failure(:forbidden, "Document URL is not authorized")
+      end
+    end
   end
 
   defp ceiling(opts, started) do
-    case Keyword.get(opts, :timeout, 5_000) do
-      value when is_integer(value) and value > 0 -> {:ok, started + min(value, 5_000)}
+    maximum = timeout_ms(opts[:fetch_config])
+
+    case Keyword.get(opts, :timeout, maximum) do
+      value when is_integer(value) and value > 0 -> {:ok, started + min(value, maximum)}
       _ -> failure(:validation, "Document timeout must be positive")
     end
   end
@@ -173,7 +254,7 @@ defmodule Synapsis.Web.Fetch do
             {@pin, :readable_document_1,
              %{"readability" => "0.6.0", "linkedom" => "0.18.13", "entities" => "8.1.0"}, scope,
              binding, run, incarnation, arguments["url"], controls, arguments["instructions"],
-             @headers_version},
+             @headers_version, fetch_credential_version(opts[:fetch_config])},
             [:deterministic]
           )
         )
@@ -182,6 +263,12 @@ defmodule Synapsis.Web.Fetch do
         nil
     end
   end
+
+  defp fetch_credential_version(%{"backend" => "firecrawl", "credential_id" => id})
+       when is_binary(id),
+       do: Synapsis.Credentials.version(id)
+
+  defp fetch_credential_version(_config), do: nil
 
   defp cached(nil, _deadline), do: :miss
   defp cached(key, deadline), do: Cache.get(key, deadline)

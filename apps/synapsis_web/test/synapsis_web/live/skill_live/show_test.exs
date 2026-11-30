@@ -1,194 +1,142 @@
 defmodule SynapsisWeb.SkillLive.ShowTest do
   use SynapsisWeb.ConnCase
-  import SynapsisWeb.ReactFormHelpers
 
-  setup do
-    {:ok, skill} =
-      Synapsis.Skills.create(%{
-        name: "test-skill",
-        scope: "global",
-        description: "A test skill for show page",
-        system_prompt_fragment: "You are helpful."
-      })
+  alias Synapsis.Skills
 
-    {:ok, skill: skill}
+  @document """
+  ---
+  name: review
+  description: Review guide
+  disable-model-invocation: true
+  ---
+  # Review guide
+
+  Use the **checklist**.
+
+  <button id="embedded-button">Example control</button>
+
+  ![External illustration](https://example.test/illustration.png)
+  """
+
+  test "opens the skill document from Settings and separates YAML from rendered Markdown", %{
+    conn: conn
+  } do
+    skill = create_skill(%{name: "review", system_prompt_fragment: @document})
+    {:ok, index, _html} = live(conn, ~p"/settings/skills")
+    render_async(index)
+
+    {:ok, view, _html} =
+      index
+      |> element("#skills-table a[href='/settings/skills/#{skill.id}']", skill.name)
+      |> render_click()
+      |> follow_redirect(conn, ~p"/settings/skills/#{skill.id}")
+
+    render_async(view)
+
+    assert has_element?(view, "#skill-detail > h1", skill.name)
+    assert has_element?(view, "#skill-detail a[href='/settings/skills']", "Back to Skills")
+
+    assert has_element?(
+             view,
+             "nav[aria-label='Skill files'] button[aria-current=true]",
+             "SKILL.md"
+           )
+
+    assert has_element?(view, "#frontmatter-heading", "YAML front matter")
+    assert has_element?(view, "#skill-frontmatter code", "disable-model-invocation: true")
+    assert has_element?(view, "#skill-markdown h1", "Review guide")
+    assert has_element?(view, "#skill-markdown strong", "checklist")
+    refute has_element?(view, "#skill-markdown", "disable-model-invocation")
+    refute has_element?(view, "#skill-markdown img")
+    refute has_element?(view, "#embedded-button")
+    refute has_element?(view, "#skill-detail form")
+    refute has_element?(view, "#skill-detail", "Assigned Agents")
   end
 
-  test "remote details show pinned metadata without an editable body", %{conn: conn} do
-    {:ok, _} = Synapsis.Config.Store.put(:backplane, %{"id" => "source-exact", "enabled" => true})
-    on_exit(fn -> Synapsis.Config.Store.delete(:backplane, "source-exact") end)
+  @tag :tmp_dir
+  test "switches between packaged files and returns to the entrypoint", %{
+    conn: conn,
+    tmp_dir: root
+  } do
+    dir = Path.join(root, "review")
+    File.mkdir_p!(Path.join(dir, "references"))
+    File.write!(Path.join(dir, "SKILL.md"), @document)
+    File.write!(Path.join(dir, "references/list.md"), "## Checklist\n\n1. Read the patch.\n")
+    File.write!(Path.join(dir, "sample.html"), "<b>Sample markup</b>")
 
-    {:ok, skill} =
-      Synapsis.Skills.create(%{
-        name: "remote-review",
-        scope: "global",
-        description: "Remote metadata",
-        config_overrides: %{
-          "managed_by" => "backplane",
-          "backplane_source_id" => "source-exact",
-          "external_id" => "review",
-          "external_revision" => "revision-exact",
-          "source_metadata" => %{"artifact_digest" => "digest-exact"}
-        }
-      })
+    skill =
+      create_skill(%{name: "review", config_overrides: %{"source" => "local", "root" => root}})
 
-    {:ok, view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-    assert html =~ "source-exact"
-    assert html =~ "revision-exact"
-    assert html =~ "digest-exact"
-    refute has_element?(view, "[data-form-id='edit-skill-form']")
+    {:ok, view, _} = live(conn, ~p"/settings/skills/#{skill.id}")
+    render_async(view)
+
+    select_file(view, "references/list.md")
+    assert has_element?(view, "#skill-markdown h2", "Checklist")
+    assert has_element?(view, "#skill-markdown ol li", "Read the patch.")
+    assert has_element?(view, "button[aria-current=true]", "references/list.md")
+    refute has_element?(view, "#skill-frontmatter")
+
+    select_file(view, "sample.html")
+    assert has_element?(view, "#skill-file-preview code", "<b>Sample markup</b>")
+    refute has_element?(view, "#skill-file-preview b")
+
+    render_click(view, "view_file", %{"path" => "../unlisted"})
+    assert has_element?(view, "#skill-file-preview h2", "sample.html")
+
+    select_file(view, "SKILL.md")
+    assert has_element?(view, "#skill-markdown h1", "Review guide")
+    assert has_element?(view, "#skill-frontmatter", "disable-model-invocation: true")
   end
 
-  describe "skill show page" do
-    test "mounts and shows skill name", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert html =~ skill.name
-    end
+  @tag :tmp_dir
+  test "retries an unavailable source and shows the recovered document", %{
+    conn: conn,
+    tmp_dir: root
+  } do
+    skill =
+      create_skill(%{name: "review", config_overrides: %{"source" => "local", "root" => root}})
 
-    test "shows description and system prompt fragment", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert html =~ skill.description
-      assert html =~ skill.system_prompt_fragment
-    end
+    {:ok, view, _} = live(conn, ~p"/settings/skills/#{skill.id}")
+    render_async(view)
+    assert has_element?(view, "#skill-detail [role=alert]", "Could not load the skill contents")
 
-    test "shows scope selector", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert html =~ "Global"
-    end
+    File.mkdir_p!(Path.join(root, "review"))
+    File.write!(Path.join([root, "review", "SKILL.md"]), @document)
+    view |> element("button[phx-click='retry_preview']") |> render_click()
+    render_async(view)
 
-    test "shows save button", %{conn: conn, skill: skill} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert has_element?(view, "button[type='submit']", "Save Changes")
-    end
+    assert has_element?(view, "#skill-markdown h1", "Review guide")
+    refute has_element?(view, "#skill-detail [role=alert]")
+  end
 
-    test "shows Settings / Skills breadcrumb", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert html =~ "Settings"
-      assert html =~ "Skills"
-    end
-
-    test "redirects for unknown skill id", %{conn: conn} do
-      id = Ecto.UUID.generate()
-
-      assert {:error, {:live_redirect, %{to: "/settings/skills"}}} =
-               live(conn, ~p"/settings/skills/#{id}")
-    end
-
-    test "update_skill event saves changes", %{conn: conn, skill: skill} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
-
-      html =
-        view
-        |> react_form_submit("edit-skill-form", %{
-          "name" => skill.name,
-          "description" => "Updated description",
-          "system_prompt_fragment" => "Updated prompt",
-          "scope" => "global"
-        })
-
-      assert html =~ "Skill updated"
-    end
-
-    test "update_skill with empty name shows error flash", %{conn: conn, skill: skill} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      view |> react_form_submit("edit-skill-form", %{"name" => "", "description" => ""})
-      assert render(view) =~ "Failed to update skill"
-    end
-
-    test "rejected React submission retains the draft and successful save resets it", %{
-      conn: conn,
-      skill: skill
-    } do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert has_element?(view, "[data-form-id='edit-skill-form'][phx-hook='DuskmoonReactForm']")
-
-      react_form_submit(view, "edit-skill-form", %{
-        "name" => "",
-        "description" => "Keep this draft"
+  test "shows stored metadata separately for skills with a plain prompt fragment", %{conn: conn} do
+    skill =
+      create_skill(%{
+        name: "plain",
+        description: "Legacy skill",
+        system_prompt_fragment: "Legacy text."
       })
 
-      assert render(view) =~ "Failed to update skill"
+    {:ok, view, _} = live(conn, ~p"/settings/skills/#{skill.id}")
+    render_async(view)
 
-      [json] =
-        view
-        |> render()
-        |> LazyHTML.from_fragment()
-        |> LazyHTML.query("[data-form-id='edit-skill-form']")
-        |> LazyHTML.attribute("data-initial-values")
+    assert has_element?(view, "#frontmatter-heading", "Stored metadata (YAML)")
+    assert has_element?(view, "#skill-frontmatter", "Legacy skill")
+    assert has_element?(view, "#skill-markdown", "Legacy text.")
+  end
 
-      assert %{"name" => "", "description" => "Keep this draft"} = Formata.JSON.decode!(json)
-      assert Synapsis.Skills.get(skill.id).description == skill.description
+  test "redirects unknown skill IDs to the Skills list", %{conn: conn} do
+    assert {:error, {:live_redirect, %{to: "/settings/skills"}}} =
+             live(conn, ~p"/settings/skills/#{Ecto.UUID.generate()}")
+  end
 
-      react_form_submit(view, "edit-skill-form", %{
-        "name" => skill.name,
-        "description" => "Saved draft"
-      })
+  defp create_skill(attrs) do
+    {:ok, skill} = Skills.create(attrs)
+    on_exit(fn -> Skills.delete(skill) end)
+    skill
+  end
 
-      assert_push_event(view, "dm:form:reset", %{
-        id: "edit-skill-form",
-        values: %{"description" => "Saved draft"}
-      })
-
-      assert Synapsis.Skills.get(skill.id).description == "Saved draft"
-    end
-
-    test "heading displays the skill name", %{conn: conn, skill: skill} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert has_element?(view, ".card .card-title", skill.name)
-    end
-
-    test "form shows name input with current value", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert html =~ ~s(value="#{skill.name}")
-    end
-
-    test "update_skill keeps global scope", %{conn: conn, skill: skill} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
-
-      view
-      |> react_form_submit("edit-skill-form", %{
-        "name" => skill.name,
-        "description" => skill.description,
-        "system_prompt_fragment" => skill.system_prompt_fragment,
-        "scope" => "global"
-      })
-
-      updated = Synapsis.Skills.get(skill.id)
-      assert updated.scope == "global"
-    end
-
-    test "update_skill changes system prompt fragment", %{conn: conn, skill: skill} do
-      {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
-
-      view
-      |> react_form_submit("edit-skill-form", %{
-        "name" => skill.name,
-        "description" => skill.description,
-        "system_prompt_fragment" => "New specialized prompt for testing.",
-        "scope" => "global"
-      })
-
-      updated = Synapsis.Skills.get(skill.id)
-      assert updated.system_prompt_fragment == "New specialized prompt for testing."
-    end
-
-    test "breadcrumb links to skills index", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      # dm_breadcrumb renders crumb text but doesn't render to= as href
-      assert html =~ "Skills"
-      assert html =~ "Settings"
-    end
-
-    test "description textarea is displayed", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert html =~ "Description"
-      assert html =~ skill.description
-    end
-
-    test "system prompt fragment textarea is displayed", %{conn: conn, skill: skill} do
-      {:ok, _view, html} = live(conn, ~p"/settings/skills/#{skill.id}")
-      assert html =~ "System Prompt Fragment"
-      assert html =~ skill.system_prompt_fragment
-    end
+  defp select_file(view, path) do
+    view |> element("button[phx-click='view_file'][phx-value-path='#{path}']") |> render_click()
   end
 end

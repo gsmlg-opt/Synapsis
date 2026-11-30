@@ -3,7 +3,9 @@ defmodule SynapsisWeb.DashboardLive do
   use SynapsisWeb, :live_view
   require Logger
 
-  alias Synapsis.{AgentConfigs, Sessions}
+  import SynapsisWeb.AgentLive.Components, only: [agent_portrait: 1]
+
+  alias Synapsis.{AgentConfig, AgentConfigs, Sessions}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -102,12 +104,10 @@ defmodule SynapsisWeb.DashboardLive do
           class="min-h-48 flex flex-col hover:border-primary/40 transition-colors"
         >
           <div class="flex items-start gap-3">
-            <div class="w-10 h-10 rounded bg-primary/10 flex items-center justify-center shrink-0">
-              <.dm_mdi name={agent.icon || "robot-outline"} class="w-6 h-6 text-primary" />
-            </div>
+            <.agent_portrait src={agent.portrait} class="size-10" />
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
-                <h2 class="font-semibold truncate">{agent.label || agent.name}</h2>
+                <h2 class="font-semibold truncate">{AgentConfig.display_name(agent)}</h2>
                 <.dm_badge variant="primary" outline size="sm">
                   {Map.get(@session_counts, agent.name, 0)}
                 </.dm_badge>
@@ -116,11 +116,7 @@ defmodule SynapsisWeb.DashboardLive do
             </div>
           </div>
 
-          <p class="text-sm text-on-surface-variant mt-3 line-clamp-3 flex-1">
-            {agent.description || "Agent workspace"}
-          </p>
-
-          <div class="flex items-center gap-2 mt-4">
+          <div class="flex items-center gap-2 mt-auto pt-4">
             <.dm_link navigate={~p"/agent/agents/#{agent.name}/sessions"} class="flex-1">
               <.dm_btn variant="secondary" size="sm" class="w-full">
                 <.dm_mdi name="message-text-outline" class="w-4 h-4" /> Sessions

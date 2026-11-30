@@ -7,6 +7,7 @@ defmodule Synapsis.Backplane do
   """
 
   alias Synapsis.Backplane.{Client, Connection, Snapshot, Sync}
+  alias Synapsis.{Config.Store, MCPConfigs}
 
   @default_discovery_timeout 5_000
   @max_error_length 500
@@ -61,8 +62,25 @@ defmodule Synapsis.Backplane do
     end
   end
 
-  def select_mcp_provider(provider_id, override \\ nil) do
-    with {:ok, source} <- select_provider(provider_id, "tools") do
+  def select_mcp_provider(provider_id, name, override \\ nil) do
+    save = fn ->
+      Store.with_write_lock(fn -> save_mcp_provider(provider_id, name, override) end)
+    end
+
+    case Enum.find(Connection.list(), &(&1.provider_id == provider_id)) do
+      nil -> save.()
+      source -> Sync.with_lock(source.id, [], save)
+    end
+  end
+
+  defp save_mcp_provider(provider_id, name, override) do
+    source = Enum.find(Connection.list(), &(&1.provider_id == provider_id))
+
+    config =
+      source && Enum.find(MCPConfigs.list(), &(&1.config["backplane_source_id"] == source.id))
+
+    with {:ok, name} <- MCPConfigs.validate_name(name, config && config.id),
+         {:ok, source} <- select_provider(provider_id, "tools") do
       overridden? = is_binary(override) and String.trim(override) != ""
       url = if overridden?, do: String.trim(override), else: source.endpoint <> "/mcp"
 
@@ -74,7 +92,7 @@ defmodule Synapsis.Backplane do
       with {:ok, source} <- Connection.update(source, %{connection_options: options}) do
         attrs = %{
           provider_id: provider_id,
-          name: "backplane-" <> source.id,
+          name: name,
           transport: "streamable_http",
           url: url,
           config: %{
@@ -88,12 +106,12 @@ defmodule Synapsis.Backplane do
           }
         }
 
-        case Enum.find(
-               Synapsis.MCPConfigs.list(),
-               &(&1.config["backplane_source_id"] == source.id)
-             ) do
-          nil -> Synapsis.MCPConfigs.create(attrs)
-          config -> Synapsis.MCPConfigs.update(config, Map.delete(attrs, :name))
+        case config do
+          nil ->
+            MCPConfigs.create(attrs)
+
+          config ->
+            MCPConfigs.update(config, %{attrs | config: Map.merge(config.config, attrs.config)})
         end
       end
     end

@@ -47,7 +47,7 @@ defmodule SynapsisWeb.MemorySettingsLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
-    <.settings_layout current_path="/settings/memory" content_class="max-w-3xl">
+    <.settings_layout current_path="/settings/memory">
       <.breadcrumb class="mb-4">
         <:crumb to={~p"/settings"}>Settings</:crumb>
         <:crumb>Memory</:crumb>
@@ -60,7 +60,7 @@ defmodule SynapsisWeb.MemorySettingsLive.Index do
             <p class="text-sm text-on-surface-variant">
               Default memory is stored in each agent workspace: MEMORY.md and memory/**/*.md.
             </p>
-            <.dm_link navigate={~p"/agent/memory"}>View memory in Agent</.dm_link>
+            <.dm_link navigate={~p"/settings/memory/records"}>Browse memory</.dm_link>
           </div>
           <.form for={%{}} id="memory-settings-form" phx-submit="save">
             <h2 class="font-semibold mb-2">Backplane host agent</h2>

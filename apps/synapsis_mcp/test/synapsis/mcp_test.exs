@@ -71,6 +71,33 @@ defmodule Synapsis.MCPTest do
 
   defp handle(conn, _notification), do: Plug.Conn.resp(conn, 202, "")
 
+  test "refresh reconnects a running source under its renamed config", %{bypass: bypass} do
+    old_name = "old-mcp-name"
+    new_name = "new-mcp-name"
+
+    {:ok, config} =
+      MCPConfigs.create(%{
+        name: old_name,
+        transport: "streamable_http",
+        url: String.trim_trailing(Gaoxy.Test.url(bypass), "/")
+      })
+
+    on_exit(fn ->
+      Synapsis.MCP.stop(old_name)
+      Synapsis.MCP.stop(new_name)
+      MCPConfigs.delete(config)
+    end)
+
+    assert :ok = Synapsis.MCP.refresh(config.id)
+    assert {:ok, %{server_pid: original}} = Synapsis.MCP.runtime_snapshot(config.id)
+    assert {:ok, _} = MCPConfigs.update(config, %{name: new_name})
+    assert :ok = Synapsis.MCP.refresh(config.id)
+    assert {:ok, %{server_pid: renamed}} = Synapsis.MCP.runtime_snapshot(config.id)
+    refute original == renamed
+    refute old_name in Synapsis.MCP.list()
+    assert new_name in Synapsis.MCP.list()
+  end
+
   test "a failed client stops its runtime without restarting unrelated MCP infrastructure", %{
     bypass: bypass
   } do

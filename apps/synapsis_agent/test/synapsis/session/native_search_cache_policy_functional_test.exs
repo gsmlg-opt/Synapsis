@@ -34,15 +34,17 @@ defmodule Synapsis.Session.NativeSearchCachePolicyFunctionalTest do
     install_search(harness)
 
     config =
-      Map.put(harness.agent_config.config, "firecrawl_search", %{
-        "credential_id" => credential.id,
-        "base_url" => Gaoxy.Test.url(harness.provider.fixture),
-        "timeout_ms" => 5_000,
-        "cache_ttl_ms" => 900_000
-      })
+      %{
+        "firecrawl_search" => %{
+          "credential_id" => credential.id,
+          "base_url" => Gaoxy.Test.url(harness.provider.fixture),
+          "timeout_ms" => 5_000,
+          "cache_ttl_ms" => 900_000
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     calls = calls()
     install_provider(harness, calls)

@@ -153,6 +153,28 @@ defmodule Synapsis.Backplane.Client do
     end
   end
 
+  @doc "Read the inventoried files of a legacy skill archive using its synchronized hash."
+  def read_skill_archive(connection, %{"slug" => slug} = metadata) when is_binary(slug) do
+    encoded_slug = URI.encode(slug, &URI.char_unreserved?/1)
+
+    with {:ok, current} <- Connection.runtime(connection),
+         {:ok, archive} <- verified_archive(current, encoded_slug, metadata, []),
+         {:ok, tar, skill} <- archive_inventory(archive, []),
+         {:ok, extracted} <- :erl_tar.extract({:binary, tar}, [:memory]) do
+      root = Path.dirname(skill.path)
+
+      files =
+        for {name, bytes} <- extracted,
+            {:ok, path} <- [normalize_archive_path(List.to_string(name))],
+            root == "." or String.starts_with?(path, root <> "/"),
+            into: %{} do
+          {Path.relative_to(path, root), bytes}
+        end
+
+      {:ok, files}
+    end
+  end
+
   @doc "Search metadata independently of complete source reconciliation."
   def search_protocol_skills(%Connection{} = connection, query, opts \\ []) do
     with {:ok, current} <- Connection.runtime(connection),
@@ -446,13 +468,93 @@ defmodule Synapsis.Backplane.Client do
     if legacy_skill_discovery?(connection) do
       fetch_legacy_skills(connection, opts)
     else
-      case list_protocol_skills(connection, opts) do
-        {:ok, skills, false} -> {:ok, skills}
-        {:ok, skills, true} -> {:incomplete, skills, :skills_limit_reached}
-        {:error, reason} -> {:error, reason}
+      with {:ok, skills, incomplete?} <- list_protocol_skills(connection, opts),
+           {:ok, client} <- skill_protocol_client(connection, opts),
+           {:ok, skills} <- resolve_invocation_flags(client, skills) do
+        if incomplete?, do: {:incomplete, skills, :skills_limit_reached}, else: {:ok, skills}
       end
     end
   end
+
+  defp resolve_invocation_flags(_client, []), do: {:ok, []}
+
+  defp resolve_invocation_flags(client, skills) do
+    cached = cached_invocation_flags(client.source_id)
+
+    {known, unresolved} =
+      Enum.reduce(skills, {[], []}, fn skill, {known, unresolved} ->
+        key = {skill["id"], skill["revision"], skill["artifact_digest"]}
+
+        cond do
+          skill["publication_status"] != "ready" or is_boolean(skill["disable_model_invocation"]) ->
+            {[skill | known], unresolved}
+
+          Map.has_key?(cached, key) ->
+            {[Map.put(skill, "disable_model_invocation", Map.fetch!(cached, key)) | known],
+             unresolved}
+
+          true ->
+            {known, [skill | unresolved]}
+        end
+      end)
+
+    Synapsis.MCP.TaskSupervisor
+    |> Task.Supervisor.async_stream_nolink(unresolved, &resolve_invocation_flag(client, &1),
+      max_concurrency: 8,
+      timeout: client.overall_timeout_ms + 1_000,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.reduce_while({:ok, known}, fn
+      {:ok, {:ok, skill}}, {:ok, acc} -> {:cont, {:ok, [skill | acc]}}
+      {:ok, {:error, _} = error}, _acc -> {:halt, error}
+      {:exit, reason}, _acc -> {:halt, {:error, {:skill_manifest_task, reason}}}
+    end)
+  end
+
+  defp cached_invocation_flags(source_id) do
+    for %{
+          config_overrides: %{
+            "managed_by" => "backplane",
+            "source" => "backplane",
+            "kind" => "skill",
+            "backplane_source_id" => ^source_id,
+            "external_id" => id,
+            "source_metadata" => %{
+              "id" => id,
+              "revision" => revision,
+              "artifact_digest" => digest,
+              "disable_model_invocation" => disabled
+            }
+          }
+        } <- Synapsis.Skills.list(),
+        is_binary(revision) and revision != "" and is_binary(digest) and is_boolean(disabled),
+        into: %{},
+        do: {{id, revision, digest}, disabled}
+  end
+
+  defp resolve_invocation_flag(
+         client,
+         %{
+           "id" => id,
+           "revision" => revision,
+           "artifact_digest" => digest
+         } = skill
+       )
+       when is_binary(revision) and revision != "" and is_binary(digest) do
+    with {:ok, manifest} <- SkillProtocolClient.resolve(client, id, revision),
+         true <- manifest.artifact_digest == digest,
+         flag when is_boolean(flag) <-
+           Map.get(manifest.document_metadata, "disable-model-invocation", false) do
+      {:ok, Map.put(skill, "disable_model_invocation", flag)}
+    else
+      {:error, reason} -> {:error, skill_protocol_error(reason)}
+      false -> {:error, {:skill_manifest_digest_mismatch, id}}
+      _invalid_metadata -> {:error, {:invalid_skill_manifest, id}}
+    end
+  end
+
+  defp resolve_invocation_flag(_client, skill), do: {:error, {:invalid_skill_pin, skill["id"]}}
 
   defp fetch_legacy_skills(connection, opts) do
     with {:ok, skills} <- list_skills(connection, opts) do
@@ -557,7 +659,8 @@ defmodule Synapsis.Backplane.Client do
 
   defp validate_protocol_cursor(_cursor, _seen), do: {:error, :invalid_skills_response}
 
-  defp protocol_skill_map(%Descriptor{} = descriptor) do
+  @doc false
+  def protocol_skill_map(%Descriptor{} = descriptor) do
     %{
       "id" => descriptor.ref.skill_id,
       "slug" => descriptor.ref.skill_id,
@@ -600,15 +703,7 @@ defmodule Synapsis.Backplane.Client do
   end
 
   defp maybe_load_skill_content(connection, slug, %{"source_kind" => "archive"} = detail, opts) do
-    with {:ok, expected_hash} <- archive_content_hash(detail),
-         {:ok, archive} <-
-           get_binary(
-             connection.endpoint <> "/skills/" <> slug <> "/archive",
-             auth_headers(connection),
-             option(opts, :max_archive_bytes, @default_max_archive_bytes),
-             opts
-           ),
-         :ok <- verify_archive_content_hash(archive, expected_hash),
+    with {:ok, archive} <- verified_archive(connection, slug, detail, opts),
          {:ok, content} <- extract_skill_md(archive, opts) do
       {:ok, detail |> Map.put("content", content) |> Map.put("content_available", true)}
     end
@@ -648,6 +743,20 @@ defmodule Synapsis.Backplane.Client do
 
   defp maybe_load_skill_content(_connection, _slug, _detail, _opts),
     do: {:error, :missing_skill_content}
+
+  defp verified_archive(connection, slug, detail, opts) do
+    with {:ok, expected_hash} <- archive_content_hash(detail),
+         {:ok, archive} <-
+           get_binary(
+             connection.endpoint <> "/skills/" <> slug <> "/archive",
+             auth_headers(connection),
+             option(opts, :max_archive_bytes, @default_max_archive_bytes),
+             opts
+           ),
+         :ok <- verify_archive_content_hash(archive, expected_hash) do
+      {:ok, archive}
+    end
+  end
 
   defp archive_content_hash(%{"content_hash" => hash}) when is_binary(hash) do
     normalized = String.downcase(hash)
@@ -848,6 +957,11 @@ defmodule Synapsis.Backplane.Client do
   end
 
   defp extract_skill_md(archive, opts) when is_binary(archive) do
+    with {:ok, tar, skill_entry} <- archive_inventory(archive, opts),
+         do: extract_archive_entry(tar, skill_entry)
+  end
+
+  defp archive_inventory(archive, opts) do
     max_expanded = option(opts, :max_expanded_bytes, @default_max_expanded_bytes)
     max_content = option(opts, :max_skill_content_bytes, @default_max_skill_content_bytes)
 
@@ -855,9 +969,8 @@ defmodule Synapsis.Backplane.Client do
          {:ok, table_entries} <- archive_table(tar),
          {:ok, entries} <- validate_archive_entries(table_entries, max_expanded),
          [skill_entry] <- Enum.filter(entries, &skill_md_entry?/1),
-         true <- skill_entry.size <= max_content,
-         {:ok, content} <- extract_archive_entry(tar, skill_entry) do
-      {:ok, content}
+         true <- skill_entry.size <= max_content do
+      {:ok, tar, skill_entry}
     else
       [] -> {:error, :skill_md_not_found}
       [_first, _second | _rest] -> {:error, :multiple_skill_md_files}

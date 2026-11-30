@@ -215,14 +215,13 @@ defmodule Synapsis.Agent.Tools.ExplicitSkillTest do
              ExplicitSkill.execute(%{base | backend_context: Map.put(enriched, :sender, "other")})
   end
 
-  test "revoked assignment and disabled records reject frozen context", ctx do
+  test "legacy assignments do not restrict explicit reads and disabling a skill invalidates frozen context",
+       ctx do
     input = operation(ctx, %{"locator" => ctx.locator})
     {:ok, _} = Synapsis.Skills.assign_skills(ctx.agent, [])
 
-    assert {:error, %Error{class: :forbidden, details: %{code: "stale_snapshot"}}} =
-             ExplicitSkill.execute(input)
+    assert {:ok, _result} = ExplicitSkill.execute(input)
 
-    {:ok, _} = Synapsis.Skills.assign_skills(ctx.agent, [ctx.record.id])
     {:ok, _} = Synapsis.Skills.update(ctx.record, %{enabled: false})
     assert {:error, %Error{class: :forbidden}} = ExplicitSkill.execute(input)
     {:ok, empty} = SkillReader.snapshot(ctx.agent.id)

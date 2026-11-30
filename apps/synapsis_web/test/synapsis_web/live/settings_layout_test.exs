@@ -1,7 +1,7 @@
 defmodule SynapsisWeb.SettingsLayoutTest do
   use SynapsisWeb.ConnCase
 
-  alias Synapsis.{MCPConfigs, Providers, Skills}
+  alias Synapsis.{Providers, Skills}
 
   setup do
     Synapsis.DataCase.reset_memory_store()
@@ -15,12 +15,11 @@ defmodule SynapsisWeb.SettingsLayoutTest do
     "/settings/providers/new",
     "/settings/models",
     "/settings/memory",
-    "/settings/skills",
-    "/settings/mcp",
-    "/settings/mcp/new"
+    "/settings/memory/records",
+    "/settings/skills"
   ]
 
-  test "all settings pages render the shared navigation with Skills and MCP servers", %{
+  test "general settings pages use the full content area and shared navigation", %{
     conn: conn
   } do
     dynamic_paths = create_dynamic_settings_paths()
@@ -39,10 +38,19 @@ defmodule SynapsisWeb.SettingsLayoutTest do
 
       assert has_element?(
                view,
-               "[data-testid='settings-sidebar'] a[href='/settings/mcp']",
-               "MCP Servers"
+               "[data-testid='settings-sidebar'] a[href='/settings/tools']",
+               "Tools"
              ),
-             "expected MCP Servers menu item on #{path}"
+             "expected Tools menu item on #{path}"
+
+      assert has_element?(
+               view,
+               "[data-testid='settings-layout'].h-full > main.flex-1.min-w-0.overflow-y-auto"
+             ),
+             "expected a flexible content area on #{path}"
+
+      refute has_element?(view, "[data-testid='settings-layout'] > main > .mx-auto"),
+             "expected no centered width cap on #{path}"
 
       for navigation <- ["settings-sidebar", "settings-mobile-nav"] do
         assert has_element?(
@@ -52,6 +60,23 @@ defmodule SynapsisWeb.SettingsLayoutTest do
                ),
                "expected Skills menu item in #{navigation} on #{path}"
       end
+    end
+  end
+
+  test "old Agent links redirect to the current pages", %{conn: conn} do
+    id = Ecto.UUID.generate()
+
+    for {old, new} <- [
+          {"/agent/tools", "/agent/toolsets"},
+          {"/agent/tools/new", "/agent/toolsets/new"},
+          {"/agent/tools/#{id}/edit", "/agent/toolsets/#{id}/edit"},
+          {"/agent/skills", "/settings/skills"},
+          {"/agent/skills/#{id}/edit", "/settings/skills/#{id}"},
+          {"/agent/memory", "/settings/memory/records"},
+          {"/agent/memory/new", "/settings/memory/records/new"},
+          {"/agent/memory/#{id}", "/settings/memory/records/#{id}"}
+        ] do
+      assert conn |> get(old) |> redirected_to(302) == new
     end
   end
 
@@ -125,17 +150,9 @@ defmodule SynapsisWeb.SettingsLayoutTest do
         system_prompt_fragment: "Keep layout tests focused."
       })
 
-    {:ok, mcp_config} =
-      MCPConfigs.create(%{
-        name: "layout-mcp-#{System.unique_integer([:positive])}",
-        transport: "stdio",
-        command: "npx"
-      })
-
     [
       "/settings/providers/#{provider.id}",
-      "/settings/skills/#{skill.id}",
-      "/settings/mcp/#{mcp_config.id}"
+      "/settings/skills/#{skill.id}"
     ]
   end
 end

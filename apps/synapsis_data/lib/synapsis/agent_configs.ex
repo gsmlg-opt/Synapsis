@@ -204,7 +204,6 @@ defmodule Synapsis.AgentConfigs do
         tools: @build_tools,
         tool_contract_version: 1,
         reasoning_effort: "medium",
-        read_only: false,
         max_tokens: 8192,
         model_tier: "default",
         permission_mode: "yolo",
@@ -263,7 +262,6 @@ defmodule Synapsis.AgentConfigs do
       |> Map.delete(:id)
       |> Map.new(fn
         {:config, config} -> {"config", Formata.JSON.encode!(config || %{})}
-        {:kind, kind} -> {"kind", Atom.to_string(kind)}
         {key, value} when key in [:tools, :toolset_ids] -> {Atom.to_string(key), value || []}
         {key, value} -> {Atom.to_string(key), value}
       end)
@@ -316,6 +314,9 @@ defmodule Synapsis.AgentConfigs do
     %{
       "id" => r.id,
       "name" => r.name,
+      "assistant_name" => r.assistant_name,
+      "assistant_profile" => r.assistant_profile,
+      "portrait" => r.portrait,
       "label" => r.label,
       "icon" => r.icon,
       "description" => r.description,
@@ -339,7 +340,6 @@ defmodule Synapsis.AgentConfigs do
       "tools" => r.tools || [],
       "tool_contract_version" => r.tool_contract_version,
       "reasoning_effort" => r.reasoning_effort,
-      "read_only" => r.read_only,
       "max_tokens" => r.max_tokens,
       "model_tier" => r.model_tier,
       "permission_mode" => r.permission_mode,
@@ -356,7 +356,7 @@ defmodule Synapsis.AgentConfigs do
 
   defp default_system_prompt do
     """
-    You are Synapsis, an AI coding assistant. You help developers write, edit, and understand code.
+    You are an AI coding assistant. You help developers write, edit, and understand code.
     You have access to tools for reading files, editing files, running shell commands, and searching code.
     Always explain your reasoning before making changes. Be concise and precise.
     """

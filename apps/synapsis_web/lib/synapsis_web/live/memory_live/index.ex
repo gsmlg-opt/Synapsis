@@ -1,7 +1,6 @@
 defmodule SynapsisWeb.MemoryLive.Index do
   use SynapsisWeb, :live_view
   use SynapsisWeb.ReactFormEvents
-  import SynapsisWeb.AgentLive.Components
 
   alias Synapsis.Memory.{Settings, WorkspaceReader}
 
@@ -400,10 +399,11 @@ defmodule SynapsisWeb.MemoryLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
-    <.agent_shell active={:memory}>
+    <.settings_layout current_path="/settings/memory">
       <.breadcrumb class="mb-4">
-        <:crumb to={~p"/agent/agents"}>Agent</:crumb>
-        <:crumb>Memory</:crumb>
+        <:crumb to={~p"/settings"}>Settings</:crumb>
+        <:crumb to={~p"/settings/memory"}>Memory</:crumb>
+        <:crumb>Browse memory</:crumb>
       </.breadcrumb>
 
       <%!-- Tab navigation --%>
@@ -466,7 +466,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
                 value={agent.name}
                 selected={agent.name == @selected_agent}
               >
-                {agent.label || agent.name}
+                {Synapsis.AgentConfig.display_name(agent)}
               </option>
             </select>
           </.form>
@@ -719,7 +719,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-2 mb-1 flex-wrap">
                       <.dm_link
-                        navigate={~p"/agent/memory/#{memory.id}"}
+                        navigate={~p"/settings/memory/records/#{memory.id}"}
                         class="font-semibold text-on-surface hover:text-primary"
                       >
                         {memory.title}
@@ -833,7 +833,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
           </.dm_table>
         <% end %>
       <% end %>
-    </.agent_shell>
+    </.settings_layout>
     """
   end
 

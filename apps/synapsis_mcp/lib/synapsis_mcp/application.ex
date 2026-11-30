@@ -14,6 +14,12 @@ defmodule SynapsisMcp.Application do
 
     Application.put_env(:synapsis_core, :skill_discovery, Synapsis.Backplane.SkillDiscovery)
 
+    Application.put_env(
+      :synapsis_data,
+      :backplane_sources_changed,
+      &Synapsis.Backplane.SkillDirectory.sources_changed/0
+    )
+
     Application.put_env(:synapsis_core, :mcp_refresh, {Synapsis.MCP, :refresh_all, []})
 
     Application.put_env(:synapsis_provider, :provider_cleanup, &Synapsis.MCP.cleanup_provider/1)
@@ -25,6 +31,12 @@ defmodule SynapsisMcp.Application do
     )
 
     children = [Synapsis.MCP.Supervisor, Synapsis.Backplane.StartupRefresh]
+
+    children =
+      if Application.get_env(:synapsis_mcp, :skill_directory_enabled, true),
+        do: children ++ [Synapsis.Backplane.SkillDirectory.Supervisor],
+        else: children
+
     opts = [strategy: :one_for_one, name: SynapsisMcp.RootSupervisor]
 
     case Supervisor.start_link(children, opts) do

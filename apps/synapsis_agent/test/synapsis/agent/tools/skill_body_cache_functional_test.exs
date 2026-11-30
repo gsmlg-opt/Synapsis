@@ -50,6 +50,33 @@ defmodule Synapsis.Agent.Tools.SkillBodyCacheFunctionalTest do
     assert reason in [:normal, :shutdown]
   end
 
+  test "caches mixed catalog coverage beyond the old per-agent assignment limit" do
+    catalog_id = make_ref()
+    pid = start_supervised!({SkillBodyCache, catalog_id: catalog_id})
+    resource = %{pid: pid}
+    assert {:owner, claim} = SkillBodyCache.claim(resource, catalog_id)
+
+    bindings =
+      for index <- 1..129 do
+        id = Ecto.UUID.generate()
+
+        [entry] =
+          Synapsis.SkillCatalog.snapshot([%Synapsis.Skill{id: id, name: "skill-#{index}"}])
+
+        %{record_id: id, fingerprint: String.duplicate("a", 64), entry: entry}
+      end
+
+    view =
+      view()
+      |> put_in([:snapshot, :bindings], bindings)
+      |> put_in([:snapshot, :assignment_ids], Enum.map(bindings, & &1.record_id))
+      |> put_in([:coverage, :metadataOnly], 128)
+      |> put_in([:coverage, :bodyIndexed], 1)
+
+    assert :ok = SkillBodyCache.complete(resource, claim, view)
+    assert {:ready, ^view} = SkillBodyCache.claim(resource, catalog_id)
+  end
+
   defp native_session do
     session = start_supervised!({Session, owner_pid: self()})
 

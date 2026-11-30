@@ -28,18 +28,24 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
   end
 
   defp knowledge(conn) do
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     html = view |> element("button", "Knowledge") |> render_click()
     {:ok, view, html}
   end
 
-  test "defaults to workspace memory inside Agent navigation", %{conn: conn} do
-    {:ok, view, html} = live(conn, ~p"/agent/memory")
+  test "defaults to workspace memory inside Settings navigation", %{conn: conn} do
+    {:ok, view, html} = live(conn, ~p"/settings/memory/records")
     assert html =~ "Workspace Markdown"
     assert has_element?(view, "#memory-agent-form")
     refute has_element?(view, "#memory-scope-filter")
-    refute has_element?(view, "[data-testid='settings-sidebar']")
-    assert has_element?(view, "#agent-mobile-nav a[href='/agent/memory'][aria-current='page']")
+    refute has_element?(view, "#agent-mobile-nav")
+
+    for nav <- ["settings-sidebar", "settings-mobile-nav"] do
+      assert has_element?(
+               view,
+               "[data-testid='#{nav}'] a[href='/settings/memory'][aria-current='page']"
+             )
+    end
   end
 
   test "reads configured agent workspace Markdown with line numbers and rejects arbitrary roots",
@@ -58,7 +64,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
       File.rm_rf!(root)
     end)
 
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     view |> form("#memory-agent-form", agent: name) |> render_change()
     html = render_async(view)
     assert html =~ "MEMORY.md"
@@ -85,7 +91,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
 
     on_exit(fn -> Synapsis.Config.Store.delete(:agent, agent.id) end)
 
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     view |> form("#memory-agent-form", agent: name) |> render_change()
     render_async(view)
     assert has_element?(view, "#workspace-memory-files", "MEMORY.md")
@@ -115,7 +121,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
       File.rm_rf!(root)
     end)
 
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     view |> form("#memory-agent-form", agent: name) |> render_change()
     assert render_async(view) =~ "No workspace memory files yet."
     refute File.exists?(Path.join(root, "MEMORY.md"))
@@ -134,7 +140,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
       Synapsis.AgentConfigs.create(%{name: name, config: %{"workspace_path" => root}})
 
     on_exit(fn -> Synapsis.Config.Store.delete(:agent, agent.id) end)
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     view |> form("#memory-agent-form", agent: name) |> render_change()
     html = render_async(view)
     assert html =~ "Workspace is unavailable or has not been initialized"
@@ -168,7 +174,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
     }
 
     assert {:ok, _} = Settings.save(config)
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     view |> element("button", "Host agent") |> render_click()
     assert has_element?(view, "#host-memory-query")
     refute_receive :unexpected_recall
@@ -227,7 +233,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
       )
     end)
 
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     view |> element("button", "Host agent") |> render_click()
     render_hook(view, "recall_host", %{"query" => "scoped tests"})
     html = render_async(view)
@@ -261,7 +267,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
       File.rm_rf!(root)
     end)
 
-    {:ok, view, _} = live(conn, ~p"/agent/memory")
+    {:ok, view, _} = live(conn, ~p"/settings/memory/records")
     view |> form("#memory-agent-form", agent: name) |> render_change()
     render_async(view)
     view |> element("[phx-click='read_workspace'][phx-value-path='MEMORY.md']") |> render_click()
@@ -277,7 +283,7 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
   describe "memory page" do
     test "mounts and renders breadcrumb", %{conn: conn} do
       {:ok, _view, html} = knowledge(conn)
-      assert html =~ "Agent"
+      assert html =~ "Settings"
       assert html =~ "Memory"
     end
 

@@ -4,6 +4,39 @@ defmodule Synapsis.Agent.ContextBuilderTest do
   alias Synapsis.Agent.ContextBuilder
 
   describe "build_system_prompt/2" do
+    test "assistant identity is included in text and voice context" do
+      {:ok, agent} =
+        Synapsis.AgentConfigs.create(%{
+          name: "identity-context",
+          label: "Previous name",
+          description: "Legacy catalog description",
+          system_prompt: "You help with research."
+        })
+
+      profile = "I specialize in astronomy.\nI explain how to verify observations."
+
+      assert {:ok, updated} =
+               Synapsis.AgentConfigs.update(agent, %{
+                 assistant_name: "星河 Nova",
+                 assistant_profile: profile
+               })
+
+      assert updated.id == agent.id
+      assert {:ok, config} = Synapsis.Agent.Resolver.resolve_configured(agent.name)
+
+      for mode <- [:coding, :voice] do
+        prompt =
+          ContextBuilder.build_system_prompt(mode, agent_config: config, memory_context: false)
+
+        assert prompt =~ ~s(Your configured name is "星河 Nova".)
+        assert prompt =~ "<assistant_profile>\n#{profile}\n</assistant_profile>"
+        assert prompt =~ "You help with research."
+        refute prompt =~ "Previous name"
+        refute prompt =~ "identity-context"
+        refute prompt =~ "Legacy catalog description"
+      end
+    end
+
     @tag :tmp_dir
     test "loads the selected workspace files and omits personal files for children", %{
       tmp_dir: root
@@ -103,8 +136,13 @@ defmodule Synapsis.Agent.ContextBuilderTest do
       [legacy] =
         Synapsis.SkillCatalog.remote_entries("legacy-source", [descriptor.("legacy-assigned")])
 
+      [search_only] =
+        Synapsis.SkillCatalog.remote_entries("other-source", [descriptor.("other-search-only")])
+
+      legacy = %{legacy | body: "Legacy inline content"}
+
       agent = %{
-        skill_catalog: [a, b, offline, legacy],
+        skill_catalog: [a, b, offline, legacy, search_only],
         remote_skill_discovery: %{
           sources: [%{id: "source-one", name: "selected", entries: [a], partial: false}],
           errors: %{"source-offline" => :source_unavailable}
@@ -119,8 +157,9 @@ defmodule Synapsis.Agent.ContextBuilderTest do
       refute prompt =~ "only-search-b"
       refute prompt =~ "offline-assigned"
       assert prompt =~ "legacy-assigned"
+      refute prompt =~ "other-search-only"
       assert prompt =~ "<available_skills>"
-      assert agent.skill_catalog == [a, b, offline, legacy]
+      assert agent.skill_catalog == [a, b, offline, legacy, search_only]
     end
 
     @tag :tmp_dir
@@ -159,7 +198,7 @@ defmodule Synapsis.Agent.ContextBuilderTest do
       assert prompt =~ "Speak Chinese"
       assert prompt =~ "Voice workspace decision"
       assert prompt =~ ~s(synapsis::skills_search with query="*")
-      assert prompt =~ "Assigned skills: Deploy"
+      assert prompt =~ "Available skills: Deploy"
       refute prompt =~ "Manual"
       refute prompt =~ entry.locator
       refute prompt =~ "Deployment guidance"

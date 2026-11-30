@@ -765,7 +765,7 @@ defmodule SynapsisWeb.ProviderLive.Show do
       )
 
     ~H"""
-    <.settings_layout current_path="/settings/providers" content_class="max-w-4xl">
+    <.settings_layout current_path="/settings/providers">
       <.breadcrumb class="mb-4">
         <:crumb to={~p"/settings"}>Settings</:crumb>
         <:crumb to={~p"/settings/providers"}>Providers</:crumb>

@@ -39,7 +39,10 @@ defmodule Synapsis.Provider.WebSearch.Ollama do
     end
   end
 
-  def hosted?(base_url) do
+  def hosted?(%{mode: "cloud"}), do: true
+  def hosted?(%{base_url: base_url}), do: hosted?(base_url)
+
+  def hosted?(base_url) when is_binary(base_url) do
     uri = URI.parse(base_url)
     uri.scheme == "https" and is_binary(uri.host) and String.downcase(uri.host) == "ollama.com"
   end
@@ -47,7 +50,7 @@ defmodule Synapsis.Provider.WebSearch.Ollama do
   def request(config, args) do
     with {:ok, config} <- prepare_config(config) do
       path =
-        if hosted?(config.base_url), do: "/api/web_search", else: "/api/experimental/web_search"
+        if hosted?(config), do: "/api/web_search", else: "/api/experimental/web_search"
 
       headers = [{"content-type", "application/json"}]
 
@@ -72,7 +75,7 @@ defmodule Synapsis.Provider.WebSearch.Ollama do
          {:ok, method, url, headers, body} <- request(config, args) do
       case fetch_before(method, url, headers, body, deadline) do
         {:error, {:http_status, 404}} = error ->
-          if hosted?(config.base_url),
+          if hosted?(config),
             do: error,
             else:
               fetch_before(method, config.base_url <> "/api/web_search", headers, body, deadline)

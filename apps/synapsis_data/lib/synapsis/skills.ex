@@ -1,10 +1,7 @@
 defmodule Synapsis.Skills do
   @moduledoc """
-  Context for managing skill definitions and their agent assignments.
-
-  ADR-006 C4: skills persist in the file-backed `Config.Store` (`skills.toml`).
-  The agent↔skill relationship is denormalized onto the agent config
-  (`config["skill_ids"]`) — node-local, no join table.
+  Global skill definitions persist in the file-backed `Config.Store` (`skills.toml`).
+  Legacy `skill_ids` on agent configs can be read and updated independently of runtime availability.
   """
   alias Synapsis.{AgentConfig, AgentConfigs, Config.Store, Skill}
 
@@ -12,7 +9,7 @@ defmodule Synapsis.Skills do
 
   @doc "List skills ordered by name."
   def list do
-    @store_type |> Store.list() |> Enum.map(&to_struct/1) |> Enum.sort_by(& &1.name)
+    @store_type |> Store.list() |> Enum.map(&to_struct/1) |> Enum.sort_by(&{&1.name, &1.id})
   end
 
   @doc "Get a skill by id."
@@ -27,8 +24,67 @@ defmodule Synapsis.Skills do
   def create(attrs) when is_map(attrs), do: persist(Skill.changeset(%Skill{}, attrs))
 
   @doc "Update a skill."
+  def update(%Skill{id: id}, attrs) when is_binary(id) and is_map(attrs) do
+    Store.with_write_lock(fn ->
+      case get(id) do
+        %Skill{} = current -> persist(Skill.changeset(current, attrs))
+        nil -> {:error, :not_found}
+      end
+    end)
+  end
+
   def update(%Skill{} = skill, attrs) when is_map(attrs),
     do: persist(Skill.changeset(skill, attrs))
+
+  @doc "Persist a source's new and updated skills together, retaining existing fields outside the import."
+  def import_many(source_id, updates) when is_binary(source_id) and is_list(updates) do
+    Store.with_write_lock(fn ->
+      with {:ok, _source} <- Store.get(:backplane, source_id),
+           {:ok, skills, changed} <- prepare_import(source_id, updates),
+           :ok <- Store.Server.put_skill_records(changed) do
+        {:ok, skills}
+      end
+    end)
+  end
+
+  defp prepare_import(source_id, updates) do
+    Enum.reduce_while(updates, {:ok, [], []}, fn {id, attrs}, {:ok, skills, changed} ->
+      current = if id, do: get(id), else: %Skill{}
+
+      with %Skill{} <- current,
+           true <- is_nil(id) or current.config_overrides["backplane_source_id"] == source_id,
+           %{valid?: true} = changeset <- Skill.changeset(current, attrs),
+           skill = changeset |> Ecto.Changeset.apply_changes() |> ensure_id(),
+           true <- skill.config_overrides["backplane_source_id"] == source_id do
+        changed =
+          if is_nil(id) or skill != current, do: [to_store_map(skill) | changed], else: changed
+
+        {:cont, {:ok, [skill | skills], changed}}
+      else
+        nil ->
+          {:halt, {:error, :not_found}}
+
+        false ->
+          {:halt, {:error, :skill_source_mismatch}}
+
+        %Ecto.Changeset{} = error ->
+          external_id = get_in(attrs, [:config_overrides, "external_id"])
+          {:halt, {:error, {:skill_import_failed, external_id, error}}}
+      end
+    end)
+  end
+
+  @doc "Set a skill's enabled state without modifying its definition or assignments."
+  def set_enabled(id, enabled) when is_binary(id) and is_boolean(enabled) do
+    with {:ok, record} <- Store.merge_existing(@store_type, id, %{enabled: enabled}) do
+      {:ok, to_struct(record)}
+    end
+  end
+
+  @doc "Set the enabled state of existing skills in one configuration write."
+  def set_many_enabled(ids, enabled) when is_list(ids) and is_boolean(enabled) do
+    Store.with_write_lock(fn -> Store.Server.set_skills_enabled(ids, enabled) end)
+  end
 
   @doc "Delete a custom skill."
   def delete(%Skill{is_builtin: true}), do: {:error, :protected}
@@ -39,28 +95,58 @@ defmodule Synapsis.Skills do
     end
   end
 
-  # ── agent ↔ skill assignments (denormalized on the agent config) ────────────
-
-  @doc "List skills assigned to an agent."
-  def list_skills_for_agent(%AgentConfig{} = agent) do
-    agent
-    |> skill_ids_of()
-    |> Enum.map(&get/1)
-    |> Enum.filter(&runtime_available?/1)
+  @doc "List the globally enabled skills whose sources are available."
+  def list_available do
+    reduce_available([], &[&1 | &2]) |> Enum.sort_by(&{&1.name, &1.id})
   end
+
+  @doc "Reduce available skills without holding every stored definition in the caller's heap."
+  def reduce_available(acc, reducer) do
+    {result, _sources} =
+      Enum.reduce(Store.Server.ids(@store_type), {acc, %{}}, fn id, {acc, sources} ->
+        skill = get(id)
+        source = runtime_source(skill)
+
+        {available?, sources} =
+          Map.get_and_update(sources, source, fn
+            nil ->
+              available? = source_available?(source)
+              {available?, available?}
+
+            cached ->
+              {cached, cached}
+          end)
+
+        if available?, do: {reducer.(skill, acc), sources}, else: {acc, sources}
+      end)
+
+    result
+  end
+
+  @doc "List global skills available to the agent."
+  def list_skills_for_agent(%AgentConfig{}), do: list_available()
 
   @doc "Whether a skill may be included in runtime agent context."
-  def runtime_available?(%Skill{enabled: true, config_overrides: config}) do
+  def runtime_available?(skill), do: source_available?(runtime_source(skill))
+
+  defp runtime_source(%Skill{enabled: true, config_overrides: config}) do
     config = config || %{}
 
-    not backplane_managed?(config) or
-      (Map.get(config, "backplane_available", Map.get(config, :backplane_available)) != false and
-         source_connection_enabled?(config))
+    cond do
+      not backplane_managed?(config) ->
+        :local
+
+      Map.get(config, "backplane_available", Map.get(config, :backplane_available)) == false ->
+        nil
+
+      true ->
+        Map.get(config, "backplane_source_id", Map.get(config, :backplane_source_id))
+    end
   end
 
-  def runtime_available?(_skill), do: false
+  defp runtime_source(_skill), do: nil
 
-  @doc "List skills assigned to an agent by name."
+  @doc "List global skills for a saved agent by name."
   def list_skills_for_agent_name(name) when is_binary(name) do
     case AgentConfigs.get_by_name(name) do
       %AgentConfig{} = agent -> list_skills_for_agent(agent)
@@ -123,21 +209,19 @@ defmodule Synapsis.Skills do
       not is_nil(Map.get(config, "backplane_source_id", Map.get(config, :backplane_source_id)))
   end
 
-  defp source_connection_enabled?(config) do
-    case Map.get(config, "backplane_source_id", Map.get(config, :backplane_source_id)) do
-      source_id when is_binary(source_id) and source_id != "" ->
-        case Store.get(:backplane, source_id) do
-          {:ok, connection} when is_map(connection) ->
-            source_connection_available?(connection, "skills")
+  defp source_available?(:local), do: true
 
-          _missing_or_malformed ->
-            false
-        end
+  defp source_available?(id) when is_binary(id) and id != "" do
+    case Store.get(:backplane, id) do
+      {:ok, connection} when is_map(connection) ->
+        source_connection_available?(connection, "skills")
 
-      _missing_or_malformed ->
+      _ ->
         false
     end
   end
+
+  defp source_available?(_), do: false
 
   defp provider_available?(nil), do: true
 
@@ -156,7 +240,9 @@ defmodule Synapsis.Skills do
              Map.get(connection, "provider_id", Map.get(connection, :provider_id))
            ),
          true <- Map.get(connection, "enabled", Map.get(connection, :enabled)) == true,
-         {:ok, metadata} <- connection_metadata(connection),
+         {:ok, options} <- connection_map(connection, "connection_options"),
+         true <- surface_enabled?(options["enabled_surfaces"], surface),
+         {:ok, metadata} <- connection_map(connection, "metadata"),
          blocked when is_list(blocked) <- Map.get(metadata, "runtime_blocked_surfaces", []),
          true <- Enum.all?(blocked, &is_binary/1) do
       surface not in blocked
@@ -165,25 +251,34 @@ defmodule Synapsis.Skills do
     end
   end
 
-  defp connection_metadata(connection) do
-    case Map.get(connection, "metadata", Map.get(connection, :metadata)) do
-      metadata when is_map(metadata) ->
-        {:ok, metadata}
+  defp surface_enabled?(nil, _surface), do: true
+  defp surface_enabled?(configured, surface) when is_list(configured), do: surface in configured
+  defp surface_enabled?(_, _), do: false
 
-      _not_embedded ->
-        case Map.get(connection, "metadata_json", Map.get(connection, :metadata_json)) do
+  # Config.Store exposes string-keyed records. Legacy rows may contain embedded
+  # maps, while current connections serialize these fields as JSON.
+  defp connection_map(connection, field) do
+    case Map.get(connection, field) do
+      embedded when is_map(embedded) ->
+        {:ok, embedded}
+
+      nil ->
+        case Map.get(connection, field <> "_json") do
           nil ->
             {:ok, %{}}
 
           encoded when is_binary(encoded) ->
             case Formata.JSON.decode(encoded) do
-              {:ok, metadata} when is_map(metadata) -> {:ok, metadata}
-              _invalid -> {:error, :invalid_metadata}
+              {:ok, map} when is_map(map) -> {:ok, map}
+              _ -> {:error, :invalid_source}
             end
 
-          _malformed ->
-            {:error, :invalid_metadata}
+          _ ->
+            {:error, :invalid_source}
         end
+
+      _ ->
+        {:error, :invalid_source}
     end
   end
 

@@ -100,6 +100,16 @@ defmodule Synapsis.VoiceSessionTest do
     %{id: session.id, fixture: fixture, child: child, agent: agent}
   end
 
+  defp create_host_agent(agent, name) do
+    {:ok, host} =
+      agent
+      |> Map.from_struct()
+      |> Map.merge(%{id: nil, kind: :host_voice, name: name})
+      |> AgentConfigs.create()
+
+    host
+  end
+
   test "host audio requires the current Device Voice Agent and its fixed session", ctx do
     assert {:error, :invalid_audio_endpoint} = VoiceSession.start(ctx.id, mode: "host")
     refute_receive {:upgrade, _, _}, 50
@@ -108,7 +118,9 @@ defmodule Synapsis.VoiceSessionTest do
     assert {:error, :invalid_audio_endpoint} = VoiceSession.switch(ctx.id, mode: "host")
     hangup(ctx.id, generation)
 
-    assert {:ok, host} = AgentConfigs.update(ctx.agent, %{kind: :host_voice})
+    assert {:ok, _} = AgentConfigs.delete(ctx.agent)
+    host = create_host_agent(ctx.agent, ctx.agent.name)
+    on_exit(fn -> AgentConfigs.delete(host) end)
     assert {:error, :fixed_host_session} = VoiceSession.start(ctx.id)
     assert {:error, :fixed_host_session} = Sessions.fork(ctx.id)
     assert {:ok, session} = Sessions.create(host.name)
@@ -133,7 +145,8 @@ defmodule Synapsis.VoiceSessionTest do
 
   test "device call outlives the caller, redials after loss, and restores mute after owner restart",
        ctx do
-    {:ok, host} = AgentConfigs.update(ctx.agent, %{kind: :host_voice})
+    host = create_host_agent(ctx.agent, "device-#{ctx.agent.name}")
+    on_exit(fn -> AgentConfigs.delete(host) end)
     {:ok, session} = Sessions.create(host.name)
     id = session.id
 
@@ -219,6 +232,12 @@ defmodule Synapsis.VoiceSessionTest do
     File.write!(Path.join(ctx.tmp_dir, "MEMORY.md"), "Private voice memory fixture")
     File.write!(Path.join(ctx.tmp_dir, "BOOTSTRAP.md"), "Private voice onboarding fixture")
 
+    assert {:ok, _} =
+             AgentConfigs.update(ctx.agent, %{
+               assistant_name: "Nova Voice",
+               assistant_profile: "I explain astronomy in short spoken answers."
+             })
+
     pcm = :binary.copy(<<0, 0>>, 480)
 
     assert :ok = VoiceSession.capture(ctx.id, generation, 1, pcm)
@@ -238,6 +257,8 @@ defmodule Synapsis.VoiceSessionTest do
     refute attempt["instructions"] =~ "Private voice user profile"
     refute attempt["instructions"] =~ "Private voice memory fixture"
     refute attempt["instructions"] =~ "Private voice onboarding fixture"
+    assert attempt["instructions"] =~ ~s(Your configured name is "Nova Voice".)
+    assert attempt["instructions"] =~ "I explain astronomy in short spoken answers."
     assert Enum.any?(attempt["tools"], &(&1["name"] == "spawn_agent"))
     refute Enum.any?(attempt["tools"], &(&1["name"] == "apply_patch"))
 

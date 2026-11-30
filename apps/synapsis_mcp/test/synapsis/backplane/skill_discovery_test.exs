@@ -1,8 +1,9 @@
 defmodule Synapsis.Backplane.SkillDiscoveryTest do
   use ExUnit.Case, async: false
 
-  alias Synapsis.Backplane.{Connection, SkillDiscovery}
+  alias Synapsis.Backplane.{Connection, SkillDirectory, SkillDiscovery}
   alias Synapsis.{AgentConfigs, SkillReader, Skills}
+  alias Gaoxy.Test.WebSocket
   @moduletag :tmp_dir
 
   alias Synapsis.Config.Store
@@ -33,8 +34,106 @@ defmodule Synapsis.Backplane.SkillDiscoveryTest do
     %{bypass: bypass, source: source, agent: agent, snapshot: snapshot}
   end
 
+  describe "push discovery" do
+    test "streams the startup catalog, applies per-skill changes and resumes the generation",
+         ctx do
+      {:ok, _source} = Connection.update(ctx.source, %{credential: "fixture-bearer"})
+      owner = self()
+      fixture_id = Gaoxy.Test.info(ctx.bypass).fixture_id
+
+      Gaoxy.Test.expect(
+        ctx.bypass,
+        "GET",
+        "/skill-protocol/v1/events",
+        fn conn ->
+          [credential] = Plug.Conn.get_req_header(conn, "authorization")
+          send(owner, {:subscribe, credential, URI.decode_query(conn.query_string)["generation"]})
+          WebSocket.upgrade(conn, echo: false)
+        end,
+        times: 3
+      )
+
+      Gaoxy.Test.stub(ctx.bypass, "GET", "/skill-protocol/v1/resolve", fn conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+      end)
+
+      Gaoxy.Test.expect_once(ctx.bypass, "GET", "/skill-protocol/v1/catalog/entry", fn conn ->
+        assert URI.decode_query(conn.query_string)["skill_id"] == "push-skill"
+        assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer fixture-bearer"]
+        json(conn, always_catalog([Map.put(descriptor("push-skill"), "revision", "rev-2")]))
+      end)
+
+      start_supervised!(SkillDirectory.Supervisor)
+      assert_receive {:subscribe, "Bearer fixture-bearer", nil}, 2_000
+      socket = await_websocket(fixture_id)
+
+      publish(socket, %{
+        "type" => "snapshot",
+        "generation" => "g1",
+        "catalog" => always_catalog([descriptor("push-skill")])
+      })
+
+      assert %{sources: [%{entries: [first]}], errors: %{}} =
+               SkillDiscovery.always(ctx.agent.id, ctx.snapshot)
+
+      assert first.revision == "rev-1"
+      assert first.description =~ "Unavailable in the current skill catalog"
+      assert {:error, :not_found} = SkillReader.read(ctx.snapshot, first.locator)
+
+      publish(socket, %{
+        "type" => "changed",
+        "previous_generation" => "g1",
+        "generation" => "g2",
+        "skill_ids" => ["push-skill"]
+      })
+
+      await_catalog(ctx, "rev-2")
+      assert :ok = WebSocket.close(socket)
+      assert_receive {:subscribe, "Bearer fixture-bearer", "g2"}, 4_000
+      socket = await_websocket(fixture_id)
+      publish(socket, %{"type" => "unchanged", "generation" => "g2"})
+      await_catalog(ctx, "rev-2")
+
+      assert :ok = WebSocket.close(socket, 1008, "denied")
+      source_id = ctx.source.id
+
+      eventually(fn ->
+        assert %{sources: [], errors: %{^source_id => :forbidden}} =
+                 SkillDiscovery.always(ctx.agent.id, ctx.snapshot)
+      end)
+
+      {:ok, _source} = Connection.update(ctx.source, %{credential: "rotated-bearer"})
+      assert_receive {:subscribe, "Bearer rotated-bearer", nil}, 2_000
+      socket = await_websocket(fixture_id)
+
+      publish(socket, %{
+        "type" => "snapshot",
+        "generation" => "g3",
+        "catalog" => always_catalog([Map.put(descriptor("push-skill"), "revision", "rev-3")])
+      })
+
+      await_catalog(ctx, "rev-3")
+    end
+
+    test "falls back to the versioned HTTP view when the events endpoint is absent", ctx do
+      Gaoxy.Test.expect_once(ctx.bypass, "GET", "/skill-protocol/v1/events", fn conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+      end)
+
+      Gaoxy.Test.expect_once(ctx.bypass, "GET", "/skill-protocol/v1/catalog", fn conn ->
+        assert URI.decode_query(conn.query_string)["view"] == "always"
+        json(conn, always_catalog([descriptor("legacy-server")]))
+      end)
+
+      start_supervised!(SkillDirectory.Supervisor)
+
+      assert %{sources: [%{entries: [%{skill_id: "legacy-server"}]}], errors: %{}} =
+               SkillDiscovery.always(ctx.agent.id, ctx.snapshot)
+    end
+  end
+
   describe "cloud skill discovery" do
-    test "always metadata is independent of imports and marks assignment requirements", ctx do
+    test "always metadata marks revisions absent from the global snapshot", ctx do
       original = Skills.list()
 
       Gaoxy.Test.expect_once(ctx.bypass, "GET", "/skill-protocol/v1/catalog", fn conn ->
@@ -52,7 +151,7 @@ defmodule Synapsis.Backplane.SkillDiscoveryTest do
                SkillDiscovery.always(ctx.agent.id, ctx.snapshot)
 
       assert entry.skill_id == "always"
-      assert entry.description =~ "Agent assignment required"
+      assert entry.description =~ "Unavailable in the current skill catalog"
       assert Skills.list() == original
       assert {:error, :not_found} = SkillReader.read(ctx.snapshot, entry.locator)
     end
@@ -86,7 +185,8 @@ defmodule Synapsis.Backplane.SkillDiscoveryTest do
       assert errors[ctx.source.id] == :unsupported_capability
     end
 
-    test "search keeps exact references and only assigned matching locators are readable", ctx do
+    test "search keeps exact references and globally available matching locators are readable",
+         ctx do
       descriptor = descriptor("searchable")
 
       {:ok, record} =
@@ -119,17 +219,15 @@ defmodule Synapsis.Backplane.SkillDiscoveryTest do
                  limit: 5
                )
 
-      assert hit.assignment_required
       refute hit.readable
       assert hit.revision == "rev-1"
       assert hit.artifact_digest == descriptor["artifact_digest"]
-      assert {:ok, _} = Skills.assign_skills(ctx.agent, [record.id])
-      {:ok, assigned_snapshot} = SkillReader.snapshot(ctx.agent.id)
+      {:ok, current_snapshot} = SkillReader.snapshot(ctx.agent.id)
 
-      assert {:ok, %{results: [%{readable: true, assignment_required: false}]}} =
+      assert {:ok, %{results: [%{readable: true}]}} =
                SkillDiscovery.search(
                  ctx.agent.id,
-                 assigned_snapshot,
+                 current_snapshot,
                  ctx.source.id,
                  "quartzneedle"
                )
@@ -212,22 +310,10 @@ defmodule Synapsis.Backplane.SkillDiscoveryTest do
       record_id = synced.artifacts["skill_ids"]["search-target"]
       assert is_binary(record_id)
       on_exit(fn -> Store.delete(:skill, record_id) end)
-      unassigned = Resolver.resolve(ctx.agent.name)
-      prompt = ContextBuilder.build_system_prompt(:coding, agent_config: unassigned)
-      refute prompt =~ "quartzneedle"
-
-      {:ok, %{results: [%{assignment_required: true} = hit]}} =
-        SkillDiscovery.search(
-          ctx.agent.id,
-          unassigned.skill_snapshot,
-          ctx.source.id,
-          "quartzneedle"
-        )
-
-      assert {:error, :not_found} = SkillReader.read(unassigned.skill_snapshot, hit.locator)
-      refute_receive :artifact_requested
-      {:ok, _} = Skills.assign_skills(ctx.agent, [record_id])
       resolved = Resolver.resolve(ctx.agent.name)
+      prompt = ContextBuilder.build_system_prompt(:coding, agent_config: resolved)
+      refute prompt =~ "quartzneedle"
+      assert Skills.list_skill_ids(ctx.agent.id) == []
 
       context = %{
         snapshot: resolved.skill_snapshot,
@@ -292,5 +378,36 @@ defmodule Synapsis.Backplane.SkillDiscoveryTest do
     end
 
     defp json(conn, value), do: Plug.Conn.send_resp(conn, 200, Formata.JSON.encode!(value))
+  end
+
+  defp always_catalog(entries),
+    do: %{"protocol_version" => "1", "view" => "always", "next_cursor" => nil, "data" => entries}
+
+  defp await_websocket(fixture_id) do
+    assert_receive {:gaoxy_test_event, ^fixture_id, _,
+                    %{type: :websocket_established, session: socket}},
+                   2_000
+
+    socket
+  end
+
+  defp publish(socket, message), do: WebSocket.send(socket, :text, Formata.JSON.encode!(message))
+
+  defp await_catalog(ctx, revision) do
+    eventually(fn ->
+      assert %{sources: [%{entries: [%{revision: ^revision}]}], errors: %{}} =
+               SkillDiscovery.always(ctx.agent.id, ctx.snapshot)
+    end)
+  end
+
+  defp eventually(assertion, attempts \\ 100)
+  defp eventually(assertion, 0), do: assertion.()
+
+  defp eventually(assertion, attempts) do
+    assertion.()
+  rescue
+    ExUnit.AssertionError ->
+      Process.sleep(20)
+      eventually(assertion, attempts - 1)
   end
 end

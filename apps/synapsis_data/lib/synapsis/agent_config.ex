@@ -15,7 +15,7 @@ defmodule Synapsis.AgentConfig do
   @name_format ~r/^[a-z0-9][a-z0-9_-]*$/
   @valid_model_tiers ~w(fast default expert)
   @valid_permission_modes ~w(yolo ask restrict)
-  @valid_reasoning_efforts ~w(low medium high)
+  @valid_reasoning_efforts ~w(low medium high xhigh max)
   @valid_voices ~w(alloy ash ballad coral echo sage shimmer verse marin cedar)
   @valid_turn_detection ~w(server_vad semantic_vad manual)
   @valid_audio_modes ~w(host browser)
@@ -42,6 +42,9 @@ defmodule Synapsis.AgentConfig do
 
   embedded_schema do
     field(:name, :string)
+    field(:assistant_name, :string)
+    field(:assistant_profile, :string)
+    field(:portrait, :string)
     field(:label, :string)
     field(:icon, :string, default: "robot-outline")
     field(:description, :string)
@@ -65,7 +68,6 @@ defmodule Synapsis.AgentConfig do
     field(:tools, {:array, :string}, default: [])
     field(:tool_contract_version, :integer, default: 0)
     field(:reasoning_effort, :string, default: "medium")
-    field(:read_only, :boolean, default: false)
     field(:max_tokens, :integer, default: 8192)
     field(:model_tier, :string, default: "default")
     field(:permission_mode, :string, default: "yolo")
@@ -81,11 +83,11 @@ defmodule Synapsis.AgentConfig do
   end
 
   @required_fields ~w(name)a
-  @optional_fields ~w(id label icon description kind provider model voice_model voice voice_turn_detection
+  @optional_fields ~w(id assistant_name assistant_profile portrait label icon description kind provider model voice_model voice voice_turn_detection
                        audio_mode host_audio_input_device host_audio_output_device host_audio_input_volume host_audio_output_volume
                        browser_audio_input_device browser_audio_output_device browser_audio_input_volume browser_audio_output_volume
                        voice_delegate system_prompt tools tool_contract_version
-                       reasoning_effort read_only max_tokens model_tier
+                       reasoning_effort max_tokens model_tier
                        permission_mode fallback_models is_default enabled config toolset_id toolset_ids)a
 
   def changeset(agent_config, attrs) do
@@ -95,6 +97,7 @@ defmodule Synapsis.AgentConfig do
       @required_fields ++ @optional_fields
     )
     |> validate_required(@required_fields)
+    |> validate_assistant_name()
     |> validate_required([:tool_contract_version])
     |> validate_inclusion(:tool_contract_version, [0, 1])
     |> validate_format(:name, @name_format,
@@ -111,6 +114,8 @@ defmodule Synapsis.AgentConfig do
   def update_changeset(agent_config, attrs) do
     agent_config
     |> cast(migrate_audio_attrs(attrs, agent_config.audio_mode), @optional_fields)
+    |> validate_assistant_name()
+    |> validate_change(:kind, fn :kind, _ -> [kind: "cannot be changed"] end)
     |> validate_required([:tool_contract_version])
     |> validate_inclusion(:tool_contract_version, [0, 1])
     |> validate_inclusion(:model_tier, @valid_model_tiers)
@@ -118,6 +123,21 @@ defmodule Synapsis.AgentConfig do
     |> validate_inclusion(:reasoning_effort, @valid_reasoning_efforts)
     |> validate_number(:max_tokens, greater_than: 0)
     |> validate_voice()
+  end
+
+  @doc "The user-facing assistant name, with a fallback for existing Agent configurations."
+  def display_name(%__MODULE__{} = agent) do
+    Enum.find([agent.assistant_name, agent.label], &(&1 not in [nil, ""])) ||
+      if(agent.name, do: String.capitalize(agent.name), else: "Agent")
+  end
+
+  defp validate_assistant_name(changeset) do
+    changeset
+    |> update_change(:assistant_name, fn name -> if name, do: String.trim(name) end)
+    |> validate_length(:assistant_name, max: 80, message: "must be at most 80 characters")
+    |> validate_format(:assistant_name, ~r/\A[^\p{Cc}\p{Zl}\p{Zp}]+\z/u,
+      message: "must fit on one line"
+    )
   end
 
   defp validate_voice(changeset) do

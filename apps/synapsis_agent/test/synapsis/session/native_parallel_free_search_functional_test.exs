@@ -31,16 +31,18 @@ defmodule Synapsis.Session.NativeParallelFreeSearchFunctionalTest do
     install_search(harness)
 
     config =
-      Map.put(harness.agent_config.config, "web_search", %{
-        "provider" => "parallel-free",
-        "base_url" => Gaoxy.Test.url(harness.provider.fixture, "/ordinary/mcp?view=native"),
-        "timeout_ms" => 5000,
-        "cache_ttl_ms" => 60_000,
-        "count" => 3
-      })
+      %{
+        "web_search" => %{
+          "provider" => "parallel-free",
+          "base_url" => Gaoxy.Test.url(harness.provider.fixture, "/ordinary/mcp?view=native"),
+          "timeout_ms" => 5000,
+          "cache_ttl_ms" => 60_000,
+          "count" => 3
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     args = %{
       "objective" => " Compare ordinary research sources 雪🙂 ",
@@ -483,7 +485,7 @@ defmodule Synapsis.Session.NativeParallelFreeSearchFunctionalTest do
     uses = Enum.filter(req["input"], &(&1["type"] == "function_call"))
 
     assert Enum.map(uses, fn call ->
-             update_in(call, ["function", "arguments"], &Formata.JSON.decode!/1)
+             Map.update!(call, "arguments", &Formata.JSON.decode!/1)
            end) ==
              Enum.map(calls, fn {id, name, input} ->
                %{

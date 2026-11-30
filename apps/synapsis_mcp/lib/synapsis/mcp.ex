@@ -237,12 +237,7 @@ defmodule Synapsis.MCP do
         if MCPConfigs.runtime_available?(config) do
           case Registry.lookup(Synapsis.MCP.Registry, {:config_id, id}) do
             [{pid, _}] ->
-              case Server.refresh(pid) do
-                {:error, :connection_changed} -> restart(config)
-                # One fresh client per refresh; a still-unreachable source just fails again.
-                {:error, {:negotiation_failed, _error}} -> restart(config)
-                result -> result
-              end
+              refresh_registered(pid, config)
 
             [] ->
               case start(config) do
@@ -255,6 +250,21 @@ defmodule Synapsis.MCP do
           _ = cleanup_runtime(id, [config.name])
           {:error, :mcp_unavailable}
         end
+    end
+  end
+
+  defp refresh_registered(pid, config) do
+    case Registry.lookup(Synapsis.MCP.Registry, config.name) do
+      [{^pid, _}] ->
+        case Server.refresh(pid) do
+          {:error, :connection_changed} -> restart(config)
+          # One fresh client per refresh; a still-unreachable source just fails again.
+          {:error, {:negotiation_failed, _error}} -> restart(config)
+          result -> result
+        end
+
+      _ ->
+        restart(config)
     end
   end
 

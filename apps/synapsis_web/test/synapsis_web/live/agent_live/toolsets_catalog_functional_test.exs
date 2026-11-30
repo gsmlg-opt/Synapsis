@@ -58,7 +58,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
   end
 
   test "every native catalog entry including Media is selectable and saves as v1", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/agent/tools/new")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/new")
 
     for tool <- DisplayCatalog.list() do
       assert has_element?(
@@ -79,11 +79,11 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
       "tool_names" => browser_names(view)
     })
 
-    assert_redirect(view, ~p"/agent/tools")
+    assert_redirect(view, ~p"/agent/toolsets")
     saved = Enum.find(Toolsets.list(), &(&1.name == "Complete native"))
     assert saved.tool_contract_version == 1
     assert Enum.sort(saved.tool_names) == Enum.sort(Enum.map(DisplayCatalog.list(), & &1.name))
-    assert {:ok, _, _} = live(conn, ~p"/agent/tools/#{saved.id}/edit")
+    assert {:ok, _, _} = live(conn, ~p"/agent/toolsets/#{saved.id}/edit")
   end
 
   test "legacy preview shows the complete native catalog beside distinct removable saved names",
@@ -91,10 +91,10 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
     raw =
       legacy(["send_message", "fetch", "send_message", "unknown-old", "mcp:historical:missing"])
 
-    {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
 
     assert has_element?(view, "[data-testid='native-catalog-preview']", "read-only")
-    assert has_element?(view, "a[href='/agent/tools/new']", "New native Toolset")
+    assert has_element?(view, "a[href='/agent/toolsets/new']", "New native Toolset")
 
     for tool <- DisplayCatalog.list() do
       assert has_element?(
@@ -138,7 +138,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
         "fetch"
       ])
 
-    {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
     assert has_element?(view, "[data-tool-category='media']", "synapsis::tts")
 
     react_form_change(view, "toolset-form", %{
@@ -151,7 +151,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
     assert has_element?(
              view,
              "[data-testid='native-catalog-preview']",
-             "mcp::#{source.id}::read::nested::docs"
+             "mcp::local-legacy::read::nested::docs"
            )
 
     assert Enum.sort(browser_names(view)) == Enum.sort(Enum.uniq(raw["tool_names"]))
@@ -159,10 +159,10 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
     render_click(view, "select_tool_source", %{"source" => "built-in"})
     assert initial_values(view)["toolset"]["description"] == "Retained draft"
     react_form_submit(view, "toolset-form", %{"tool_names" => browser_names(view)})
-    assert_redirect(view, ~p"/agent/tools")
+    assert_redirect(view, ~p"/agent/toolsets")
     expected = Map.merge(raw, %{"name" => "Edited legacy", "description" => "Retained draft"})
     assert {:ok, ^expected} = Store.get(:toolset, raw["id"])
-    {:ok, reopened, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+    {:ok, reopened, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
     assert initial_values(reopened)["tool_names"] == raw["tool_names"]
     assert_receive {:local_snapshot, _}
     refute_receive :discovery_refresh
@@ -174,7 +174,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
     raw =
       legacy(["fetch", "send_message", "unknown-old", "send_message", "fetch", "mcp:gone:keep"])
 
-    {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
 
     react_form_change(view, "toolset-form", %{"tool_names" => browser_names(view, "send_message")})
 
@@ -182,7 +182,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
     react_form_submit(view, "toolset-form", %{"tool_names" => browser_names(view)})
     expected = Map.put(raw, "tool_names", Enum.reject(raw["tool_names"], &(&1 == "send_message")))
     assert {:ok, ^expected} = Store.get(:toolset, raw["id"])
-    {:ok, reopened, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+    {:ok, reopened, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
     assert initial_values(reopened)["tool_names"] == expected["tool_names"]
   end
 
@@ -191,13 +191,17 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
   } do
     first = snapshot_source("same-label", "read::nested::docs")
     second = snapshot_source("same-label", "read::nested::docs")
-    {:ok, view, _} = live(conn, ~p"/agent/tools/new")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/new")
     assert has_element?(view, "[phx-value-source='#{first.id}']", "same-label")
     assert has_element?(view, "[phx-value-source='#{second.id}']", "same-label")
     render_click(view, "select_tool_source", %{"source" => first.id})
     render_click(view, "select_all_tools", %{})
     render_click(view, "select_tool_source", %{"source" => second.id})
-    render_click(view, "select_tool_group", %{"category" => "uncategorized"})
+
+    view
+    |> element("[data-tool-category='mcp:read'] button[phx-click='select_tool_group']")
+    |> render_click()
+
     expected = Enum.map([first, second], &"mcp::#{&1.id}::read::nested::docs")
 
     assert has_element?(
@@ -214,7 +218,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
 
     saved = Enum.find(Toolsets.list(), &(&1.name == "UUID selection"))
     assert saved.tool_names == expected
-    {:ok, reopened, _} = live(conn, ~p"/agent/tools/#{saved.id}/edit")
+    {:ok, reopened, _} = live(conn, ~p"/agent/toolsets/#{saved.id}/edit")
     assert has_element?(reopened, "input[value='#{hd(expected)}'][checked]")
   end
 
@@ -224,7 +228,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
       source = snapshot_source("original-#{version}", "read::nested")
       selected = "mcp::#{source.id}::read::nested"
       raw = legacy([selected, "send_message", selected, "unknown-old"], version)
-      {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+      {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
       assert has_element?(view, "button.btn-primary[phx-value-source='#{source.id}']")
 
       react_form_change(view, "toolset-form", %{
@@ -261,7 +265,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
     {:ok, offline} = MCPConfigs.create(%{name: "offline", command: "false"})
     empty = snapshot_source("empty", nil)
     raw = legacy(["mcp::#{offline.id}::saved", "unknown-old"], 1)
-    {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
     assert has_element?(view, "[phx-value-source='#{offline.id}']", "0 tools · unavailable")
     assert has_element?(view, "[phx-value-source='#{empty.id}']", "0 tools · available")
 
@@ -294,7 +298,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
     raw = legacy(["send_message", "fetch", "send_message"])
     raw = Map.delete(raw, "tool_contract_version")
     assert {:ok, ^raw} = Store.put(:toolset, raw)
-    {:ok, view, _} = live(conn, ~p"/agent/tools/#{raw["id"]}/edit")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/#{raw["id"]}/edit")
     assert has_element?(view, "[data-testid='native-catalog-preview']", "synapsis::pdf")
 
     react_form_submit(view, "toolset-form", %{
@@ -309,7 +313,7 @@ defmodule SynapsisWeb.AgentLive.ToolsetsCatalogFunctionalTest do
   test "ordinary obsolete Registry notifications leave the local catalog form intact", %{
     conn: conn
   } do
-    {:ok, view, _} = live(conn, ~p"/agent/tools/new")
+    {:ok, view, _} = live(conn, ~p"/agent/toolsets/new")
     old_mount = mount_id(view)
     send(view.pid, {:tool_registry_changed, %{}})
     render(view)

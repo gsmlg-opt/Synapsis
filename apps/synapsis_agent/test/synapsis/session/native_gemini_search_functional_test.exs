@@ -41,21 +41,22 @@ defmodule Synapsis.Session.NativeGeminiSearchFunctionalTest do
     host = URI.parse(base).host
 
     config =
-      harness.agent_config.config
-      |> Map.put("web_allowed_hosts", [String.upcase(host), host, "Ordinary.Example"])
-      |> Map.put("web_search", %{
-        "provider" => "gemini",
-        "credential_id" => credential.id,
-        "base_url" => base <> "///",
-        "model" => " gemini-3.1-pro-preview ",
-        "headers" => %{"X-Search-Workspace" => " ordinary native "},
-        "timeout_ms" => 15_000,
-        "cache_ttl_ms" => 60_000,
-        "count" => 3
-      })
+      %{
+        "web_search" => %{
+          "provider" => "gemini",
+          "citation_allowed_hosts" => [String.upcase(host), host, "Ordinary.Example"],
+          "credential_id" => credential.id,
+          "base_url" => base <> "///",
+          "model" => " gemini-3.1-pro-preview ",
+          "headers" => %{"X-Search-Workspace" => " ordinary native "},
+          "timeout_ms" => 15_000,
+          "cache_ttl_ms" => 60_000,
+          "count" => 3
+        }
+      }
 
-    assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name], config: config})
+    SessionHarness.set_host_search!(config)
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@name]})
 
     args = %{
       "query" => ~s( 雪🙂 "语言模型" site:example.org ),
@@ -370,7 +371,7 @@ defmodule Synapsis.Session.NativeGeminiSearchFunctionalTest do
     uses = Enum.filter(req["input"], &(&1["type"] == "function_call"))
 
     assert Enum.map(uses, fn call ->
-             update_in(call, ["function", "arguments"], &Formata.JSON.decode!/1)
+             Map.update!(call, "arguments", &Formata.JSON.decode!/1)
            end) ==
              Enum.map(calls, fn {id, name, input} ->
                %{

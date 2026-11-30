@@ -47,15 +47,12 @@ defmodule Synapsis.Session.NativeFirecrawlSearchFunctionalTest do
     }
 
     config =
-      harness.agent_config.config
-      |> Map.put("web_search", cfg)
-      |> Map.put("firecrawl_search", cfg)
+      %{"web_search" => cfg}
+
+    SessionHarness.set_host_search!(config)
 
     assert {:ok, _} =
-             Synapsis.AgentConfigs.update(harness.agent_config, %{
-               tools: [@generic, @rich],
-               config: config
-             })
+             Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [@generic, @rich]})
 
     rich = %{
       "query" => " native Firecrawl search ",

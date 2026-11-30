@@ -388,7 +388,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
       )
 
     ~H"""
-    <.settings_layout current_path="/settings/models" content_class="max-w-5xl">
+    <.settings_layout current_path="/settings/models">
       <.breadcrumb class="mb-4">
         <:crumb to={~p"/settings"}>Settings</:crumb>
         <:crumb>Models</:crumb>
@@ -534,18 +534,50 @@ defmodule SynapsisWeb.ModelTierLive.Index do
               end}
             </:col>
             <:col :let={model} label="Actions">
-              <.dm_btn variant="ghost" size="xs" phx-click="edit_model" phx-value-id={model.id}>
-                Edit
-              </.dm_btn>
-              <.dm_btn
-                variant="error"
-                size="xs"
-                phx-click="delete_model"
-                phx-value-id={model.id}
-                confirm="Delete this configured model?"
-              >
-                Delete
-              </.dm_btn>
+              <div class="flex items-center gap-1">
+                <.dm_tooltip
+                  :let={attrs}
+                  id={"edit-model-#{model.id}"}
+                  content="Edit"
+                  position="bottom"
+                >
+                  <.dm_btn
+                    {attrs}
+                    id={"edit-model-action-#{model.id}"}
+                    type="button"
+                    variant="ghost"
+                    shape="circle"
+                    size="sm"
+                    phx-click="edit_model"
+                    phx-value-id={model.id}
+                    aria-label={"Edit model #{model.model}"}
+                  >
+                    <.dm_mdi name="pencil" class="w-4 h-4" />
+                  </.dm_btn>
+                </.dm_tooltip>
+                <.dm_tooltip
+                  :let={attrs}
+                  id={"delete-model-#{model.id}"}
+                  content="Delete"
+                  position="bottom"
+                >
+                  <.dm_btn
+                    {attrs}
+                    id={"delete-model-action-#{model.id}"}
+                    type="button"
+                    variant="error"
+                    shape="circle"
+                    size="sm"
+                    phx-click="delete_model"
+                    phx-value-id={model.id}
+                    aria-label={"Delete model #{model.model}"}
+                    confirm={"Delete configured model #{model.model} from the catalog?"}
+                    confirm_text="Delete"
+                  >
+                    <.dm_mdi name="delete" class="w-4 h-4" />
+                  </.dm_btn>
+                </.dm_tooltip>
+              </div>
             </:col>
           </.dm_table>
         </div>

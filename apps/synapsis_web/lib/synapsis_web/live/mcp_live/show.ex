@@ -3,7 +3,8 @@ defmodule SynapsisWeb.MCPLive.Show do
   use SynapsisWeb.ReactFormEvents
   require Logger
 
-  alias Synapsis.{MCPConfig, MCPConfigs, Providers}
+  alias Synapsis.{Config.Store, MCPConfig, MCPConfigs, Providers}
+  alias Synapsis.Backplane.Sync
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -36,12 +37,7 @@ defmodule SynapsisWeb.MCPLive.Show do
     do: {:noreply, socket}
 
   def handle_event("refresh_catalog", _params, socket) do
-    id = socket.assigns.config.id
-
-    {:noreply,
-     socket
-     |> assign(catalog_loading: true, catalog_error: nil)
-     |> start_async(:mcp_catalog, fn -> Synapsis.MCP.refresh(id) end)}
+    {:noreply, refresh_catalog(socket, socket.assigns.config.id)}
   end
 
   def handle_event("change_config_form", params, socket) do
@@ -60,15 +56,10 @@ defmodule SynapsisWeb.MCPLive.Show do
       transport: transport,
       env: env_for_transport(transport, params),
       headers: headers_for_transport(transport, params),
-      enabled: params["enabled"] == "true",
-      config:
-        if(current.provider_id && url != current.url,
-          do: Map.put(current.config, "provider_url_override", true),
-          else: current.config
-        )
+      enabled: params["enabled"] == "true"
     }
 
-    case MCPConfigs.update(socket.assigns.config, attrs) do
+    case update_config(current, attrs, params["name"]) do
       {:ok, config} ->
         case persist_source_url(config) do
           :ok ->
@@ -88,9 +79,46 @@ defmodule SynapsisWeb.MCPLive.Show do
 
         {:noreply, put_flash(socket, :error, message)}
 
+      {:error, :invalid_mcp_name} ->
+        {:noreply, put_flash(socket, :error, "Enter an MCP name of up to 255 characters")}
+
+      {:error, :mcp_name_taken} ->
+        {:noreply, put_flash(socket, :error, "Name already taken")}
+
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Failed to update")}
     end
+  end
+
+  defp update_config(%MCPConfig{provider_id: provider_id} = current, attrs, name)
+       when is_binary(provider_id) and not is_nil(name) and name != current.name do
+    save = fn ->
+      Store.with_write_lock(fn ->
+        with %MCPConfig{} = latest <- MCPConfigs.get(current.id),
+             {:ok, name} <- MCPConfigs.validate_name(name, latest.id) do
+          persist_config(latest, Map.put(attrs, :name, name))
+        else
+          nil -> {:error, :not_found}
+          {:error, _} = error -> error
+        end
+      end)
+    end
+
+    case current.config["backplane_source_id"] do
+      nil -> save.()
+      id -> Sync.with_lock(id, [], save)
+    end
+  end
+
+  defp update_config(current, attrs, _name), do: persist_config(current, attrs)
+
+  defp persist_config(current, attrs) do
+    config =
+      if current.provider_id && attrs.url != current.url,
+        do: Map.put(current.config, "provider_url_override", true),
+        else: current.config
+
+    MCPConfigs.update(current, Map.put(attrs, :config, config))
   end
 
   @impl true
@@ -170,16 +198,33 @@ defmodule SynapsisWeb.MCPLive.Show do
   end
 
   defp finish_update(socket, config) do
+    previous_name = socket.assigns.config.name
+
     socket =
       socket
-      |> assign(config: config, form_values: form_values_from_config(config))
+      |> assign(
+        config: config,
+        page_title: config.name,
+        form_values: form_values_from_config(config)
+      )
       |> reset_react_form("mcp-config-form", form_values_from_config(config))
 
-    if config.enabled do
-      put_flash(socket, :info, "MCP server updated")
-    else
-      stop_disabled_server(socket, config.name)
+    cond do
+      not config.enabled ->
+        stop_disabled_server(socket, previous_name)
+
+      previous_name != config.name ->
+        socket |> refresh_catalog(config.id) |> put_flash(:info, "MCP server updated")
+
+      true ->
+        put_flash(socket, :info, "MCP server updated")
     end
+  end
+
+  defp refresh_catalog(socket, id) do
+    socket
+    |> assign(catalog_loading: true, catalog_error: nil)
+    |> start_async(:mcp_catalog, fn -> Synapsis.MCP.refresh(id) end)
   end
 
   defp stop_disabled_server(socket, name) do
@@ -280,6 +325,7 @@ defmodule SynapsisWeb.MCPLive.Show do
 
   defp form_values_from_config(%MCPConfig{} = config) do
     %{
+      "name" => config.name,
       "transport" => config.transport || "stdio",
       "command" => config.command || "",
       "args" => format_args(config.args),
@@ -297,14 +343,13 @@ defmodule SynapsisWeb.MCPLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <.settings_layout current_path="/settings/mcp" content_class="max-w-4xl">
+    <SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout section={:mcp}>
       <.breadcrumb class="mb-4">
-        <:crumb to={~p"/settings"}>Settings</:crumb>
         <:crumb to={~p"/settings/mcp"}>MCP Servers</:crumb>
         <:crumb>{@config.name}</:crumb>
       </.breadcrumb>
 
-      <h1 class="text-2xl font-bold mb-6">{@config.name}</h1>
+      <h2 class="text-xl font-bold mb-6">{@config.name}</h2>
 
       <.dm_card variant="bordered" class="mb-4">
         <:title>Live tool discovery</:title>
@@ -328,6 +373,15 @@ defmodule SynapsisWeb.MCPLive.Show do
           phx-submit="update_config"
           phx-change="change_config_form"
         >
+          <.dm_input
+            :if={@config.provider_id}
+            type="text"
+            id="mcp-config-name"
+            name="name"
+            value={form_value(@form_values, "name")}
+            required
+            label="Name"
+          />
           <.dm_react_field
             type="select"
             name="transport"
@@ -393,7 +447,7 @@ defmodule SynapsisWeb.MCPLive.Show do
           </.dm_btn>
         </.react_form>
       </.dm_card>
-    </.settings_layout>
+    </SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout>
     """
   end
 end
