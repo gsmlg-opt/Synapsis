@@ -254,11 +254,17 @@ defmodule Synapsis.Agent.Routines do
 
   @spec trigger(target(), keyword()) :: {:ok, AgentRun.t()} | {:error, term()}
   def trigger(target, opts \\ []) when is_list(opts) do
+    agent_name = opts[:agent_name]
+
     with :ok <- reload_scheduler(opts),
          {:ok, routine} <- get(target),
+         true <- is_nil(agent_name) or (routine["agent_name"] || "main") == agent_name,
          :ok <- ensure_enabled(routine),
-         {:ok, %AgentRun{} = run} <- LocalScheduler.trigger(scheduler(opts), target) do
+         {:ok, %AgentRun{} = run} <- LocalScheduler.trigger(scheduler(opts), target, agent_name) do
       {:ok, run}
+    else
+      false -> {:error, :not_found}
+      {:error, _} = error -> error
     end
   end
 

@@ -61,9 +61,12 @@ defmodule Synapsis.Agent.Heartbeat.LocalScheduler do
     do: GenServer.call(server, {:fail_close, target})
 
   @doc "Submit a source-qualified routine, an unambiguous UUID, or a unique legacy name."
-  def trigger(server \\ __MODULE__, identifier)
+  def trigger(server \\ __MODULE__, identifier), do: trigger(server, identifier, nil)
+
+  @doc "Submit a routine only if it still belongs to the expected Agent, when specified."
+  def trigger(server, identifier, agent_name)
       when is_binary(identifier) or is_tuple(identifier) do
-    GenServer.call(server, {:trigger, identifier}, @trigger_timeout_ms + 1_000)
+    GenServer.call(server, {:trigger, identifier, agent_name}, @trigger_timeout_ms + 1_000)
   catch
     :exit, _reason -> {:error, :unknown_outcome}
   end
@@ -198,24 +201,23 @@ defmodule Synapsis.Agent.Heartbeat.LocalScheduler do
     {:reply, :ok, %{state | timers: timers, configs: configs}}
   end
 
-  def handle_call({:trigger, identifier}, from, state) do
-    case resolve_config(state.configs, identifier) do
-      {:ok, config} ->
-        key = routine_key(config)
+  def handle_call({:trigger, identifier, agent_name}, from, state) do
+    with {:ok, config} <- resolve_config(state.configs, identifier),
+         true <- is_nil(agent_name) or (value(config, :agent_name) || "main") == agent_name,
+         :ok <- if(value(config, :enabled, true) == false, do: {:error, :disabled}, else: :ok) do
+      key = routine_key(config)
+      slot = get_in(state.timers, [key, :next_run_at])
+      config = prepare_trigger(config, slot, true)
 
-        if value(config, :enabled, true) == false do
-          {:reply, {:error, :disabled}, state}
-        else
-          slot = get_in(state.timers, [key, :next_run_at])
-          config = prepare_trigger(config, slot, true)
-
-          {:noreply,
-           start_trigger_task(state, key, config, slot,
-             from: from,
-             mode: :manual,
-             task_key: {key, make_ref()}
-           )}
-        end
+      {:noreply,
+       start_trigger_task(state, key, config, slot,
+         from: from,
+         mode: :manual,
+         task_key: {key, make_ref()}
+       )}
+    else
+      false ->
+        {:reply, {:error, :not_found}, state}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}

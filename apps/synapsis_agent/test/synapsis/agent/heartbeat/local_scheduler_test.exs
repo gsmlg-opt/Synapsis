@@ -48,7 +48,8 @@ defmodule Synapsis.Agent.Heartbeat.LocalSchedulerTest do
     heartbeat_id = Ecto.UUID.generate()
     scheduler = start_scheduler([heartbeat(heartbeat_id, "manual")], daemon, task_supervisor)
 
-    assert {:ok, first} = LocalScheduler.trigger(scheduler, "manual")
+    assert {:error, :not_found} = LocalScheduler.trigger(scheduler, "manual", "another-agent")
+    assert {:ok, first} = LocalScheduler.trigger(scheduler, "manual", "main")
     assert_receive {:waiting_session, _session_id}, 1_000
     assert {:error, :overlap} = LocalScheduler.trigger(scheduler, "manual")
     assert {:error, :not_found} = LocalScheduler.trigger(scheduler, "missing")
