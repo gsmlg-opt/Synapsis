@@ -34,7 +34,7 @@ defmodule SynapsisCore.MixProject do
       {:synapsis_data, in_umbrella: true},
       {:synapsis_provider, in_umbrella: true},
       {:backplane_agent_runtime, "~> 1.10.98"},
-      {:backplane_skill_protocol, "~> 1.10.103"},
+      {:backplane_skill_protocol, "~> 1.10.112"},
       {:phoenix_pubsub, "~> 2.4.1"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},

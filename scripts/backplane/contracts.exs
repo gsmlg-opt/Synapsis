@@ -14,9 +14,9 @@ defmodule Synapsis.BackplaneContractCapture do
     Tools
   }
 
-  @version "1.10.98"
+  @version "1.10.112"
   @root Path.expand("../..", __DIR__)
-  @default_out "apps/synapsis_agent/test/fixtures/backplane/1.10.98/contracts.json"
+  @default_out "apps/synapsis_agent/test/fixtures/backplane/#{@version}/contracts.json"
   @families [
     :local,
     :interactive,
@@ -84,6 +84,7 @@ defmodule Synapsis.BackplaneContractCapture do
 
   def snapshot do
     provenance = provenance()
+    runner = code_mode_runner!()
     {:ok, supervisor} = Supervisor.start_link([], strategy: :one_for_one)
 
     try do
@@ -147,8 +148,7 @@ defmodule Synapsis.BackplaneContractCapture do
         x_search_adapter: __MODULE__,
         web_run_adapter: __MODULE__,
         image_adapter: __MODULE__,
-        # Declaration-only binding: no executable is launched or claimed to be installed.
-        code_mode_runner: "/offline/not-executed/backplane-code-mode-runner"
+        code_mode_runner: runner
       }
 
       %{
@@ -170,6 +170,19 @@ defmodule Synapsis.BackplaneContractCapture do
     after
       Supervisor.stop(supervisor, :normal, 5_000)
     end
+  end
+
+  # Runtime verifies the installed runner's local readiness before admitting Code Mode.
+  # Capture still does not execute any tool or connect to an external service.
+  defp code_mode_runner! do
+    output = Path.join(Mix.Project.build_path(), "backplane-contract-runner-#{@version}")
+    runner = Path.join(output, "bin/backplane-code-mode-runner")
+
+    unless File.regular?(runner) do
+      Mix.Task.run("backplane.code_mode.build", ["--output", output, "--no-compile"])
+    end
+
+    runner
   end
 
   defp capture_profile(family, context) do

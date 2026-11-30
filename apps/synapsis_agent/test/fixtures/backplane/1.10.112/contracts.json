@@ -24,10 +24,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -71,10 +71,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -3288,10 +3288,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -3354,10 +3354,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -3402,10 +3402,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -3493,10 +3493,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -3593,10 +3593,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -3669,10 +3669,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -3725,10 +3725,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4030,10 +4030,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4077,10 +4077,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4123,10 +4123,10 @@
             "clock_wait_contract": "atom",
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4175,10 +4175,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4201,7 +4201,7 @@
           "codex_input_kind": "function",
           "codex_output_schema": null,
           "codex_source": {},
-          "description": "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+          "description": "Runs a command, returning output or a session ID for ongoing interaction. Waits up to 30 seconds; use write_stdin to continue reading a running command.",
           "safety": {
             "parallel_safe": false,
             "read_only": false,
@@ -4261,10 +4261,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4337,10 +4337,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4396,10 +4396,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4495,7 +4495,7 @@
           "type": "function"
         },
         {
-          "description": "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+          "description": "Runs a command, returning output or a session ID for ongoing interaction. Waits up to 30 seconds; use write_stdin to continue reading a running command.",
           "name": "exec_command",
           "parameters": {
             "additionalProperties": false,
@@ -4664,10 +4664,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4736,10 +4736,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -4795,10 +4795,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -5149,10 +5149,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -5205,10 +5205,10 @@
           "bindings": {
             "context": {
               "caller": {},
+              "code_mode_runner": "string",
               "collaboration_runtime": "process",
               "command": {},
               "context_remaining": "callback/0",
-              "deno_path": "string",
               "dynamic_runtime": "process",
               "environment_provider": "callback/1",
               "extension_runtime": "process",
@@ -5672,34 +5672,34 @@
   "provenance": {
     "dependency_packages": {
       "backplane_ai_protocol": {
-        "outer_checksum": "c328e9cb3ab1fa0629a695c7997fbf17f1815b11ee38e941ba2df9deffeb599e",
-        "package_checksum": "f73ab5f53aa2630b5d5d39f9e9cbbd8c37023aaf02c2cc8380af7bd814b329ad",
-        "version": "1.10.98"
+        "outer_checksum": "c9cfcdb1e9bc4fc50076f2d6133ec7ee135f8c88140617b12b8083a040299512",
+        "package_checksum": "fb9a846e464d77f0488463457b62a68763cffb71253f128dd834dd09e0090d97",
+        "version": "1.10.112"
       },
       "backplane_mcp_protocol": {
-        "outer_checksum": "7ed13785c8f7dbf234dc9e6994b79ef82ca21847244bbd5c9c4ea3590241643e",
-        "package_checksum": "21afc99c2651526dc07fdf83fcbd9be44d8ee23406a2abfd70a714dff9fcf2bf",
-        "version": "1.10.98"
+        "outer_checksum": "1c8ef45844019b64808e6f375981b8b9134133175035a9cc18da02dc93307af4",
+        "package_checksum": "669e040d34bcd5197b77bbedaedf942f9b4be7be870d158f43dff376c15a402f",
+        "version": "1.10.112"
       },
       "backplane_plugin_protocol": {
-        "outer_checksum": "11b450117371bb8e516fb8e3e24459e02035dae6bd4123a17572703751d9cfc4",
-        "package_checksum": "8d9e50b2ee1fd73251ff4dc2f57676d92851998cc49bbe63d1f24ac249850333",
-        "version": "1.10.98"
+        "outer_checksum": "8babe4ea5bf9a4b4e962ebf79233f0a88e9701e91698bddd30745afb20d3df7f",
+        "package_checksum": "f36e3245e30e9f89cebbf4b9d0870827002d8e723a7e8102d48f18d6f17e0037",
+        "version": "1.10.112"
       },
       "backplane_skill_protocol": {
-        "outer_checksum": "54af1acc75b8e9058853e7939bf5611a9c55e5da3a2ab90decc3dfda1b22637e",
-        "package_checksum": "544939fa596e5fa9bb6b02879e69a1debb6529257d146ac5ef5d733c54025f07",
-        "version": "1.10.103"
+        "outer_checksum": "5cc7db0deef379cc8e0d986bd0a27ff58ed90707706e77660c9ccb4eff6cbb21",
+        "package_checksum": "32f3252ead3635111b6e452741bbe11b09b8e55986efb5901991b0669cc532c0",
+        "version": "1.10.112"
       },
       "formata": {
-        "outer_checksum": "6aa9db0069420c340a21d88eea87f74728300b88ff6ceb8f08207626413dcef2",
-        "package_checksum": "c8675879068fea44cdd48e61e98d907c2ba87d2cabc95bd7aba1c963416c1f3b",
-        "version": "0.3.5"
+        "outer_checksum": "faa77fb826e97bbc0be1f71c141fa0cbea4f413f013cf3a3ddf57caa45ba46b6",
+        "package_checksum": "822eb98fa0c10e10a7550e1bbdcf66673f40831bee32862927e8929790ddc5f5",
+        "version": "0.4.1"
       }
     },
-    "outer_checksum": "58b7fe513f4ad94d0eb781d619fcaad32ecd1cdfe7fcbb785a0241212fd994e8",
+    "outer_checksum": "05e77d0cd6d5d9da98c28e23c01c2e863a40160de7aa53621020291ed703364e",
     "package": "backplane_agent_runtime",
-    "package_checksum": "d5f2b7c7842d5078c60fe5a95174c8402d43ac31bfbdd9adb6cb9cae04767e2b",
+    "package_checksum": "5d3e12d61a3821893eb0c3056a51022de32ca16a01bb776a8381f7adb4514e86",
     "public_apis": [
       {
         "exports": [
@@ -5743,7 +5743,7 @@
         ],
         "module": "Elixir.Backplane.AgentRuntime.Codex.Tools",
         "source": "lib/backplane/agent_runtime/codex/tools.ex",
-        "source_sha256": "14360ad7d7070f8690c616ef580916734d71494bf04404ac128a8ca7e0863240"
+        "source_sha256": "da73d3a1287c050d4fad5714f84cb5ee005c6b4527705699dd35f9b900c23761"
       },
       {
         "exports": [
@@ -5799,7 +5799,7 @@
         ],
         "module": "Elixir.Backplane.AgentRuntime.Codex.MultiAgent",
         "source": "lib/backplane/agent_runtime/codex/multi_agent.ex",
-        "source_sha256": "f745eaa7fe61467ded4128cb030e557ad3a4928dfccceccc8e23d8225f36cc85"
+        "source_sha256": "4b823027ff0a0102d49e5103a203f0e2b3872be71f6fe442e22a1ef8cc3b9049"
       },
       {
         "exports": [
@@ -5915,13 +5915,15 @@
           "handle_info/2",
           "history_notes_tool?/1",
           "init/1",
+          "skill_create_supported?/0",
+          "skill_search_supported?/0",
           "start_link/0",
           "start_link/1",
           "terminate/2"
         ],
         "module": "Elixir.Backplane.AgentRuntime.Codex.ExtensionRuntime",
         "source": "lib/backplane/agent_runtime/codex/extension_runtime.ex",
-        "source_sha256": "31b8e2b22e944ce6cc6e6639ff531e03eb98a68691aa2ef0c574fdc1d9a765fa"
+        "source_sha256": "10bbb971972b918de7960b9d4f80a5782f5440a5cd56f6a4f69f3cb793487acb"
       },
       {
         "exports": [
@@ -5937,7 +5939,7 @@
         ],
         "module": "Elixir.Backplane.AgentRuntime.Codex.CodeMode",
         "source": "lib/backplane/agent_runtime/codex/code_mode.ex",
-        "source_sha256": "fc236b0025008d0f3264ffcfa2ab8ffe0909024fb0f13e2fe52aa8d8ab7505f7"
+        "source_sha256": "da54b010cfa4805d72efd236cee70b16e82be1d121d73f5f68f454fbc326a1b6"
       },
       {
         "exports": [
@@ -5997,19 +5999,22 @@
           "bounded/1",
           "bounded/2",
           "continuation_source/2",
+          "historical_continuation_record/3",
           "load_confirmed/3",
           "load_confirmed/4",
           "load_evidence/2",
+          "load_provider_loss_isolation/2",
           "load_receipt/2",
           "load_record/2",
           "load_recovery_journal/2",
+          "provider_loss_record/2",
           "reconcile/2",
           "run_obligations/3",
           "validate_options/1"
         ],
         "module": "Elixir.Backplane.AgentRuntime.Codex.Reconciliation",
         "source": "lib/backplane/agent_runtime/codex/reconciliation.ex",
-        "source_sha256": "8afba2952fceda3e443825c6e4f7d606ae552349382504902f8e0a62d4b8a720"
+        "source_sha256": "23880e2c954e9df790fcc594fc213bd8e53687ed83b4bb72880b721fe2ee224c"
       },
       {
         "callbacks": [
@@ -6017,6 +6022,7 @@
           "compare_and_swap_receipt/4",
           "load_continuation/2",
           "load_evidence/2",
+          "load_provider_loss_isolation/2",
           "load_receipt/2",
           "load_recovery_journal/2",
           "mode/0",
@@ -6027,10 +6033,11 @@
         "optional_callbacks": [
           "compare_and_create_continuation/3",
           "load_continuation/2",
+          "load_provider_loss_isolation/2",
           "load_recovery_journal/2"
         ],
         "source": "lib/backplane/agent_runtime/codex/reconciliation/adapter.ex",
-        "source_sha256": "c300ddab5c0e21b866184a00cac1f8da79bb59b3e9dcacf74ce2507677d51b9f"
+        "source_sha256": "6d35f6086168ac4805e71f325ca4b2830c821c5db90442925e66e4b449acad56"
       },
       {
         "exports": [
@@ -6066,7 +6073,7 @@
         ],
         "module": "Elixir.Backplane.AgentRuntime.Execution",
         "source": "lib/backplane/agent_runtime/execution.ex",
-        "source_sha256": "468deb1126b01dd9db56bca1d63cac8266c709080370acb28257fc69a45ded92"
+        "source_sha256": "da2045f0339cbf736d01dbb4879c6989e9bdd9298cd470e78cf7f2df8546f71d"
       },
       {
         "exports": [
@@ -6103,7 +6110,7 @@
         ],
         "module": "Elixir.Backplane.AgentRuntime.Conversation",
         "source": "lib/backplane/agent_runtime/conversation.ex",
-        "source_sha256": "9b2b16487dafb23add3fcfbf744565b600c62a2db6262fd42fa62287ab555d3e"
+        "source_sha256": "0c0e85bcc4f6cd41243ed263785755dc3a3eea8ff65b6038a84d31c751f4a2f4"
       },
       {
         "callbacks": [
@@ -6185,7 +6192,7 @@
       }
     ],
     "repository": "hexpm",
-    "version": "1.10.98"
+    "version": "1.10.112"
   },
   "readable_fetch": {
     "authority": {
@@ -6210,10 +6217,10 @@
         "bindings": {
           "context": {
             "caller": {},
+            "code_mode_runner": "string",
             "collaboration_runtime": "process",
             "command": {},
             "context_remaining": "callback/0",
-            "deno_path": "string",
             "dynamic_runtime": "process",
             "environment_provider": "callback/1",
             "extension_runtime": "process",
@@ -6283,10 +6290,10 @@
         "bindings": {
           "context": {
             "caller": {},
+            "code_mode_runner": "string",
             "collaboration_runtime": "process",
             "command": {},
             "context_remaining": "callback/0",
-            "deno_path": "string",
             "dynamic_runtime": "process",
             "environment_provider": "callback/1",
             "extension_runtime": "process",
@@ -6354,10 +6361,10 @@
         "bindings": {
           "context": {
             "caller": {},
+            "code_mode_runner": "string",
             "collaboration_runtime": "process",
             "command": {},
             "context_remaining": "callback/0",
-            "deno_path": "string",
             "dynamic_runtime": "process",
             "environment_provider": "callback/1",
             "extension_runtime": "process",
@@ -6709,10 +6716,10 @@
         "bindings": {
           "context": {
             "caller": {},
+            "code_mode_runner": "string",
             "collaboration_runtime": "process",
             "command": {},
             "context_remaining": "callback/0",
-            "deno_path": "string",
             "dynamic_runtime": "process",
             "environment_provider": "callback/1",
             "extension_runtime": "process",
@@ -6766,10 +6773,10 @@
         "bindings": {
           "context": {
             "caller": {},
+            "code_mode_runner": "string",
             "collaboration_runtime": "process",
             "command": {},
             "context_remaining": "callback/0",
-            "deno_path": "string",
             "dynamic_runtime": "process",
             "environment_provider": "callback/1",
             "extension_runtime": "process",

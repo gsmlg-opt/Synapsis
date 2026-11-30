@@ -57,14 +57,18 @@ defmodule Synapsis.MixProject do
          ),
        do: Mix.Task.run("backplane.command.build")
 
-    runner =
-      Path.join(
-        Mix.Project.build_path(),
-        "backplane_code_mode_runner/bin/backplane-code-mode-runner"
-      )
+    unless System.get_env("BACKPLANE_CODE_MODE_RUNNER") do
+      Application.load(:backplane_agent_runtime)
+      version = Application.spec(:backplane_agent_runtime, :vsn)
+      output = Path.join(Mix.Project.build_path(), "backplane_code_mode_runner-#{version}")
+      runner = Path.join(output, "bin/backplane-code-mode-runner")
 
-    unless System.get_env("BACKPLANE_CODE_MODE_RUNNER") || File.regular?(runner),
-      do: Mix.Task.run("backplane.code_mode.build", ["--no-compile"])
+      unless File.regular?(runner) do
+        Mix.Task.run("backplane.code_mode.build", ["--output", output, "--no-compile"])
+      end
+
+      System.put_env("BACKPLANE_CODE_MODE_RUNNER", runner)
+    end
   end
 
   defp compile_with_native_pty(args) do
