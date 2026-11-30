@@ -322,11 +322,53 @@ defmodule SynapsisWeb.CoreComponents do
   slot :inner_block, required: true
 
   def settings_layout(assigns) do
+    items = general_settings_items()
+
+    assigns =
+      assign(assigns,
+        general_items: items,
+        general_path: active_menu_id(assigns.current_path, items)
+      )
+
     ~H"""
     <div class={["flex h-full min-h-0 flex-col md:flex-row", @class]} data-testid="settings-layout">
       <.settings_sidebar current_path={@current_path} />
       <main class="flex-1 min-h-0 min-w-0 overflow-y-auto p-6">
-        {render_slot(@inner_block)}
+        <%= if @general_path do %>
+          <div class="mb-6 border-b border-outline-variant pb-4">
+            <h1 class="text-3xl font-bold">Settings</h1>
+          </div>
+          <div class="grid min-w-0 gap-4 lg:grid-cols-[12rem_minmax(0,1fr)]">
+            <nav
+              aria-label="General settings navigation"
+              data-testid="general-settings-nav"
+              class="self-start border border-outline-variant bg-surface-container-low p-2"
+            >
+              <ul class="flex flex-wrap gap-1 lg:flex-col">
+                <li :for={item <- @general_items}>
+                  <.dm_link
+                    navigate={item.to}
+                    aria-current={if @general_path == item.to, do: "page"}
+                    class={[
+                      "flex items-center gap-2 rounded px-3 py-2 text-sm",
+                      if(@general_path == item.to,
+                        do: "bg-primary text-primary-content",
+                        else: "text-on-surface-variant hover:bg-surface-container-high"
+                      )
+                    ]}
+                  >
+                    <.dm_mdi name={item.icon} class="size-4 shrink-0" /> {item.label}
+                  </.dm_link>
+                </li>
+              </ul>
+            </nav>
+            <section class="min-w-0 border border-outline-variant bg-surface-container-low p-4 md:p-6">
+              {render_slot(@inner_block)}
+            </section>
+          </div>
+        <% else %>
+          {render_slot(@inner_block)}
+        <% end %>
       </main>
     </div>
     """
@@ -340,11 +382,7 @@ defmodule SynapsisWeb.CoreComponents do
 
   def settings_sidebar(assigns) do
     items = [
-      %{to: ~p"/settings", icon: "theme-light-dark", label: "Appearance"},
-      %{to: ~p"/settings/credentials", icon: "key", label: "Credentials"},
-      %{to: ~p"/settings/providers", icon: "cloud", label: "Providers"},
-      %{to: ~p"/settings/models", icon: "tune", label: "Models"},
-      %{to: ~p"/settings/memory", icon: "brain", label: "Memory"},
+      %{to: ~p"/settings", icon: "cog-outline", label: "General"},
       %{to: ~p"/settings/plugins", icon: "puzzle-outline", label: "Plugins"},
       %{to: ~p"/settings/skills", icon: "book-open-variant", label: "Skills"},
       %{to: ~p"/settings/tools", icon: "tools", label: "Tools"}
@@ -353,7 +391,13 @@ defmodule SynapsisWeb.CoreComponents do
     assigns =
       assigns
       |> assign(:items, items)
-      |> assign(:active_path, active_menu_id(assigns.current_path, items))
+      |> assign(
+        :active_path,
+        if(active_menu_id(assigns.current_path, general_settings_items()),
+          do: ~p"/settings",
+          else: active_menu_id(assigns.current_path, items)
+        )
+      )
 
     ~H"""
     <nav
@@ -533,6 +577,16 @@ defmodule SynapsisWeb.CoreComponents do
 
   defp settings_sidebar_item_class(false) do
     "app-left-menu-item"
+  end
+
+  defp general_settings_items do
+    [
+      %{to: ~p"/settings", icon: "theme-light-dark", label: "Appearance"},
+      %{to: ~p"/settings/credentials", icon: "key", label: "Credentials"},
+      %{to: ~p"/settings/providers", icon: "cloud", label: "Providers"},
+      %{to: ~p"/settings/models", icon: "tune", label: "Models"},
+      %{to: ~p"/settings/memory", icon: "brain", label: "Memory"}
+    ]
   end
 
   defp active_menu_id(current_path, items) do

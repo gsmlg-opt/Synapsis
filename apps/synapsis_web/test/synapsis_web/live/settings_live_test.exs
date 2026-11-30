@@ -25,19 +25,26 @@ defmodule SynapsisWeb.SettingsLiveTest do
     end
   end
 
-  test "keeps other settings in the sidebar instead of overview cards", %{conn: conn} do
+  test "groups general pages inside Settings and keeps Tools in the main sidebar", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/settings")
 
-    for path <- ["providers", "models", "memory", "tools"] do
-      assert has_element?(view, "[data-testid='settings-sidebar'] a[href='/settings/#{path}']")
+    for path <- ["credentials", "providers", "models", "memory"] do
+      assert has_element?(
+               view,
+               "[data-testid='general-settings-nav'] a[href='/settings/#{path}']"
+             )
 
       refute has_element?(
                view,
-               "[data-testid='settings-layout'] main a[href='/settings/#{path}']"
+               "[data-testid='settings-sidebar'] a[href='/settings/#{path}']"
              )
     end
 
-    refute has_element?(view, "[data-testid='settings-sidebar']", "Overview")
+    assert has_element?(
+             view,
+             "[data-testid='settings-sidebar'] a[href='/settings/tools']",
+             "Tools"
+           )
   end
 
   test "theme control is absent from the appbar", %{conn: conn} do

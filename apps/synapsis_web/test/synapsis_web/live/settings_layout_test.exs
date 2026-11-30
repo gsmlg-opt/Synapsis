@@ -80,12 +80,22 @@ defmodule SynapsisWeb.SettingsLayoutTest do
     end
   end
 
-  test "credentials has an active settings menu entry", %{conn: conn} do
+  test "credentials activates General and its inner menu entry", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/settings/credentials")
+
+    for navigation <- ["settings-sidebar", "settings-mobile-nav"] do
+      assert has_element?(
+               view,
+               "[data-testid='#{navigation}'] a[href='/settings'][aria-current='page']",
+               "General"
+             )
+
+      refute has_element?(view, "[data-testid='#{navigation}'] a[href='/settings/credentials']")
+    end
 
     assert has_element?(
              view,
-             "[data-testid='settings-sidebar'] a[href='/settings/credentials'][aria-current='page']",
+             "[data-testid='general-settings-nav'] a[href='/settings/credentials'][aria-current='page']",
              "Credentials"
            )
   end
@@ -95,7 +105,7 @@ defmodule SynapsisWeb.SettingsLayoutTest do
 
     assert has_element?(
              view,
-             "[data-testid='settings-sidebar'] a[href='/settings'][aria-current='page']",
+             "[data-testid='general-settings-nav'] a[href='/settings'][aria-current='page']",
              "Appearance"
            )
   end
@@ -105,13 +115,13 @@ defmodule SynapsisWeb.SettingsLayoutTest do
 
     assert has_element?(
              view,
-             "[data-testid='settings-sidebar'] a[href='/settings/providers'][aria-current='page']",
+             "[data-testid='general-settings-nav'] a[href='/settings/providers'][aria-current='page']",
              "Providers"
            )
 
     refute has_element?(
              view,
-             "[data-testid='settings-sidebar'] a[href='/settings'][aria-current='page']",
+             "[data-testid='general-settings-nav'] a[href='/settings'][aria-current='page']",
              "Appearance"
            )
   end
@@ -127,10 +137,11 @@ defmodule SynapsisWeb.SettingsLayoutTest do
              )
     end
 
+    refute has_element?(view, "[data-testid='general-settings-nav']")
+
     refute has_element?(
              view,
-             "[data-testid='settings-sidebar'] a[href='/settings'][aria-current='page']",
-             "Appearance"
+             "[data-testid='settings-sidebar'] a[href='/settings'][aria-current='page']"
            )
   end
 

@@ -52,7 +52,7 @@ defmodule SynapsisWeb.ToolSettingsLiveTest do
                  "Tools"
                )
 
-        assert has_element?(view, "[data-testid='#{nav}'] a[href='/settings/providers']")
+        assert has_element?(view, "[data-testid='#{nav}'] a[href='/settings']", "General")
       end
 
       assert has_element?(
