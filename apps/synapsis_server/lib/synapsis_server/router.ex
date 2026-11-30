@@ -109,6 +109,7 @@ defmodule SynapsisServer.Router do
     live "/agent/agents", AgentLive.Agents, :index
     live "/agent/agents/new", AgentLive.Agents, :new
     live "/agent/agents/:id/config", AgentLive.Agents, :config
+    live "/agent/agents/:id/config/:tab", AgentLive.Agents, :config
     live "/agent/tools", AgentLive.Toolsets, :index
     live "/agent/tools/new", AgentLive.Toolsets, :new
     live "/agent/tools/:id/edit", AgentLive.Toolsets, :edit

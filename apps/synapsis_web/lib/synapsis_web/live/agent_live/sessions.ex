@@ -221,18 +221,19 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     )
   end
 
-  defp agent_model_ready?(%{
-         kind: kind,
-         provider: provider,
-         voice_model: model,
-         enabled: enabled
-       })
-       when kind in [:voice, :host_voice],
-       do: enabled and is_binary(provider) and provider != "" and is_binary(model) and model != ""
+  @doc false
+  def agent_model_ready?(%{
+        kind: kind,
+        provider: provider,
+        voice_model: model,
+        enabled: enabled
+      })
+      when kind in [:voice, :host_voice],
+      do: enabled and is_binary(provider) and provider != "" and is_binary(model) and model != ""
 
-  defp agent_model_ready?(%{provider: provider}) when provider in [nil, ""], do: false
+  def agent_model_ready?(%{provider: provider}) when provider in [nil, ""], do: false
 
-  defp agent_model_ready?(agent_config) do
+  def agent_model_ready?(agent_config) do
     model = agent_config.model || Providers.default_model(agent_config.provider)
 
     case Providers.get_runtime_by_name(agent_config.provider) do

@@ -6,6 +6,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
   import SynapsisWeb.AgentLive.Components
 
   alias Synapsis.{AgentConfig, AgentConfigs, AgentSkills, Providers, Skills, Toolsets}
+  alias Synapsis.Agent.WorkspaceFiles
   alias Synapsis.Agent.Tools.Web.{Fetch, Search}
   alias SynapsisWeb.AgentLive.BrowserSettings
   alias Synapsis.Provider.Realtime.Catalog, as: RealtimeCatalog
@@ -48,6 +49,8 @@ defmodule SynapsisWeb.AgentLive.Agents do
        voice_devices: nil,
        voice_device_test: nil,
        active_config_tab: "overview",
+       workspace_setup: nil,
+       routed_config_tab: false,
        wizard_mode: false,
        form_revision: 0,
        mcp_sources: [],
@@ -84,6 +87,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
          active_config_tab: tab,
          wizard_mode: socket.assigns.wizard_mode && tab != "management"
        )
+       |> maybe_patch_workspace_tab(socket.assigns.active_config_tab, tab)
        |> maybe_discover_host_devices()}
     else
       {:noreply, socket}
@@ -91,7 +95,10 @@ defmodule SynapsisWeb.AgentLive.Agents do
   end
 
   def handle_event("start_wizard", _params, socket) do
-    {:noreply, assign(socket, active_config_tab: "overview", wizard_mode: true)}
+    {:noreply,
+     socket
+     |> assign(active_config_tab: "overview", wizard_mode: true)
+     |> maybe_patch_workspace_tab(socket.assigns.active_config_tab, "overview")}
   end
 
   def handle_event("wizard_next", _params, socket) do
@@ -103,8 +110,88 @@ defmodule SynapsisWeb.AgentLive.Agents do
   end
 
   def handle_event("finish_wizard", _params, socket) do
-    {:noreply, assign(socket, active_config_tab: "management", wizard_mode: false)}
+    {:noreply,
+     socket
+     |> assign(active_config_tab: "management", wizard_mode: false)
+     |> maybe_patch_workspace_tab(socket.assigns.active_config_tab, "management")}
   end
+
+  def handle_event(
+        "review_workspace_setup",
+        _params,
+        %{assigns: %{workspace_setup: %{} = setup}} = socket
+      ) do
+    {:noreply, assign(socket, workspace_setup: %{setup | reviewing: true, message: nil})}
+  end
+
+  def handle_event(
+        "cancel_workspace_setup",
+        _params,
+        %{assigns: %{workspace_setup: %{} = setup}} = socket
+      ) do
+    {:noreply, assign(socket, workspace_setup: %{setup | reviewing: false})}
+  end
+
+  def handle_event(
+        action,
+        _params,
+        %{
+          assigns: %{
+            live_action: :config,
+            active_config_tab: "management",
+            workspace_setup: setup
+          }
+        } =
+          socket
+      )
+      when (action == "initialize_workspace_files" and setup.reviewing) or
+             (action == "finish_workspace_setup" and setup.status == :pending and
+                is_binary(setup.guide)) do
+    case AgentConfigs.get(socket.assigns.agent.id) do
+      %AgentConfig{} = agent ->
+        root = Path.expand(workspace_path(agent))
+
+        message =
+          cond do
+            root != setup.root ->
+              {:error, "The workspace directory changed. Review the current directory first."}
+
+            action == "finish_workspace_setup" ->
+              case WorkspaceFiles.complete_onboarding(root, setup.guide) do
+                :ok ->
+                  {:info, "Setup finished. Your four workspace files are ready."}
+
+                {:error, :conflict} ->
+                  {:error, "BOOTSTRAP.md changed. Review it before finishing setup."}
+
+                {:error, _reason} ->
+                  {:error, "Could not finish workspace setup in #{root}."}
+              end
+
+            true ->
+              case WorkspaceFiles.initialize(root) do
+                {:ok, []} ->
+                  {:info, "Workspace files initialized."}
+
+                {:ok, failures} ->
+                  files = Enum.map_join(failures, ", ", fn {name, _reason} -> name end)
+                  {:error, "Could not initialize these files: #{files}."}
+
+                {:error, _reason} ->
+                  {:error, "Unable to initialize workspace files in #{root}."}
+              end
+          end
+
+        {:noreply, assign(socket, agent: agent, workspace_setup: workspace_setup(agent, message))}
+
+      nil ->
+        {:noreply, socket |> assign(workspace_setup: nil) |> put_flash(:error, "Agent not found")}
+    end
+  end
+
+  def handle_event(action, _, socket)
+      when action in ~w(review_workspace_setup cancel_workspace_setup initialize_workspace_files finish_workspace_setup),
+      do: {:noreply, socket}
 
   def handle_event("set_agent_enabled", %{"enabled" => enabled}, socket) do
     case socket.assigns.agent do
@@ -219,6 +306,52 @@ defmodule SynapsisWeb.AgentLive.Agents do
 
   def handle_event("refresh_mcp_tools", _params, socket),
     do: {:noreply, maybe_refresh_mcp(socket)}
+
+  def handle_event(
+        "save_workspace_path",
+        %{"agent" => %{"workspace_path" => submitted}},
+        %{assigns: %{live_action: :config, active_config_tab: "workspace"}} = socket
+      )
+      when is_binary(submitted) do
+    result =
+      Synapsis.Config.Store.with_write_lock(fn ->
+        with %AgentConfig{} = saved <- AgentConfigs.get(socket.assigns.agent.id) do
+          path = normalize_workspace_path(submitted, saved, %{})
+
+          AgentConfigs.update(saved, %{
+            config: Map.put(agent_config_map(saved), "workspace_path", path)
+          })
+        end
+      end)
+
+    case result do
+      {:ok, saved} ->
+        path = workspace_path(saved)
+        agent = socket.assigns.agent
+        agent = %{agent | config: Map.put(agent_config_map(agent), "workspace_path", path)}
+
+        draft =
+          react_form_draft(socket.assigns, "agent-config-form") ||
+            agent_form_values(agent, socket.assigns.selected_skill_ids)
+
+        values = Map.update!(draft, "agent", &Map.put(&1, "workspace_path", path))
+
+        {:noreply,
+         socket
+         |> assign(
+           agent: agent,
+           agents: AgentConfigs.list(),
+           form_revision: socket.assigns.form_revision + 1
+         )
+         |> reset_react_form("agent-config-form", values)
+         |> put_flash(:info, "Workspace path saved")}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "Could not save workspace path")}
+    end
+  end
+
+  def handle_event("save_workspace_path", _, socket), do: {:noreply, socket}
 
   def handle_event("save_agent", %{"agent" => attrs} = params, socket) do
     # The form's hidden "" sentinel lets an empty selection clear assignments;
@@ -444,6 +577,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
           selected_skill_ids={@selected_skill_ids}
           action={@live_action}
           active_tab={@active_config_tab}
+          workspace_setup={@workspace_setup}
           wizard_mode={@wizard_mode}
           form_revision={@form_revision}
           draft={react_form_draft(assigns, "agent-config-form")}
@@ -516,6 +650,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
   attr :mcp_failures, :map, required: true
   attr :selected_skill_ids, :list, required: true
   attr :active_tab, :string, required: true
+  attr :workspace_setup, :map, default: nil
   attr :wizard_mode, :boolean, required: true
   attr :form_revision, :integer, required: true
   attr :draft, :map, default: nil
@@ -528,6 +663,14 @@ defmodule SynapsisWeb.AgentLive.Agents do
     tool_names = agent_tool_names(assigns.agent, selected_toolsets)
     fallback_tokens = fallback_tokens(assigns.agent.fallback_models)
     workspace_path = workspace_path(assigns.agent)
+
+    files_root =
+      if assigns.action == :config and assigns.active_tab == "workspace" do
+        Enum.find_value(assigns.agents, fn agent ->
+          if agent.id == assigns.agent.id, do: Path.expand(workspace_path(agent))
+        end)
+      end
+
     permission_mode = permission_mode(assigns.agent)
 
     mcp_policy =
@@ -587,6 +730,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
       |> assign(:fallback_tokens, fallback_tokens)
       |> assign(:skill_count, length(assigns.selected_skill_ids))
       |> assign(:workspace_path, workspace_path)
+      |> assign(:files_root, files_root)
       |> assign(:delete_confirmation, delete_confirmation(assigns.agent))
       |> assign(:tabs, config_tabs(assigns.action, kind))
       |> assign(:wizard_steps, wizard_steps)
@@ -644,7 +788,10 @@ defmodule SynapsisWeb.AgentLive.Agents do
               form={form_mount_id("agent-config-form", @form_structure) <> "-controls"}
               class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-content transition-colors hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-primary/30"
             >
-              <.dm_mdi name="content-save-outline" class="w-3.5 h-3.5" /> Save Agent
+              <.dm_mdi name="content-save-outline" class="w-3.5 h-3.5" />
+              {if @action == :config and @active_tab == "workspace",
+                do: "Save workspace path",
+                else: "Save Agent"}
             </button>
           </div>
         </div>
@@ -757,7 +904,11 @@ defmodule SynapsisWeb.AgentLive.Agents do
             draft={@draft}
             structure={@form_structure}
             novalidate={AgentConfig.voice?(@agent)}
-            phx-submit="save_agent"
+            phx-submit={
+              if @action == :config and @active_tab == "workspace",
+                do: "save_workspace_path",
+                else: "save_agent"
+            }
             phx-change={if AgentConfig.voice?(@agent), do: "validate", else: "change_agent_form"}
             data-native-field-errors={
               if AgentConfig.voice?(@agent),
@@ -1386,9 +1537,28 @@ defmodule SynapsisWeb.AgentLive.Agents do
               <.dm_link navigate={~p"/agent/agents"}>
                 <.dm_btn type="button" variant="ghost">Cancel</.dm_btn>
               </.dm_link>
-              <.dm_btn type="submit" variant="primary">Save</.dm_btn>
+              <.dm_btn type="submit" variant="primary">
+                {if @action == :config and @active_tab == "workspace",
+                  do: "Save workspace path",
+                  else: "Save"}
+              </.dm_btn>
             </div>
           </.react_form>
+
+          <.live_component
+            :if={@files_root}
+            module={SynapsisWeb.AgentLive.Files}
+            id={"agent-files-#{@agent.id}:#{@files_root}"}
+            root={@files_root}
+            management_path={config_path(@agent.id, "management")}
+          />
+
+          <p
+            :if={@action == :config and @active_tab == "workspace" and is_nil(@files_root)}
+            role="alert"
+          >
+            Agent unavailable.
+          </p>
 
           <section class={tab_panel_class(@active_tab, "management")}>
             <div class="mb-5">
@@ -1419,6 +1589,12 @@ defmodule SynapsisWeb.AgentLive.Agents do
                   </.dm_btn>
                 </div>
               </div>
+
+              <SynapsisWeb.AgentLive.WorkspaceSetup.panel
+                :if={@workspace_setup}
+                setup={@workspace_setup}
+                agent={@agent}
+              />
 
               <div class="rounded-lg border border-outline-variant bg-surface-container-high p-4">
                 <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -1949,20 +2125,38 @@ defmodule SynapsisWeb.AgentLive.Agents do
     )
   end
 
-  defp apply_action(socket, :config, %{"id" => id}) do
+  defp apply_action(socket, :config, %{"id" => id, "tab" => "files"}),
+    do: push_navigate(socket, to: config_path(id, "workspace"), replace: true)
+
+  defp apply_action(socket, :config, %{"id" => id} = params) do
     case get_agent_config(id) do
       %AgentConfig{} = agent ->
-        agent = mcp_initialize_policy(agent, socket.assigns.mcp_sources)
+        socket = assign(socket, routed_config_tab: Map.has_key?(params, "tab"))
+        selected = Map.get(params, "tab", "overview")
 
-        assign(socket,
-          page_title: "Agent Config",
-          browser_config_baseline: agent.config || %{},
-          agent: agent,
-          selected_skill_ids: AgentSkills.list_skill_ids(agent.id),
-          active_config_tab: "overview",
-          voice_field_validation: %{},
-          wizard_mode: false
-        )
+        tab =
+          if Enum.any?(config_tabs(:config, agent.kind), fn {_, key, _} -> key == selected end),
+            do: selected,
+            else: "overview"
+
+        setup = if tab == "management", do: workspace_setup(agent)
+
+        if match?(%AgentConfig{id: current} when current == agent.id, socket.assigns.agent) do
+          assign(socket, active_config_tab: tab, workspace_setup: setup)
+        else
+          agent = mcp_initialize_policy(agent, socket.assigns.mcp_sources)
+
+          assign(socket,
+            page_title: "Agent Config",
+            browser_config_baseline: agent.config || %{},
+            agent: agent,
+            selected_skill_ids: AgentSkills.list_skill_ids(agent.id),
+            active_config_tab: tab,
+            workspace_setup: setup,
+            voice_field_validation: %{},
+            wizard_mode: false
+          )
+        end
 
       nil ->
         socket
@@ -1970,6 +2164,41 @@ defmodule SynapsisWeb.AgentLive.Agents do
         |> push_navigate(to: ~p"/agent/agents")
     end
   end
+
+  defp maybe_patch_workspace_tab(
+         %{assigns: %{live_action: :config, routed_config_tab: routed?}} = socket,
+         previous,
+         tab
+       )
+       when routed? or previous in ["workspace", "management"] or
+              tab in ["workspace", "management"] do
+    push_patch(socket, to: config_path(socket.assigns.agent.id, tab))
+  end
+
+  defp maybe_patch_workspace_tab(socket, _previous, _tab), do: socket
+
+  defp workspace_setup(agent, message \\ nil) do
+    root = Path.expand(workspace_path(agent))
+
+    {status, guide} =
+      case WorkspaceFiles.onboarding_status(root) do
+        {:ok, :pending} ->
+          case WorkspaceFiles.read_bootstrap(root) do
+            {:ok, guide} -> {:pending, guide}
+            {:error, _reason} -> {:unavailable, nil}
+          end
+
+        {:ok, status} ->
+          {status, nil}
+
+        {:error, _reason} ->
+          {:unavailable, nil}
+      end
+
+    %{root: root, status: status, guide: guide, reviewing: false, message: message}
+  end
+
+  defp config_path(id, tab), do: ~p"/agent/agents/#{id}/config/#{tab}"
 
   defp get_agent_config(id_or_name) do
     case Ecto.UUID.cast(id_or_name) do
@@ -2347,7 +2576,11 @@ defmodule SynapsisWeb.AgentLive.Agents do
     next_index = current_index + offset
     bounded_index = max(0, min(next_index, length(steps) - 1))
 
-    assign(socket, active_config_tab: Enum.at(steps, bounded_index), wizard_mode: true)
+    next = Enum.at(steps, bounded_index)
+
+    socket
+    |> assign(active_config_tab: next, wizard_mode: true)
+    |> maybe_patch_workspace_tab(active_tab, next)
   end
 
   defp config_tabs(:new, :standard) do
