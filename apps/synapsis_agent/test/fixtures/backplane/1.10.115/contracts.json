@@ -5672,24 +5672,24 @@
   "provenance": {
     "dependency_packages": {
       "backplane_ai_protocol": {
-        "outer_checksum": "c9cfcdb1e9bc4fc50076f2d6133ec7ee135f8c88140617b12b8083a040299512",
-        "package_checksum": "fb9a846e464d77f0488463457b62a68763cffb71253f128dd834dd09e0090d97",
-        "version": "1.10.112"
+        "outer_checksum": "9baaab625151d549d19af4bda9d6b49db03c57991c5c7ccdb0d66893a23f2800",
+        "package_checksum": "8080ce810a78e02534db952e650e7aa0ffc5ab8f1f5bd9c905141b9667c37ba4",
+        "version": "1.10.115"
       },
       "backplane_mcp_protocol": {
-        "outer_checksum": "1c8ef45844019b64808e6f375981b8b9134133175035a9cc18da02dc93307af4",
-        "package_checksum": "669e040d34bcd5197b77bbedaedf942f9b4be7be870d158f43dff376c15a402f",
-        "version": "1.10.112"
+        "outer_checksum": "acfebd58d04957e971f9b071d293a13d2e404d2d20ba951a546deee97e0f7176",
+        "package_checksum": "2890006edd8aa5519056468489659da1aeac1850f8bbd82dace943948d3d1347",
+        "version": "1.10.115"
       },
       "backplane_plugin_protocol": {
-        "outer_checksum": "8babe4ea5bf9a4b4e962ebf79233f0a88e9701e91698bddd30745afb20d3df7f",
-        "package_checksum": "f36e3245e30e9f89cebbf4b9d0870827002d8e723a7e8102d48f18d6f17e0037",
-        "version": "1.10.112"
+        "outer_checksum": "d594d4154327f67bbc1b718a2bc52c519e3a94d99a3b7e2e56897b778e684adf",
+        "package_checksum": "06eaed344b02820f464fd2bfa8ae56d1e3ec03f68441e65259004e0707d10499",
+        "version": "1.10.115"
       },
       "backplane_skill_protocol": {
-        "outer_checksum": "5cc7db0deef379cc8e0d986bd0a27ff58ed90707706e77660c9ccb4eff6cbb21",
-        "package_checksum": "32f3252ead3635111b6e452741bbe11b09b8e55986efb5901991b0669cc532c0",
-        "version": "1.10.112"
+        "outer_checksum": "b9ad66ae09c8e8e1f2fe0d122dcf5e87344316254fbe30f8d79dad6ecc51e0b1",
+        "package_checksum": "c1771012c0d56badd41b55658187d5c4313c6b6186a7ea6a6fa05f1a5c846943",
+        "version": "1.10.115"
       },
       "formata": {
         "outer_checksum": "faa77fb826e97bbc0be1f71c141fa0cbea4f413f013cf3a3ddf57caa45ba46b6",
@@ -5697,9 +5697,9 @@
         "version": "0.4.1"
       }
     },
-    "outer_checksum": "05e77d0cd6d5d9da98c28e23c01c2e863a40160de7aa53621020291ed703364e",
+    "outer_checksum": "634ca53a04b5e677b87901eb6aae319f0db0eea7312b1bff4547346e0730a48a",
     "package": "backplane_agent_runtime",
-    "package_checksum": "5d3e12d61a3821893eb0c3056a51022de32ca16a01bb776a8381f7adb4514e86",
+    "package_checksum": "028ba124363bf706c151ac35619d65fb4d30d6ccf940a9425ea72ef0ab2904ea",
     "public_apis": [
       {
         "exports": [
@@ -5939,7 +5939,7 @@
         ],
         "module": "Elixir.Backplane.AgentRuntime.Codex.CodeMode",
         "source": "lib/backplane/agent_runtime/codex/code_mode.ex",
-        "source_sha256": "da54b010cfa4805d72efd236cee70b16e82be1d121d73f5f68f454fbc326a1b6"
+        "source_sha256": "3454cc11181effd8155521bf2f22f3e32fe3ef4a38fab952aa4d956edf188383"
       },
       {
         "exports": [
@@ -6192,7 +6192,7 @@
       }
     ],
     "repository": "hexpm",
-    "version": "1.10.112"
+    "version": "1.10.115"
   },
   "readable_fetch": {
     "authority": {

@@ -36,7 +36,7 @@ defmodule SynapsisData.MixProject do
     # the memory port.
     [
       {:ecto, "~> 3.12"},
-      {:concord, "~> 3.1.18"},
+      {:concord, "~> 3.2.0"},
       {:crontab, "~> 1.2.1"},
       {:file_system, "~> 1.0"},
       {:formata, "~> 0.4"}

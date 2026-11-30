@@ -47,7 +47,7 @@ defmodule SynapsisServer.MixProject do
       {:gaoxy_http, "~> 0.16.6"},
       {:websock_adapter, "~> 0.16.6", hex: :gaoxy_websock_adapter, override: true},
       {:cors_plug, "~> 3.0"},
-      {:duskmoon_bundler, "~> 10.1.12", runtime: Mix.env() in [:dev, :test]},
+      {:duskmoon_bundler, "~> 10.1.16", runtime: Mix.env() in [:dev, :test]},
       {:formata, "~> 0.4"},
       {:http_fetch, "~> 1.0.0-rc.20"},
       {:http_web_socket, "~> 1.0.0-rc.20"}
