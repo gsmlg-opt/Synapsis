@@ -77,6 +77,19 @@ defmodule Synapsis.PluginMarketplace do
 
   def installed, do: PluginInventory.installed()
 
+  def set_enabled(id, enabled) when is_boolean(enabled) do
+    Store.with_write_lock(fn ->
+      with {:ok, %{"kind" => "marketplace_installation"} = record} <- Store.get(:plugin, id),
+           {:ok, saved} <- Store.put(:plugin, Map.put(record, "enabled", enabled)) do
+        unless enabled, do: stop_servers(record)
+        {:ok, saved}
+      else
+        {:ok, _} -> {:error, :not_found}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
   def uninstall(id) do
     Store.with_write_lock(fn ->
       with {:ok, %{"kind" => "marketplace_installation"} = record} <- Store.get(:plugin, id),

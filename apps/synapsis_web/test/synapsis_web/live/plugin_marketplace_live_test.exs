@@ -20,7 +20,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     %{server: server, url: url}
   end
 
-  test "configure, inspect, install and remove a pinned package", ctx do
+  test "discovers a package in Plugins and persists enable, disable and re-enable", ctx do
     {:ok, credential} = Credentials.create(%{name: Ecto.UUID.generate(), key: "fixture-token"})
     on_exit(fn -> Credentials.delete(credential.id) end)
     {release, archive} = package(Ecto.UUID.generate(), "1.0.0", ctx.url)
@@ -32,6 +32,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
 
     publish(ctx.server, [{release, fn -> archive end}])
     {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
+    assert has_element?(view, "[role='tab'][data-tab-name='marketplace'][aria-selected='true']")
 
     view
     |> form("#plugin-marketplace-settings",
@@ -40,11 +41,23 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     |> render_submit()
 
     render_async(view)
-    assert has_element?(view, "#plugin-marketplace-catalog", "demo")
-    view |> element("#install-plugin-#{release["plugin_id"]}") |> render_click()
+    assert has_element?(view, "[role='tab'][data-tab-name='plugins'][aria-selected='true']")
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Plugin']", "demo")
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Disabled")
+    assert PluginMarketplace.installed() == []
+
+    grid_click(view, "plugins-grid", "[aria-label='Enable demo']")
     render_async(view)
-    assert has_element?(view, "#installed-plugins", "1.0.0")
-    assert has_element?(view, "#installed-plugins", release["artifact_digest"])
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Version']", "1.0.0")
+
+    assert grid_has_element?(
+             view,
+             "plugins-grid",
+             "[data-label='Version']",
+             release["artifact_digest"]
+           )
+
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Enabled")
 
     :ok = Store.reload(:plugin)
     [record] = PluginMarketplace.installed()
@@ -54,11 +67,23 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert MCPConfigs.get(mcp["id"]).url == ctx.url <> "/mcp"
     refute File.read!(Store.file_path(:plugin)) =~ "fixture-token"
     assert Enum.empty?(MCPConfigs.get(mcp["id"]).headers || %{})
-    view |> element("[aria-label='Uninstall demo']") |> render_click()
+    {:ok, pid} = register_server(mcp["name"])
+    grid_click(view, "plugins-grid", "[aria-label='Disable demo']")
     render_async(view)
-    assert has_element?(view, "p", "No plugins installed.")
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Disabled")
+    :ok = Store.reload(:plugin)
+    assert [%{"id" => id, "enabled" => false}] = PluginMarketplace.installed()
+    assert id == record["id"]
+    refute Process.alive?(pid)
     refute Skills.get(skill["id"])
     refute MCPConfigs.get(mcp["id"])
+    assert {:error, :managed_by_plugin} = Store.put(:skill, skill)
+
+    grid_click(view, "plugins-grid", "[aria-label='Enable demo']")
+    render_async(view)
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Enabled")
+    assert Skills.get(skill["id"]).name == "hello"
+    assert MCPConfigs.get(mcp["id"]).url == ctx.url <> "/mcp"
   end
 
   test "failed verification preserves active release and upgrades retire its running MCP", ctx do

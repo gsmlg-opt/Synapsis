@@ -10,8 +10,11 @@ defmodule Synapsis.PluginInventory do
     Enum.filter(Store.list(:plugin), &(&1["kind"] == "marketplace_installation"))
   end
 
+  def enabled?(record), do: record["enabled"] != false
+
   def components(type) when type in [:skill, :mcp] do
     for install <- installed(),
+        enabled?(install),
         component <- Map.get(install, Atom.to_string(type), []),
         do: component
   end
@@ -24,6 +27,14 @@ defmodule Synapsis.PluginInventory do
   end
 
   def component(_, _), do: {:error, :not_found}
+
+  def manages_component?(type, id) when type in [:skill, :mcp] do
+    Enum.any?(installed(), fn record ->
+      Enum.any?(Map.get(record, Atom.to_string(type), []), &(&1["id"] == id))
+    end)
+  end
+
+  def manages_component?(_, _), do: false
 
   def component_id(parts) do
     <<prefix::48, _::4, mid::12, _::2, rest::62, _::binary>> =

@@ -1,6 +1,6 @@
 defmodule SynapsisWeb.PluginMarketplaceLive do
   use SynapsisWeb, :live_view
-  alias Synapsis.{Credentials, PluginMarketplace}
+  alias Synapsis.{Credentials, PluginInventory, PluginMarketplace}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -10,6 +10,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     socket =
       assign(socket,
         page_title: "Plugins",
+        active_tab: if(settings["url"] == "", do: "marketplace", else: "plugins"),
         settings: settings,
         credentials: credentials,
         endpoint_form: to_form(settings, as: :marketplace),
@@ -23,6 +24,9 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
   end
 
   @impl true
+  def handle_event("select_tab", %{"tab" => tab}, socket) when tab in ["marketplace", "plugins"],
+    do: {:noreply, assign(socket, :active_tab, tab)}
+
   def handle_event(_, _, %{assigns: %{busy: busy}} = socket) when not is_nil(busy),
     do: {:noreply, socket}
 
@@ -33,6 +37,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
          socket
          |> assign(
            settings: settings,
+           active_tab: "plugins",
            endpoint_form: to_form(settings, as: :marketplace),
            catalog: []
          )
@@ -46,30 +51,74 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   def handle_event("refresh", _, socket), do: {:noreply, refresh(socket)}
 
-  def handle_event("install", %{"id" => id}, socket) do
-    url = socket.assigns.settings["url"]
-
-    case Enum.find(socket.assigns.catalog, &(&1["plugin_id"] == id)) do
+  def handle_event(action, %{"id" => id}, socket)
+      when action in ["enable", "disable", "update"] do
+    case Enum.find(plugin_rows(socket.assigns), &(&1.id == id)) do
       nil ->
-        {:noreply, assign(socket, error: "Refresh the marketplace before installing.")}
+        {:noreply, assign(socket, error: "Refresh the marketplace and try again.")}
 
-      release ->
+      row ->
         {:noreply,
          socket
-         |> assign(busy: :install, error: nil)
-         |> start_async(:install, fn ->
-           PluginMarketplace.install(url, id, release["release_id"], release["artifact_digest"])
-         end)}
+         |> assign(busy: :plugin, error: nil)
+         |> start_async(:plugin, fn -> change_plugin(row, action) end)}
     end
   end
 
-  def handle_event("uninstall", %{"id" => id}, socket) do
-    {:noreply,
-     socket
-     |> assign(busy: :uninstall, error: nil)
-     |> start_async(:uninstall, fn ->
-       PluginMarketplace.uninstall(id)
-     end)}
+  defp change_plugin(%{installation: %{"id" => id}}, "disable"),
+    do: PluginMarketplace.set_enabled(id, false)
+
+  defp change_plugin(
+         %{
+           installation: %{"id" => id, "release_id" => release_id, "artifact_digest" => digest},
+           release: %{"release_id" => release_id, "artifact_digest" => digest}
+         },
+         "enable"
+       ),
+       do: PluginMarketplace.set_enabled(id, true)
+
+  defp change_plugin(%{release: release, url: url}, action)
+       when is_map(release) and action in ["enable", "update"] do
+    PluginMarketplace.install(
+      url,
+      release["plugin_id"],
+      release["release_id"],
+      release["artifact_digest"]
+    )
+  end
+
+  defp change_plugin(%{installation: %{"id" => id}}, "enable"),
+    do: PluginMarketplace.set_enabled(id, true)
+
+  defp change_plugin(_, _), do: {:error, :not_found}
+
+  defp plugin_rows(%{catalog: catalog, installed: installed, settings: %{"url" => url}}) do
+    releases =
+      Map.new(catalog, fn release ->
+        {PluginInventory.component_id([url, release["plugin_id"]]), release}
+      end)
+
+    installed = Map.new(installed, &{&1["id"], &1})
+
+    (Map.keys(releases) ++ Map.keys(installed))
+    |> Enum.uniq()
+    |> Enum.map(fn id ->
+      release = releases[id]
+      installation = installed[id]
+      name = (release || installation)["name"]
+      enabled = installation != nil and PluginInventory.enabled?(installation)
+
+      %{
+        id: id,
+        name: name,
+        url: if(release, do: url, else: installation["url"]),
+        release: release,
+        installation: installation,
+        enabled: enabled,
+        update: enabled and release != nil and installation["release_id"] != release["release_id"]
+      }
+    end)
+    |> Enum.sort_by(&{String.downcase(&1.name), &1.id})
   end
 
   defp refresh(socket) do
@@ -82,19 +131,8 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
   def handle_async(:catalog, {:ok, {:ok, catalog}}, socket),
     do: {:noreply, assign(socket, catalog: catalog, busy: nil, error: nil)}
 
-  def handle_async(:install, {:ok, {:ok, _}}, socket),
-    do:
-      {:noreply,
-       socket
-       |> assign(installed: PluginMarketplace.installed(), busy: nil)
-       |> put_flash(:info, "Plugin installed")}
-
-  def handle_async(:uninstall, {:ok, :ok}, socket),
-    do:
-      {:noreply,
-       socket
-       |> assign(installed: PluginMarketplace.installed(), busy: nil)
-       |> put_flash(:info, "Plugin uninstalled")}
+  def handle_async(:plugin, {:ok, {:ok, _}}, socket),
+    do: {:noreply, assign(socket, installed: PluginMarketplace.installed(), busy: nil)}
 
   def handle_async(event, {:ok, {:error, reason}}, socket),
     do: failed(socket, event, message(reason))
@@ -123,131 +161,160 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, :plugin_rows, plugin_rows(assigns))
+
     ~H"""
     <.settings_layout current_path="/settings/plugins">
-      <div class="min-w-0 space-y-6">
+      <div class="min-w-0 space-y-4">
         <h1 class="text-3xl font-bold">Plugins</h1>
-        <section aria-labelledby="plugin-source" class="space-y-3">
-          <h2 id="plugin-source" class="text-lg font-semibold">Marketplace</h2>
-          <.form
-            for={@endpoint_form}
-            id="plugin-marketplace-settings"
-            phx-submit="configure"
-            class="space-y-3"
-          >
-            <.dm_input
-              field={@endpoint_form[:url]}
-              type="url"
-              label="Marketplace URL"
-              placeholder="https://backplane.example/marketplaces/backplane/synapsis"
-              required
-            />
-            <.dm_select
-              field={@endpoint_form[:credential_id]}
-              label="Credential"
-              options={[{"", "None"} | Enum.map(@credentials, &{&1.id, &1.name})]}
-            />
-            <.dm_btn type="submit" variant="primary" disabled={@busy != nil}>
-              Save marketplace
-            </.dm_btn>
-          </.form>
-        </section>
         <p :if={@error} role="alert" class="text-error">{@error}</p>
-        <section :if={@settings["url"] != ""} aria-labelledby="marketplace-catalog" class="space-y-3">
-          <div class="flex items-center gap-3">
-            <h2 id="marketplace-catalog" class="text-lg font-semibold">Available plugins</h2>
-            <.dm_btn
-              type="button"
-              variant="outline"
-              size="sm"
-              phx-click="refresh"
-              disabled={@busy != nil}
+
+        <.dm_tab
+          id="plugin-tabs"
+          active_tab_name={@active_tab}
+          variant="bordered"
+          content_class="min-w-0 pt-4"
+        >
+          <:tab name="marketplace" phx_click={JS.push("select_tab", value: %{tab: "marketplace"})}>
+            Marketplace
+          </:tab>
+          <:tab name="plugins" phx_click={JS.push("select_tab", value: %{tab: "plugins"})}>
+            Plugins
+          </:tab>
+          <:tab_content name="marketplace">
+            <.form
+              for={@endpoint_form}
+              id="plugin-marketplace-settings"
+              phx-submit="configure"
+              class="max-w-3xl space-y-3"
             >
-              Refresh
-            </.dm_btn>
-          </div>
-          <p :if={@busy == :catalog} role="status">Loading plugins…</p>
-          <p :if={@catalog == [] and @busy == nil and @error == nil}>
-            This marketplace has no published plugins.
-          </p>
-          <div :if={@catalog != []} class="overflow-x-auto">
-            <.dm_table id="plugin-marketplace-catalog" data={@catalog} hover>
-              <:col :let={release} label="Plugin">
-                <strong>{release["name"]}</strong><p class="text-sm">
-                  {release["manifest"]["description"]}
-                </p>
-              </:col>
-              <:col :let={release} label="Version">
-                {release["upstream_version"] || String.slice(release["artifact_digest"], 0, 12)}
-              </:col>
-              <:col :let={release} label="Actions">
-                <.dm_tooltip :let={attrs} content="Install">
+              <.dm_input
+                field={@endpoint_form[:url]}
+                type="url"
+                label="Marketplace URL"
+                placeholder="https://backplane.example/marketplaces/backplane/synapsis"
+                required
+              />
+              <.dm_select
+                field={@endpoint_form[:credential_id]}
+                label="Credential"
+                options={[{"", "None"} | Enum.map(@credentials, &{&1.id, &1.name})]}
+              />
+              <.dm_btn type="submit" variant="primary" disabled={@busy != nil}>
+                {if @settings["url"] == "", do: "Add marketplace", else: "Save marketplace"}
+              </.dm_btn>
+            </.form>
+          </:tab_content>
+          <:tab_content name="plugins">
+            <div class="space-y-3">
+              <div :if={@settings["url"] != ""} class="flex justify-end">
+                <.dm_tooltip :let={attrs} id="plugins-refresh" content="Refresh plugins">
                   <.dm_btn
                     {attrs}
                     type="button"
-                    id={"install-plugin-#{release["plugin_id"]}"}
-                    phx-click="install"
-                    phx-value-id={release["plugin_id"]}
-                    aria-label={"Install #{release["name"]}"}
-                    disabled={
-                      @busy != nil or
-                        Enum.any?(
-                          @installed,
-                          &(&1["url"] == @settings["url"] and &1["plugin_id"] == release["plugin_id"] and
-                              &1["release_id"] == release["release_id"])
-                        )
-                    }
-                    size="sm"
+                    shape="circle"
                     variant="outline"
-                    shape="circle"
-                  >
-                    <.dm_mdi name="download" />
-                  </.dm_btn>
-                </.dm_tooltip>
-              </:col>
-            </.dm_table>
-          </div>
-        </section>
-        <section aria-labelledby="installed-plugins-heading" class="space-y-3">
-          <h2 id="installed-plugins-heading" class="text-lg font-semibold">Installed plugins</h2>
-          <p :if={@installed == []}>No plugins installed.</p>
-          <div :if={@installed != []} class="overflow-x-auto">
-            <.dm_table id="installed-plugins" data={@installed} hover>
-              <:col :let={install} label="Plugin">{install["name"]}</:col>
-              <:col :let={install} label="Version">
-                {install["version"]}
-                <details>
-                  <summary>Package details</summary><p class="break-all">{install["url"]}</p><code class="break-all">SHA-256 {install[
-                    "artifact_digest"
-                  ]}</code><p :for={diagnostic <- install["diagnostics"]}>{diagnostic}</p>
-                </details>
-              </:col>
-              <:col :let={install} label="Components">
-                {Enum.map_join(install["skill"] ++ install["mcp"], ", ", & &1["name"])}
-              </:col>
-              <:col :let={install} label="Actions">
-                <.dm_tooltip :let={attrs} content="Uninstall">
-                  <.dm_btn
-                    {attrs}
-                    type="button"
-                    size="sm"
-                    variant="error"
-                    shape="circle"
-                    aria-label={"Uninstall #{install["name"]}"}
-                    phx-click="uninstall"
-                    phx-value-id={install["id"]}
-                    data-confirm={"Uninstall #{install["name"]} and remove its components?"}
+                    aria-label="Refresh plugins"
+                    phx-click="refresh"
                     disabled={@busy != nil}
                   >
-                    <.dm_mdi name="trash-can-outline" />
+                    <.dm_mdi name="refresh" class="size-4" />
                   </.dm_btn>
                 </.dm_tooltip>
-              </:col>
-            </.dm_table>
-          </div>
-        </section>
+              </div>
+              <p :if={@busy == :catalog} role="status">Loading plugins…</p>
+              <p :if={@busy == :plugin} role="status">Updating plugin…</p>
+              <p :if={@plugin_rows == [] and @busy == nil and @error == nil}>
+                {if @settings["url"] == "",
+                  do: "Add a marketplace to discover plugins.",
+                  else: "This marketplace has no published plugins."}
+              </p>
+              <.data_grid
+                :if={@plugin_rows != []}
+                id="plugins-grid"
+                label="Plugins"
+                data={@plugin_rows}
+                row_id={& &1.id}
+              >
+                <:col :let={row} label="Plugin">
+                  <strong>{row.name}</strong>
+                  <p :if={row.release} class="text-sm">{row.release["manifest"]["description"]}</p>
+                </:col>
+                <:col :let={row} label="Version">
+                  {plugin_version(row)}
+                  <details :if={row.installation}>
+                    <summary>Package details</summary>
+                    <code class="break-all">SHA-256 {row.installation["artifact_digest"]}</code>
+                    <p>
+                      {Enum.map_join(
+                        row.installation["skill"] ++ row.installation["mcp"],
+                        ", ",
+                        & &1["name"]
+                      )}
+                    </p>
+                    <p :for={diagnostic <- row.installation["diagnostics"]}>{diagnostic}</p>
+                  </details>
+                </:col>
+                <:col :let={row} label="Marketplace" class="break-all">{row.url}</:col>
+                <:col :let={row} label="Status">
+                  <.dm_badge size="sm" variant={if row.enabled, do: "success", else: "neutral"}>
+                    {if row.enabled, do: "Enabled", else: "Disabled"}
+                  </.dm_badge>
+                </:col>
+                <:col :let={row} label="Actions" searchable={false}>
+                  <div class="flex gap-1">
+                    <% {action, label, icon} =
+                      if row.enabled,
+                        do: {"disable", "Disable", "pause"},
+                        else: {"enable", "Enable", "play"} %>
+                    <.dm_tooltip :let={attrs} id={"plugin-#{row.id}-#{action}"} content={label}>
+                      <.dm_btn
+                        {attrs}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        shape="circle"
+                        phx-click={action}
+                        phx-value-id={row.id}
+                        aria-label={"#{label} #{row.name}"}
+                        disabled={@busy != nil}
+                      >
+                        <.dm_mdi name={icon} />
+                      </.dm_btn>
+                    </.dm_tooltip>
+                    <.dm_tooltip
+                      :let={attrs}
+                      :if={row.update}
+                      id={"plugin-#{row.id}-update"}
+                      content="Update"
+                    >
+                      <.dm_btn
+                        {attrs}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        shape="circle"
+                        phx-click="update"
+                        phx-value-id={row.id}
+                        aria-label={"Update #{row.name}"}
+                        disabled={@busy != nil}
+                      >
+                        <.dm_mdi name="update" />
+                      </.dm_btn>
+                    </.dm_tooltip>
+                  </div>
+                </:col>
+              </.data_grid>
+            </div>
+          </:tab_content>
+        </.dm_tab>
       </div>
     </.settings_layout>
     """
   end
+
+  defp plugin_version(%{installation: %{"version" => version}}), do: version
+
+  defp plugin_version(%{release: release}),
+    do: release["upstream_version"] || String.slice(release["artifact_digest"], 0, 12)
 end

@@ -140,10 +140,9 @@ defmodule Synapsis.Config.Store.Server do
   end
 
   defp writable(type, id) do
-    case Synapsis.PluginInventory.component(type, id) do
-      {:ok, _} -> {:error, :managed_by_plugin}
-      {:error, :not_found} -> :ok
-    end
+    if Synapsis.PluginInventory.manages_component?(type, id),
+      do: {:error, :managed_by_plugin},
+      else: :ok
   end
 
   @spec reload(atom()) :: :ok | {:error, term()}

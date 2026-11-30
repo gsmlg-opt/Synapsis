@@ -44,6 +44,8 @@ Synapsis 监督 Backplane Skill Protocol 的共享 `Directory`。每个启用的
 
 ## 3. 工具范围
 
+Settings → Plugins 的 Marketplace 标签页配置当前 Backplane 来源。保存后，Plugins 标签页显示来源目录和已安装插件。首次启用时校验并安装所选版本。停用会从运行目录撤下该插件的 Skills 和 MCP 组件，并停止它的 MCP 服务。已校验的安装记录和数据目录会保留，重新启用时可继续使用。
+
 | 档位 | 工具族 |
 | --- | --- |
 | 启用 | 本地命令与补丁（`exec_command`/`write_stdin`/`apply_patch`/`view_image`）、filesystem、进程查看、web fetch/search、memory、skills、MCP、子代理协作、ask_user、会话状态/摘要、automations/heartbeat |
