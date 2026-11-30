@@ -193,6 +193,28 @@ defmodule Synapsis.Sessions do
     {:ok, sessions}
   end
 
+  def list_sidebar(agent_name, limit) do
+    with {:ok, metas} <- Store.list_metas(with_archive: true),
+         {:ok, metas} <- Titles.project_many(metas) do
+      {archived, active} =
+        metas
+        |> Enum.filter(&((&1[:agent] || &1["agent"]) == agent_name))
+        |> Enum.split_with(& &1[:archived])
+
+      {:ok, sidebar_group(active, limit), sidebar_group(archived, limit)}
+    end
+  end
+
+  defp sidebar_group(metas, limit) do
+    metas |> Enum.map(&Session.from_meta/1) |> sort_recent() |> Enum.take(limit)
+  end
+
+  def set_archived(%Session{id: id} = session, archived?) when is_boolean(archived?) do
+    if host_voice?(session),
+      do: {:error, :fixed_host_session},
+      else: Store.set_archived(id, archived?)
+  end
+
   def count_by_agent_names(agent_names) when is_list(agent_names) do
     all_sessions()
     |> Enum.filter(&(&1.agent in agent_names))

@@ -332,20 +332,48 @@ defmodule Synapsis.Session.Store do
     end
   end
 
-  @doc "List every session's metadata snapshot (scans all `sessions/*/meta` keys)."
-  def list_metas do
+  @doc "List session metadata snapshots, optionally including the sidebar archive marker."
+  def list_metas(opts \\ []) do
     case KV.prefix_scan("sessions/") do
       {:ok, pairs} ->
+        archived_keys =
+          if Keyword.get(opts, :with_archive, false) do
+            MapSet.new(for {key, _} <- pairs, String.ends_with?(key, "/archived"), do: key)
+          end
+
         # WORKAROUND(upstream): gsmlg-dev/concord#23 — prefix_scan skips decompression.
         metas =
-          for {key, value} <- pairs,
-              String.ends_with?(key, "/meta"),
-              do: Concord.Compression.decompress(value)
+          for {key, value} <- pairs, String.ends_with?(key, "/meta") do
+            meta = Concord.Compression.decompress(value)
+
+            if archived_keys &&
+                 MapSet.member?(archived_keys, String.replace_suffix(key, "/meta", "/archived")),
+               do: Map.put(meta, :archived, true),
+               else: meta
+          end
 
         {:ok, metas}
 
       other ->
         normalize_error(other)
+    end
+  end
+
+  @doc "Record sidebar archive state separately from the metadata written at each turn."
+  def set_archived(id, archived?) when is_binary(id) and is_boolean(archived?) do
+    key = value_key(id, "archived")
+    operation = if archived?, do: {:put, key, true, %{}}, else: {:delete, {:key, key}, %{}}
+
+    spec = %{
+      compare: [{:exists, meta_key(id), :==, true}],
+      success: [operation],
+      failure: []
+    }
+
+    case KV.txn(spec, timeout: 5_000) do
+      {:ok, %{succeeded: true}} -> :ok
+      {:ok, %{succeeded: false}} -> {:error, :not_found}
+      other -> normalize_error(other)
     end
   end
 
@@ -1069,7 +1097,7 @@ defmodule Synapsis.Session.Store do
     case KV.prefix_scan(session_prefix(id)) do
       {:ok, pairs} ->
         keys = Enum.map(pairs, fn {key, _} -> key end)
-        keys = Enum.uniq([meta_key(id), value_key(id, "title") | keys])
+        keys = Enum.uniq([meta_key(id), value_key(id, "title"), value_key(id, "archived") | keys])
 
         keys
         |> Enum.chunk_every(concord_batch_size())
