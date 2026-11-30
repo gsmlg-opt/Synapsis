@@ -43,7 +43,7 @@ defmodule Synapsis.Provider.MessageMapper do
                model: model,
                input: system_message(protocol, opts) ++ protocol_input(input, protocol),
                tools: Enum.map(tools, &canonical_tool(&1, wire_names)),
-               settings: settings(protocol, opts)
+               settings: settings(protocol, model, opts)
              },
              limits: @limits
            ),
@@ -548,14 +548,14 @@ defmodule Synapsis.Provider.MessageMapper do
     end
   end
 
-  defp settings(:anthropic, opts),
+  defp settings(:anthropic, _model, opts),
     do:
       compact(%{
         "max_tokens" => option(opts, :max_tokens) || 8192,
         "temperature" => option(opts, :temperature)
       })
 
-  defp settings(:google, opts),
+  defp settings(:google, _model, opts),
     do:
       compact(%{
         "max_output_tokens" => option(opts, :max_tokens),
@@ -563,14 +563,23 @@ defmodule Synapsis.Provider.MessageMapper do
         "thinking_config" => option(opts, :thinking_config)
       })
 
-  defp settings(:openai_responses, opts),
+  defp settings(:openai_responses, model, opts),
     do:
       compact(%{
         "instructions" => option(opts, :system_prompt) || "",
         "store" => false,
         "max_output_tokens" => option(opts, :max_output_tokens) || option(opts, :max_tokens),
+        "reasoning" => openai_reasoning(model, option(opts, :reasoning_effort)),
         "temperature" => option(opts, :temperature)
       })
+
+  defp openai_reasoning(model, effort)
+       when is_binary(model) and effort in ~w(low medium high xhigh max) do
+    if Regex.match?(~r/\A(?:openai\/)?gpt-6(?:[.-]|\z)/, model),
+      do: %{"effort" => effort}
+  end
+
+  defp openai_reasoning(_model, _effort), do: nil
 
   defp codec_opts(protocol, model, opts) do
     [

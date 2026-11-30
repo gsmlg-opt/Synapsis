@@ -222,16 +222,16 @@ defmodule Synapsis.Provider.AdapterTest do
       end
     end
 
-    test "MCP calls use the provider name on the wire and restore the bound source", %{
+    test "MCP calls use the configured MCP name on the wire and restore the bound source", %{
       bypass: bypass,
       port: port
     } do
-      {:ok, provider} = Synapsis.Providers.create(%{name: "backplane", type: "openai"})
+      {:ok, provider} = Synapsis.Providers.create(%{name: "work-provider", type: "openai"})
       on_exit(fn -> Synapsis.Providers.delete(provider.id) end)
 
       {:ok, source} =
         Synapsis.MCPConfigs.create(%{
-          name: "managed-#{provider.id}",
+          name: "backplane",
           provider_id: provider.id,
           command: "false"
         })
@@ -1113,6 +1113,18 @@ defmodule Synapsis.Provider.AdapterTest do
   # ---------------------------------------------------------------------------
 
   describe "format_request/3" do
+    test "sends the selected OpenAI Think level as Responses reasoning effort" do
+      for model <- ["gpt-6.2-sol", "openai/gpt-6.2-astra"],
+          effort <- ~w(low medium high xhigh max) do
+        assert {:ok, %{"reasoning" => %{"effort" => ^effort}}} =
+                 Adapter.format_request([], [], %{
+                   model: model,
+                   provider_type: "openai",
+                   reasoning_effort: effort
+                 })
+      end
+    end
+
     test "formats for anthropic" do
       messages = [%{role: :user, parts: [%Synapsis.Part.Text{content: "Hello"}]}]
 
@@ -1135,12 +1147,14 @@ defmodule Synapsis.Provider.AdapterTest do
         Adapter.format_request(messages, [], %{
           model: "gpt-4o",
           system_prompt: "You are helpful",
-          provider_type: "openai"
+          provider_type: "openai",
+          reasoning_effort: "max"
         })
 
       assert request["model"] == "gpt-4o"
       assert request["instructions"] == "You are helpful"
       assert request["store"] == false
+      refute Map.has_key?(request, "reasoning")
       assert [%{"role" => "user"}] = request["input"]
     end
 
