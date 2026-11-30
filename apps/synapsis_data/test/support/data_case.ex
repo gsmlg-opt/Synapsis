@@ -23,9 +23,16 @@ defmodule Synapsis.DataCase do
   end
 
   @doc """
-  Clear a `Config.Store` type's backing file and ETS table (test isolation for
-  Config.Store-backed contexts, which have no per-test transaction rollback).
+  Reset a `Config.Store` type's persisted and in-memory entries between tests.
   """
+  def clear_config_store(:agent) do
+    path = Synapsis.Config.Store.file_path(:agent)
+    File.rm(path)
+    # The agent directory must load a valid file before it accepts writes.
+    File.write!(path, "")
+    :ok = Synapsis.Config.Store.reload(:agent)
+  end
+
   def clear_config_store(type) do
     type
     |> Synapsis.Config.Store.file_path()

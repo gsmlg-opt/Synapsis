@@ -51,42 +51,9 @@ defmodule SynapsisSamgita.Inbound do
 
   def status(id) do
     case lookup(id) do
-      nil ->
-        case Devices.get(id) do
-          {:ok, device} ->
-            %{
-              device_id: id,
-              state: if(device["forgotten"], do: :forgotten, else: :disconnected),
-              agent_id: device["agent_id"],
-              connection_id: nil,
-              generation: device["generation"],
-              last_error: nil
-            }
-
-          _ ->
-            %{
-              device_id: id,
-              state: :error,
-              agent_id: nil,
-              connection_id: nil,
-              generation: nil,
-              last_error: "not_found"
-            }
-        end
-
-      pid ->
-        GenServer.call(pid, :status, 5_000)
+      nil -> stored_status(id)
+      pid -> client_status(id, pid)
     end
-  catch
-    :exit, _ ->
-      %{
-        device_id: id,
-        state: :disconnected,
-        agent_id: nil,
-        connection_id: nil,
-        generation: nil,
-        last_error: "disconnected"
-      }
   end
 
   def api_conn(id) do
@@ -103,6 +70,48 @@ defmodule SynapsisSamgita.Inbound do
        }}
     else
       _ -> {:error, %{status: nil, code: "not_connected", detail: nil}}
+    end
+  end
+
+  defp client_status(id, pid) do
+    GenServer.call(pid, :status, 5_000)
+  catch
+    :exit, _ ->
+      if Process.alive?(pid) do
+        %{
+          device_id: id,
+          state: :disconnected,
+          agent_id: nil,
+          connection_id: nil,
+          generation: nil,
+          last_error: "disconnected"
+        }
+      else
+        stored_status(id)
+      end
+  end
+
+  defp stored_status(id) do
+    case Devices.get(id) do
+      {:ok, device} ->
+        %{
+          device_id: id,
+          state: if(device["forgotten"], do: :forgotten, else: :disconnected),
+          agent_id: device["agent_id"],
+          connection_id: nil,
+          generation: device["generation"],
+          last_error: nil
+        }
+
+      _ ->
+        %{
+          device_id: id,
+          state: :error,
+          agent_id: nil,
+          connection_id: nil,
+          generation: nil,
+          last_error: "not_found"
+        }
     end
   end
 

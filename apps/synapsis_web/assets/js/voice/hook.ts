@@ -84,9 +84,10 @@ function mount(root: HTMLElement) {
       realtime_protocol_error: 'The Realtime service rejected a voice request.',
       invalid_function_call: 'The model returned an invalid tool call. You can ask again.',
       realtime_duplicate_call_id: 'The model repeated a tool call. You can ask again.',
-      realtime_response_failed: latestStatus.phase === 'listening'
-        ? 'The Realtime service could not produce that reply. You can speak again.'
-        : 'The Realtime service could not produce the reply.',
+      realtime_response_failed:
+        latestStatus.phase === 'listening'
+          ? 'The Realtime service could not produce that reply. You can speak again.'
+          : 'The Realtime service could not produce the reply.',
       realtime_response_timeout: reconnecting
         ? 'The Realtime service stopped responding.'
         : 'The Realtime service stopped responding. Start a call to continue here.',
@@ -168,7 +169,12 @@ function mount(root: HTMLElement) {
     owned = !ended && (view.owned === true || view.device_call === true)
     if (!owned) closeBrowser()
     const callActive = [
-      'connecting', 'reconnecting', 'listening', 'responding', 'switching', 'ending'
+      'connecting',
+      'reconnecting',
+      'listening',
+      'responding',
+      'switching',
+      'ending'
     ].includes(view.phase)
     const active = owned && callActive
     const ready = connected && owned && ['listening', 'responding'].includes(view.phase)

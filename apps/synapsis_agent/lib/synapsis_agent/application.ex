@@ -19,6 +19,6 @@ defmodule SynapsisAgent.Application do
     ]
 
     opts = [strategy: :rest_for_one, name: SynapsisAgent.Supervisor]
-    Supervisor.start_link(children, opts)
+    Supervisor.start_link(children ++ Synapsis.Agent.Diagnostics.children(), opts)
   end
 end

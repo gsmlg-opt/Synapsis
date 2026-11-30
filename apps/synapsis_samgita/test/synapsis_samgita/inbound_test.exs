@@ -135,6 +135,29 @@ defmodule SynapsisSamgita.InboundTest do
     assert {:error, :device_forgotten} = Inbound.connect(one_id)
   end
 
+  test "status reads the forgotten device when its registered client exits during the call", %{
+    url: url
+  } do
+    {:ok, %{"id" => id}} = Devices.select("agent", "one", "One", "synapsis", url)
+    {:ok, _} = Devices.forget(id)
+    caller = self()
+
+    client =
+      Task.async(fn ->
+        {:ok, _} = Registry.register(SynapsisSamgita.DeviceRegistry, id, nil)
+        send(caller, {:registered, self()})
+
+        receive do
+          {:"$gen_call", _from, :status} -> :ok
+        end
+      end)
+
+    pid = client.pid
+    assert_receive {:registered, ^pid}
+    assert %{device_id: ^id, state: :forgotten, last_error: nil} = Inbound.status(id)
+    assert :ok = Task.await(client)
+  end
+
   test "native initialization has a bounded deadline", %{url: url} do
     {:ok, device} = Devices.select("agent", "one", "One", "synapsis", url)
     id = device["id"]

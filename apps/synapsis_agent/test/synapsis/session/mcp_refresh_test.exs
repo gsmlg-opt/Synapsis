@@ -2,7 +2,6 @@ defmodule Synapsis.Session.MCPRefreshTest do
   use ExUnit.Case, async: false
   alias Synapsis.Agent.TestSupport.{AbortableHTTP, DeterministicProvider, SessionHarness}
   alias Synapsis.MCP.Server
-  alias Synapsis.Provider.ToolName
   alias Synapsis.Session.{Store, Worker}
   @moduletag :tmp_dir
 
@@ -151,7 +150,7 @@ defmodule Synapsis.Session.MCPRefreshTest do
       send(discovery, :release_source)
       assert_receive {:mcp_worker_provider, request, handler}, 5_000
       assert [%{"type" => "function"} = function] = request["tools"]
-      assert function["name"] == ToolName.encode(ctx.name)
+      assert function["name"] == "mcp__#{ctx.source.name}__read"
       assert function["parameters"]["properties"] == %{field => %{"type" => "string"}}
       runtime = runtime(ctx.id)
       descriptor = :sys.get_state(runtime.root).catalog.registry.tools[ctx.name]
@@ -274,7 +273,7 @@ defmodule Synapsis.Session.MCPRefreshTest do
       assert :ok = Worker.send_message(ctx.id, "Use saved source selection")
       assert_receive {:mcp_worker_provider, request, handler}, 5_000
       assert [%{"name" => name}] = request["tools"]
-      assert name == ToolName.encode(ctx.name)
+      assert name == "mcp__#{ctx.source.name}__read"
       send(handler, :release_provider)
       assert_receive {:run_event, %{type: "session.completed"}}, 10_000
     end
@@ -299,9 +298,11 @@ defmodule Synapsis.Session.MCPRefreshTest do
 
       chunks =
         if call? and not has_result do
+          [%{"type" => "function", "name" => wire_name}] = request["tools"]
+
           [
             DeterministicProvider.tool_call_chunk(
-              ToolName.encode(ctx.name),
+              wire_name,
               "mcp-worker-call",
               %{}
             ),

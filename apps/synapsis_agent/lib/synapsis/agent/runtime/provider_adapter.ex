@@ -19,11 +19,12 @@ defmodule Synapsis.Agent.Runtime.ProviderAdapter do
   @behaviour Backplane.AgentRuntime.ConversationAdapter
 
   alias Backplane.AgentRuntime.Error
+  alias Synapsis.Agent.Diagnostics
+  alias Synapsis.Agent.Runtime.{ProviderEvents, ProviderMessages}
+  alias Synapsis.Provider.Adapter
 
   # A long reply streams for minutes; 30s cut every long answer mid-stream.
   @stream_timeout 300_000
-  alias Synapsis.Agent.Runtime.{ProviderEvents, ProviderMessages}
-  alias Synapsis.Provider.Adapter
 
   @impl true
   def stream(request, context) do
@@ -35,6 +36,7 @@ defmodule Synapsis.Agent.Runtime.ProviderAdapter do
     token = make_ref()
     timeout = Map.get(context, :stream_timeout, @stream_timeout)
     limit = Map.get(context, :output_limit, 1_048_576)
+    diagnostics = Diagnostics.provider_context(request, context, now())
 
     if is_integer(timeout) and timeout > 0 and is_integer(limit) and limit > 0 do
       task =
@@ -42,38 +44,56 @@ defmodule Synapsis.Agent.Runtime.ProviderAdapter do
           relay(owner, token, request, context, timeout, limit)
         end)
 
-      %{task: task, token: token, done: false, deadline: now() + timeout}
+      %{
+        task: task,
+        token: token,
+        done: false,
+        deadline: now() + timeout,
+        diagnostics: diagnostics
+      }
     else
       %{
-        error: Error.new(:validation, "Stream timeout and output limit must be positive integers")
+        error:
+          Error.new(:validation, "Stream timeout and output limit must be positive integers"),
+        diagnostics: diagnostics
       }
     end
   end
 
   defp next(%{done: true} = state), do: {:halt, state}
-  defp next(%{error: error} = state), do: {[failed(error)], Map.put(state, :done, true)}
+  defp next(%{error: error} = state), do: deliver(failed(error), state)
 
   defp next(state) do
     if now() >= state.deadline,
-      do: {[failed(Error.new(:timeout, "Provider attempt timed out"))], %{state | done: true}},
+      do: deliver(failed(Error.new(:timeout, "Provider attempt timed out")), state),
       else: receive_event(state)
   end
 
   defp receive_event(%{task: task, token: token} = state) do
     receive do
       {__MODULE__, ^token, event} ->
-        {[event], %{state | done: event.type in [:response_completed, :response_failed]}}
+        deliver(event, state)
 
       {ref, _result} when ref == task.ref ->
         next(state)
 
       {:DOWN, ref, :process, _, _reason} when ref == task.ref ->
-        {[failed(Error.new(:execution_failure, "Provider relay ended without a terminal event"))],
-         %{state | done: true}}
+        deliver(
+          failed(Error.new(:execution_failure, "Provider relay ended without a terminal event")),
+          state
+        )
     after
       max(state.deadline - now(), 0) ->
-        {[failed(Error.new(:timeout, "Provider attempt timed out"))], %{state | done: true}}
+        deliver(failed(Error.new(:timeout, "Provider attempt timed out")), state)
     end
+  end
+
+  defp deliver(event, state) do
+    if event.type in [:response_started, :response_completed, :response_failed] do
+      Diagnostics.observe({:provider, state.diagnostics, event, now()})
+    end
+
+    {[event], Map.put(state, :done, event.type in [:response_completed, :response_failed])}
   end
 
   defp close(%{task: task, token: token}) do
