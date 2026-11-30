@@ -797,7 +797,12 @@ defmodule SynapsisWeb.MemoryLive.Index do
             description="Events are recorded as agents work — tool calls, completions, and memory changes."
           />
         <% else %>
-          <.dm_table data={@events}>
+          <.data_grid
+            id="memory-events-grid"
+            label="Memory events"
+            data={@events}
+            row_id={&Map.fetch!(&1, :id)}
+          >
             <:col :let={event} label="Type">
               <.dm_badge size="xs">{event.type}</.dm_badge>
             </:col>
@@ -809,7 +814,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
             <:col :let={event} label="Time">
               {Calendar.strftime(event.inserted_at, "%Y-%m-%d %H:%M:%S")}
             </:col>
-          </.dm_table>
+          </.data_grid>
         <% end %>
       <% end %>
 
@@ -822,20 +827,30 @@ defmodule SynapsisWeb.MemoryLive.Index do
             description="Checkpoints are created during agent sessions for crash recovery."
           />
         <% else %>
-          <.dm_table data={@checkpoints}>
+          <.data_grid
+            id="memory-checkpoints-grid"
+            label="Memory checkpoints"
+            data={@checkpoints}
+            row_id={&checkpoint_id/1}
+          >
             <:col :let={cp} label="Workflow">{cp.workflow}</:col>
             <:col :let={cp} label="Node">{cp.node}</:col>
             <:col :let={cp} label="Version">{cp.state_version}</:col>
-            <:col :let={cp} label="Session">{String.slice(cp.session_id, 0..7)}..</:col>
+            <:col :let={cp} label="Session" search_value={& &1.session_id}>
+              {String.slice(cp.session_id, 0..7)}..
+            </:col>
             <:col :let={cp} label="Time">
               {Calendar.strftime(cp.inserted_at, "%Y-%m-%d %H:%M:%S")}
             </:col>
-          </.dm_table>
+          </.data_grid>
         <% end %>
       <% end %>
     </.settings_layout>
     """
   end
+
+  defp checkpoint_id(cp),
+    do: Enum.join([cp.session_id, cp.workflow, cp.node, cp.state_version], ":")
 
   defp kind_color("fact"), do: "info"
   defp kind_color("decision"), do: "primary"

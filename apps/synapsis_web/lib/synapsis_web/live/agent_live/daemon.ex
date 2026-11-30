@@ -249,8 +249,13 @@ defmodule SynapsisWeb.AgentLive.Daemon do
           <:title><span class="text-sm font-semibold">Recent runs</span></:title>
           <p :if={@runs == []} class="p-4 text-sm text-on-surface-variant">No durable runs yet.</p>
           <div :if={@runs != []} class="overflow-x-auto">
-            <.dm_table data={@runs} compact zebra hover>
-              <:col :let={run} label="Run" class="font-mono text-xs">
+            <.data_grid
+              id="daemon-runs-grid"
+              label="Recent runs"
+              data={@runs}
+              row_id={&field(&1, :id)}
+            >
+              <:col :let={run} label="Run" search_value={&field(&1, :id)} class="font-mono text-xs">
                 {bounded(field(run, :id), 16)}
               </:col>
               <:col :let={run} label="Kind / status">
@@ -261,17 +266,27 @@ defmodule SynapsisWeb.AgentLive.Daemon do
                   </.dm_badge>
                 </div>
               </:col>
-              <:col :let={run} label="Prompt" class="min-w-56 text-xs">
+              <:col
+                :let={run}
+                label="Prompt"
+                width={240}
+                class="min-w-56 text-xs"
+              >
                 {bounded(field(run, :prompt), 120)}
               </:col>
-              <:col :let={run} label="Times" class="min-w-44 text-xs text-on-surface-variant">
+              <:col
+                :let={run}
+                label="Times"
+                width={185}
+                class="min-w-44 text-xs text-on-surface-variant"
+              >
                 <p>{format_time(field(run, :started_at) || field(run, :inserted_at))}</p>
                 <p>{format_time(field(run, :finished_at))}</p>
               </:col>
-              <:col :let={run} label="Result / error" class="min-w-52 text-xs">
+              <:col :let={run} label="Result / error" width={224} class="min-w-52 text-xs">
                 <span class={field(run, :error) && "text-error"}>{run_result(run)}</span>
               </:col>
-            </.dm_table>
+            </.data_grid>
           </div>
         </.dm_card>
 

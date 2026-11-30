@@ -54,8 +54,7 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
 
     assert has_element?(
              view,
-             "button[command='show-modal'][commandfor='skill-sources-modal']",
-             "Remote skill sources"
+             "#skill-actions button[command='show-modal'][commandfor='skill-sources-modal'][aria-label='Remote skill sources'] svg"
            )
 
     refute has_element?(view, "dialog#skill-sources-modal[open]")
@@ -272,9 +271,10 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       render_async(view)
       assert has_element?(view, "h1", "Skills")
 
-      assert has_element?(
+      assert grid_has_element?(
                view,
-               "#skills-table a[href='/settings/skills/#{skill.id}']",
+               "skills-table",
+               "a[href='/settings/skills/#{skill.id}']",
                skill.name
              )
 
@@ -301,11 +301,18 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       {:ok, view, _} = live(conn, ~p"/settings/skills")
       render_async(view)
 
-      assert has_element?(view, "table#skills-table tr", local.name)
-      assert has_element?(view, "table#skills-table tr", remote.name)
-      assert has_element?(view, "table#skills-table tr [data-label='Source']", provider.name)
-      refute has_element?(view, "#skills-table [data-label='Source']", source.name)
-      assert has_element?(view, "#skills-table [data-label='Scope'] .badge", "global")
+      assert grid_has_element?(view, "skills-table", "[data-grid-row]", local.name)
+      assert grid_has_element?(view, "skills-table", "[data-grid-row]", remote.name)
+
+      assert grid_has_element?(
+               view,
+               "skills-table",
+               "[data-grid-row] [data-label='Source']",
+               provider.name
+             )
+
+      refute grid_has_element?(view, "skills-table", "[data-label='Source']", source.name)
+      assert grid_has_element?(view, "skills-table", "[data-label='Scope'] .badge", "global")
       refute has_element?(view, "form[phx-submit='create_skill']")
       refute has_element?(view, "button[phx-click='delete_skill']")
     end
@@ -319,15 +326,21 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       render_async(view)
       popover_id = "skill-description-#{skill.id}"
 
-      refute has_element?(view, "#skills-table [data-label='Name']", description)
+      refute grid_has_element?(view, "skills-table", "[data-label='Name']", description)
 
-      assert has_element?(
+      assert grid_has_element?(
                view,
-               "#skills-table [data-label='Description'].w-64 button.w-64.truncate[commandfor='#{popover_id}']",
+               "skills-table",
+               "[data-label='Description'] button.w-64.truncate[commandfor='#{popover_id}']",
                description
              )
 
-      assert has_element?(view, "##{popover_id}[popover='auto']", description)
+      assert grid_has_element?(
+               view,
+               "skills-table",
+               "##{popover_id}[popover='auto']",
+               description
+             )
     end
 
     @tag :tmp_dir
@@ -336,26 +349,31 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       File.mkdir_p!(Path.join(root, "manual"))
       File.write!(Path.join([root, "manual", "SKILL.md"]), manual)
 
-      for name <- ["manual", "missing"] do
-        {:ok, _} =
-          Skills.create(%{name: name, config_overrides: %{"source" => "local", "root" => root}})
-      end
+      [manual, missing] =
+        for name <- ["manual", "missing"] do
+          {:ok, skill} =
+            Skills.create(%{name: name, config_overrides: %{"source" => "local", "root" => root}})
+
+          skill
+        end
 
       {:ok, view, _} = live(conn, ~p"/settings/skills")
       render_async(view)
 
-      badge = "[title='disable-model-invocation: true']"
+      badge = "[data-label='disable-model-invocation'] [title='disable-model-invocation: true']"
 
-      assert has_element?(
+      assert grid_has_element?(
                view,
-               "#skills-table tr:has(input[aria-label='Select manual']) #{badge}"
+               "skills-table",
+               "[data-grid-row='#{manual.id}'] #{badge}"
              )
 
-      assert has_element?(view, "#skills-table tr", "missing")
+      assert grid_has_element?(view, "skills-table", "[data-grid-row]", "missing")
 
-      refute has_element?(
+      refute grid_has_element?(
                view,
-               "#skills-table tr:has(input[aria-label='Select missing']) #{badge}"
+               "skills-table",
+               "[data-grid-row='#{missing.id}'] #{badge}"
              )
     end
 
@@ -380,19 +398,23 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
 
       {:ok, view, _} = live(conn, ~p"/settings/skills")
       render_async(view)
-      badge = "[title='disable-model-invocation: true']"
+      badge = "[data-label='disable-model-invocation'] [title='disable-model-invocation: true']"
+
+      ids = Map.new(Skills.list(), &{&1.name, &1.id})
 
       for name <- ["local-manual", "remote-manual"] do
-        assert has_element?(
+        assert grid_has_element?(
                  view,
-                 "#skills-table tr:has(input[aria-label='Select #{name}']) #{badge}"
+                 "skills-table",
+                 "[data-grid-row='#{ids[name]}'] #{badge}"
                )
       end
 
       for name <- ["automatic", "hidden"] do
-        refute has_element?(
+        refute grid_has_element?(
                  view,
-                 "#skills-table tr:has(input[aria-label='Select #{name}']) #{badge}"
+                 "skills-table",
+                 "[data-grid-row='#{ids[name]}'] #{badge}"
                )
       end
     end
@@ -409,25 +431,36 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
 
       {:ok, view, _} = live(conn, ~p"/settings/skills")
       render_async(view)
-      button = "#skills-table button[phx-click='set_skill_enabled'][phx-value-id='#{skill.id}']"
+      button = "button[phx-click='set_skill_enabled'][phx-value-id='#{skill.id}']"
 
-      assert has_element?(view, "#{button}[aria-label='Disable remote-status'] svg")
-      assert has_element?(view, "#skill-status-#{skill.id}-tooltip[role='tooltip']", "Disable")
-      view |> element("#{button}[aria-label='Disable remote-status']") |> render_click()
+      assert grid_has_element?(
+               view,
+               "skills-table",
+               "#{button}[aria-label='Disable remote-status'] svg"
+             )
+
+      assert grid_has_element?(
+               view,
+               "skills-table",
+               "#skill-status-#{skill.id}-tooltip[role='tooltip']",
+               "Disable"
+             )
+
+      grid_click(view, "skills-table", "#{button}[aria-label='Disable remote-status']")
       render_async(view)
-      assert has_element?(view, "#skills-table [data-label='Status'] .badge", "Disabled")
+      assert grid_has_element?(view, "skills-table", "[data-label='Status'] .badge", "Disabled")
       assert %{enabled: false, config_overrides: config} = Skills.get(skill.id)
       assert config == skill.config_overrides
       assert [] = Skills.list_skills_for_agent_name(agent.name)
 
-      view |> element("#{button}[aria-label='Enable remote-status']") |> render_click()
+      grid_click(view, "skills-table", "#{button}[aria-label='Enable remote-status']")
       render_async(view)
-      assert has_element?(view, "#skills-table [data-label='Status'] .badge", "Enabled")
+      assert grid_has_element?(view, "skills-table", "[data-label='Status'] .badge", "Enabled")
       assert [%{id: id, enabled: true}] = Skills.list_skills_for_agent_name(agent.name)
       assert id == skill.id
     end
 
-    test "bulk status changes affect only checked skills and support selecting all", %{conn: conn} do
+    test "bulk status changes affect only selected skill IDs", %{conn: conn} do
       {:ok, first} = Skills.create(%{name: "first-selected"})
       {:ok, second} = Skills.create(%{name: "second-selected"})
       {:ok, other} = Skills.create(%{name: "not-selected"})
@@ -435,19 +468,10 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       {:ok, view, _} = live(conn, ~p"/settings/skills")
       render_async(view)
 
-      for skill <- [first, second] do
-        view |> element("input[aria-label='Select #{skill.name}']") |> render_click()
-      end
-
-      assert has_element?(
-               view,
-               "#skills-table thead th:first-child #skills-select-all[aria-checked='mixed']"
-             )
-
-      assert has_element?(view, "[role='status']", "2 selected")
+      render_hook(view, "select_skills", %{"ids" => [first.id, second.id, "missing"]})
 
       view
-      |> element("button[phx-click='bulk_skill_status']", "Disable selected")
+      |> element("#skill-actions button[aria-label='Disable selected skills']")
       |> render_click()
 
       render_async(view)
@@ -456,52 +480,50 @@ defmodule SynapsisWeb.SkillLive.IndexTest do
       refute Skills.get(second.id).enabled
       assert Skills.get(other.id).enabled
 
-      view |> element("#skills-select-all") |> render_click()
-      assert has_element?(view, "#skills-select-all[aria-checked='true'][checked]")
-      assert has_element?(view, "[role='status']", "3 selected")
+      render_hook(view, "select_skills", %{"ids" => [first.id, second.id, other.id]})
 
       view
-      |> element("button[phx-click='bulk_skill_status']", "Enable selected")
+      |> element("#skill-actions button[aria-label='Enable selected skills']")
       |> render_click()
 
       render_async(view)
 
       assert Enum.all?([first, second, other], &Skills.get(&1.id).enabled)
 
-      view |> element("#skills-select-all") |> render_click()
-      assert has_element?(view, "#skills-select-all[aria-checked='false']:not([checked])")
-      refute has_element?(view, "[phx-click='bulk_skill_status']")
+      render_hook(view, "select_skills", %{"ids" => []})
+
+      refute has_element?(
+               view,
+               "#skill-actions button[phx-click='bulk_skill_status']:not([disabled])"
+             )
     end
 
-    test "loads skills in batches and selects skills beyond the visible rows", %{conn: conn} do
-      for index <- 1..61 do
-        {:ok, _} = Skills.create(%{name: "batch-skill-#{index}"})
-      end
+    test "renders all skills for client paging and applies bulk changes only to submitted IDs", %{
+      conn: conn
+    } do
+      skills =
+        for index <- 1..31 do
+          {:ok, skill} = Skills.create(%{name: "batch-skill-#{index}"})
+          skill
+        end
 
       {:ok, view, _} = live(conn, ~p"/settings/skills")
       render_async(view)
 
-      rows = "#skills-table tbody tr"
-      more = "button[phx-click='show_more_skills']"
-      assert has_element?(view, "#{rows}:nth-child(30)")
-      refute has_element?(view, "#{rows}:nth-child(31)")
-
-      view |> element("#skills-select-all") |> render_click()
-      assert has_element?(view, "[role='status']", "61 selected")
-
-      view |> element(more, "Show more skills") |> render_click()
-      assert has_element?(view, "#{rows}:nth-child(60) input[checked]")
-      refute has_element?(view, "#{rows}:nth-child(61)")
-
-      view |> element(more, "Show more skills") |> render_click()
-      assert has_element?(view, "#{rows}:nth-child(61) input[checked]")
-
-      refute has_element?(
+      assert has_element?(
                view,
-               "#{rows} input[phx-click='toggle_skill_selection']:not([checked])"
+               "#skills-table[data-grid-page-size='30'][data-grid-selection-event='select_skills']"
              )
 
-      refute has_element?(view, more)
+      assert grid_has_element?(view, "skills-table", "[data-grid-row]:nth-of-type(32)")
+
+      {selected, [remaining]} = Enum.split(skills, 30)
+      render_hook(view, "select_skills", %{"ids" => Enum.map(selected, & &1.id)})
+      render_click(view, "bulk_skill_status", %{"enabled" => "false"})
+      render_async(view)
+
+      assert Enum.all?(selected, &(Skills.get(&1.id).enabled == false))
+      assert Skills.get(remaining.id).enabled
     end
 
     test "heading displays Skills", %{conn: conn} do

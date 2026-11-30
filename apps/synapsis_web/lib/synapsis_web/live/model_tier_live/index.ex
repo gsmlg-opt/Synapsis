@@ -32,6 +32,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
         providers: providers,
         provider_id: provider_id,
         show_model_form: false,
+        show_bulk_context: false,
         editing_id: nil,
         model_values: new_values(provider_id),
         model_errors: [],
@@ -115,33 +116,24 @@ defmodule SynapsisWeb.ModelTierLive.Index do
 
   def handle_event("cancel_edit", _params, socket), do: {:noreply, reset_editor(socket)}
 
-  def handle_event("toggle_model", %{"id" => id}, socket) do
-    selected = socket.assigns.selected_ids
-
-    selected =
-      cond do
-        not Enum.any?(socket.assigns.models, &(&1.id == id)) -> selected
-        MapSet.member?(selected, id) -> MapSet.delete(selected, id)
-        true -> MapSet.put(selected, id)
-      end
-
-    {:noreply, assign(socket, selected_ids: selected)}
+  def handle_event("select_models", %{"ids" => ids}, socket) when is_list(ids) do
+    current_ids = MapSet.new(socket.assigns.models, & &1.id)
+    {:noreply, assign(socket, :selected_ids, MapSet.intersection(current_ids, MapSet.new(ids)))}
   end
 
-  def handle_event("toggle_all_models", _params, socket) do
-    ids = MapSet.new(socket.assigns.models, & &1.id)
-    selected = if ids == socket.assigns.selected_ids, do: MapSet.new(), else: ids
-    {:noreply, assign(socket, selected_ids: selected)}
+  def handle_event("open_bulk_context", _params, socket) do
+    {:noreply, assign(socket, :show_bulk_context, MapSet.size(socket.assigns.selected_ids) > 0)}
   end
 
-  def handle_event("clear_selection", _params, socket) do
-    {:noreply, assign(socket, selected_ids: MapSet.new())}
-  end
+  def handle_event("close_bulk_context", _params, socket),
+    do: {:noreply, assign(socket, :show_bulk_context, false)}
 
   def handle_event("bulk_context", %{"context_window" => context}, socket) do
     if Enum.any?(@context_presets, fn {value, _} -> value == context end) do
       {:noreply,
-       bulk_operation(socket, &Models.update(&1, %{context_window: context}), "Updated")}
+       socket
+       |> bulk_operation(&Models.update(&1, %{context_window: context}), "Updated")
+       |> assign(:show_bulk_context, false)}
     else
       {:noreply, put_flash(socket, :error, "Select a context window preset")}
     end
@@ -459,31 +451,87 @@ defmodule SynapsisWeb.ModelTierLive.Index do
         </:body>
       </.dm_modal>
       <.dm_card variant="bordered" class="mb-6">
-        <:title>Configured Models</:title>
+        <:title>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span>Configured Models</span>
+            <div id="model-bulk-actions" class="flex items-center gap-2">
+              <.dm_tooltip :let={attrs} id="model-bulk-context" content="Set context window">
+                <.dm_btn
+                  {attrs}
+                  type="button"
+                  shape="circle"
+                  variant="outline"
+                  aria-label="Set context window for selected models"
+                  phx-click="open_bulk_context"
+                  disabled={@selected_count == 0}
+                >
+                  <.dm_mdi name="tune" class="size-4" />
+                </.dm_btn>
+              </.dm_tooltip>
+              <.dm_tooltip :let={attrs} id="model-bulk-enable" content="Enable selected models">
+                <.dm_btn
+                  {attrs}
+                  type="button"
+                  shape="circle"
+                  variant="outline"
+                  aria-label="Enable selected models"
+                  phx-click="bulk_status"
+                  phx-value-enabled="true"
+                  disabled={@selected_count == 0}
+                >
+                  <.dm_mdi name="play" class="size-4" />
+                </.dm_btn>
+              </.dm_tooltip>
+              <.dm_tooltip :let={attrs} id="model-bulk-disable" content="Disable selected models">
+                <.dm_btn
+                  {attrs}
+                  type="button"
+                  shape="circle"
+                  variant="outline"
+                  aria-label="Disable selected models"
+                  phx-click="bulk_status"
+                  phx-value-enabled="false"
+                  disabled={@selected_count == 0}
+                >
+                  <.dm_mdi name="pause" class="size-4" />
+                </.dm_btn>
+              </.dm_tooltip>
+              <.dm_tooltip :let={attrs} id="model-bulk-remove" content="Delete selected models">
+                <.dm_btn
+                  {attrs}
+                  id="delete-selected-models"
+                  type="button"
+                  shape="circle"
+                  variant="error"
+                  aria-label="Delete selected models"
+                  phx-click="bulk_delete"
+                  confirm={ "Delete #{@selected_count} selected models?"}
+                  confirm_text="Delete"
+                  disabled={@selected_count == 0}
+                >
+                  <.dm_mdi name="delete" class="size-4" />
+                </.dm_btn>
+              </.dm_tooltip>
+            </div>
+          </div>
+        </:title>
         <p :if={@models == []} class="text-on-surface-variant text-sm">No configured models.</p>
-        <div :if={@models != []} class="flex flex-wrap items-center gap-3 mb-4">
-          <.dm_checkbox
-            name="all_models"
-            label="Select all"
-            hidden_input={false}
-            checked={@selected_count == length(@models)}
-            indeterminate={@selected_count > 0 and @selected_count < length(@models)}
-            phx-click="toggle_all_models"
-          />
-          <span id="model-selection-count" class="text-sm" aria-live="polite">{@selected_count} selected</span>
-          <.dm_btn :if={@selected_count > 0} variant="ghost" size="xs" phx-click="clear_selection">
-            Clear selection
-          </.dm_btn>
-        </div>
-        <div :if={@selected_count > 0} class="flex flex-wrap items-end gap-3 mb-4">
-          <.react_form
-            for={%{}}
-            id="bulk-context-form"
-            values={%{"context_window" => "256000"}}
-            draft={react_form_draft(assigns, "bulk-context-form")}
-            phx-submit="bulk_context"
-          >
-            <div class="flex flex-wrap items-end gap-2">
+        <.dm_modal
+          :if={@show_bulk_context}
+          id="bulk-context-modal"
+          size="sm"
+          phx-hook="MCPFormModal"
+          data-close-event="close_bulk_context"
+        >
+          <:title>Set context window</:title>
+          <:body>
+            <.react_form
+              for={%{}}
+              id="bulk-context-form"
+              values={%{"context_window" => "256000"}}
+              draft={react_form_draft(assigns, "bulk-context-form")}
+              phx-submit="bulk_context"
+            >
               <.dm_select
                 id="bulk-context-window"
                 name="context_window"
@@ -491,36 +539,24 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                 value="256000"
                 options={@context_presets}
               />
-              <.dm_btn type="submit" variant="secondary" size="sm">Apply to selected</.dm_btn>
-            </div>
-          </.react_form>
-          <.dm_btn variant="ghost" size="sm" phx-click="bulk_status" phx-value-enabled="true">
-            Enable selected
-          </.dm_btn>
-          <.dm_btn variant="ghost" size="sm" phx-click="bulk_status" phx-value-enabled="false">
-            Disable selected
-          </.dm_btn>
-          <.dm_btn
-            variant="error"
-            size="sm"
-            phx-click="bulk_delete"
-            confirm={"Delete #{@selected_count} selected models?"}
-          >
-            Delete selected
-          </.dm_btn>
-        </div>
+              <:actions>
+                <.dm_btn type="button" variant="ghost" phx-click="close_bulk_context">Cancel</.dm_btn>
+                <.dm_btn type="submit" variant="primary" disabled={@selected_count == 0}>
+                  Apply to selected
+                </.dm_btn>
+              </:actions>
+            </.react_form>
+          </:body>
+        </.dm_modal>
         <div class="overflow-x-auto">
-          <.dm_table :if={@models != []} data={@models}>
-            <:col :let={model} label="Select">
-              <.dm_checkbox
-                name="model_selection"
-                hidden_input={false}
-                checked={MapSet.member?(@selected_ids, model.id)}
-                aria-label={"Select #{model.model} from #{model.provider}"}
-                phx-click="toggle_model"
-                phx-value-id={model.id}
-              />
-            </:col>
+          <.data_grid
+            :if={@models != []}
+            id="model-catalog-grid"
+            label="Configured models"
+            data={@models}
+            row_id={& &1.id}
+            selection_event="select_models"
+          >
             <:col :let={model} label="Provider">{model.provider}</:col>
             <:col :let={model} label="Model">
               <div>{model.name || model.model}</div><code class="text-xs">{model.model}</code>
@@ -533,7 +569,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                 true -> "Provider or source unavailable"
               end}
             </:col>
-            <:col :let={model} label="Actions">
+            <:col :let={model} label="Actions" searchable={false}>
               <div class="flex items-center gap-1">
                 <.dm_tooltip
                   :let={attrs}
@@ -579,7 +615,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                 </.dm_tooltip>
               </div>
             </:col>
-          </.dm_table>
+          </.data_grid>
         </div>
       </.dm_card>
       <.dm_card :if={@providers != []} variant="bordered">

@@ -100,12 +100,14 @@ defmodule SynapsisWeb.SamgitaLiveTest do
     {:ok, :new, _} = Inbox.record(@event, "device-first")
     {:ok, :new, _} = Inbox.record(@event, "device-second")
     {:ok, view, _html} = live(conn, ~p"/samgita")
-    assert has_element?(view, "#samgita-event-device-first-evt-l1", "pending")
-    assert has_element?(view, "#samgita-event-device-second-evt-l1", "pending")
+    assert has_element?(view, "[data-grid-row=\'samgita-event-device-first-evt-l1\']", "pending")
+    assert has_element?(view, "[data-grid-row=\'samgita-event-device-second-evt-l1\']", "pending")
 
-    view
-    |> element("#samgita-event-device-first-evt-l1 [phx-click='open_mark_processed']")
-    |> render_click()
+    grid_click(
+      view,
+      "samgita-events-grid",
+      "[data-grid-row='samgita-event-device-first-evt-l1'] [phx-click='open_mark_processed']"
+    )
 
     react_form_submit(view, "mark-processed-form", %{"note" => "first only"})
     render_async(view)
@@ -114,8 +116,14 @@ defmodule SynapsisWeb.SamgitaLiveTest do
              Inbox.get("evt-l1", "device-first")
 
     assert {:ok, %{"processing_status" => "pending"}} = Inbox.get("evt-l1", "device-second")
-    assert has_element?(view, "#samgita-event-device-first-evt-l1", "completed")
-    assert has_element?(view, "#samgita-event-device-second-evt-l1", "pending")
+
+    assert has_element?(
+             view,
+             "[data-grid-row=\'samgita-event-device-first-evt-l1\']",
+             "completed"
+           )
+
+    assert has_element?(view, "[data-grid-row=\'samgita-event-device-second-evt-l1\']", "pending")
   end
 
   test "task view accepts updates only from its selected identity", %{conn: conn} do
@@ -199,14 +207,20 @@ defmodule SynapsisWeb.SamgitaLiveTest do
     {:ok, :new, _} = Inbox.record(@event)
     {:ok, view, _html} = live(conn, ~p"/samgita")
 
-    assert has_element?(view, "#samgita-event-evt-l1", "pending")
-    render_click(element(view, "[phx-click='open_mark_processed'][phx-value-id='evt-l1']"))
+    assert has_element?(view, "[data-grid-row=\'samgita-event-evt-l1\']", "pending")
+
+    grid_click(
+      view,
+      "samgita-events-grid",
+      "[phx-click='open_mark_processed'][phx-value-id='evt-l1']"
+    )
+
     react_form_submit(view, "mark-processed-form", %{"note" => "seen"})
     render_async(view)
 
     assert {:ok, %{"processing_status" => "completed", "note" => "seen"}} = Inbox.get("evt-l1")
     assert render(view) =~ "not reported to Samgita: not_connected"
-    assert has_element?(view, "#samgita-event-evt-l1", "completed")
+    assert has_element?(view, "[data-grid-row=\'samgita-event-evt-l1\']", "completed")
   end
 
   test "a new delivery appears without reloading", %{conn: conn} do

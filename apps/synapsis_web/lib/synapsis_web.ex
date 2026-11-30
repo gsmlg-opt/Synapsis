@@ -46,6 +46,7 @@ defmodule SynapsisWeb do
 
       import SynapsisWeb.ReactForms
       import SynapsisWeb.CoreComponents
+      import SynapsisWeb.DataGrid
 
       alias Phoenix.LiveView.JS
 

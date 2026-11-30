@@ -26,7 +26,7 @@ defmodule SynapsisWeb.SkillLive.AssignmentsTest do
 
     {:ok, index, _} = live(conn, ~p"/settings/skills")
     render_async(index)
-    assert has_element?(index, "#skills-table [data-label='Source']", source.name)
+    assert grid_has_element?(index, "skills-table", "[data-label='Source']", source.name)
     {:ok, view, _} = live(conn, ~p"/settings/skills/#{skill.id}")
     render_async(view)
 
@@ -48,22 +48,22 @@ defmodule SynapsisWeb.SkillLive.AssignmentsTest do
 
     {:ok, view, _} = live(conn, ~p"/settings/skills")
     render_async(view)
-    button = "#skills-table button[phx-click='set_skill_enabled'][phx-value-id='#{skill.id}']"
+    button = "button[phx-click='set_skill_enabled'][phx-value-id='#{skill.id}']"
 
     for agent <- [first, second] do
       assert Enum.any?(Skills.list_skills_for_agent(agent), &(&1.id == skill.id))
     end
 
-    view |> element(button) |> render_click()
+    grid_click(view, "skills-table", button)
     render_async(view)
     assert %{enabled: false} = Skills.get(skill.id)
-    assert has_element?(view, "#{button}[aria-label='Enable shared-review']")
+    assert grid_has_element?(view, "skills-table", "#{button}[aria-label='Enable shared-review']")
 
     for agent <- [first, second] do
       refute Enum.any?(Skills.list_skills_for_agent(agent), &(&1.id == skill.id))
     end
 
-    view |> element(button) |> render_click()
+    grid_click(view, "skills-table", button)
     assert %{enabled: true} = Skills.get(skill.id)
 
     for agent <- [first, second] do

@@ -477,18 +477,24 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       assert html =~ "Toolsets"
       assert has_element?(view, "[data-testid='agent-layout'] #toolsets-table")
 
-      assert has_element?(view, "#toolsets-table th", "Tools")
-      assert has_element?(view, "#toolsets-table td[data-label='Name']", "readers")
-      assert has_element?(view, "#toolsets-table td[data-label='Version']", "Legacy v0")
-      assert has_element?(view, "#toolsets-table td[data-label='Tools']", "1")
-      assert has_element?(view, "#toolsets-table td[data-label='Tools']", "0")
+      assert has_element?(view, "#toolsets-table [data-grid-columns] [data-label='Tools']")
+      assert grid_has_element?(view, "toolsets-table", "[data-label='Name']", "readers")
+      assert grid_has_element?(view, "toolsets-table", "[data-label='Version']", "Legacy v0")
+      assert grid_has_element?(view, "toolsets-table", "[data-label='Tools']", "1")
+      assert grid_has_element?(view, "toolsets-table", "[data-label='Tools']", "0")
 
-      assert has_element?(
+      assert grid_has_element?(
                view,
-               ~s(#toolsets-table a[href="/agent/toolsets/#{toolset.id}/edit"][aria-label="Edit toolset readers"])
+               "toolsets-table",
+               ~s(a[href="/agent/toolsets/#{toolset.id}/edit"][aria-label="Edit toolset readers"])
              )
 
-      assert has_element?(view, ~s(#toolsets-table button[aria-label="Remove toolset readers"]))
+      assert grid_has_element?(
+               view,
+               "toolsets-table",
+               ~s(button[aria-label="Remove toolset readers"])
+             )
+
       refute html =~ "file_read"
     end
 
@@ -500,8 +506,8 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
       raw = saved_retired_toolset(1, [selected, removed, "synapsis::read", selected])
       {:ok, view, html} = live(conn, ~p"/agent/toolsets")
 
-      assert has_element?(view, "#toolsets-table td[data-label='Version']", "Native v1")
-      assert has_element?(view, "#toolsets-table td[data-label='Tools']", "3")
+      assert grid_has_element?(view, "toolsets-table", "[data-label='Version']", "Native v1")
+      assert grid_has_element?(view, "toolsets-table", "[data-label='Tools']", "3")
       refute html =~ "agent-note::get_note"
       refute html =~ "other::read"
       refute html =~ "synapsis::read"
@@ -656,9 +662,11 @@ defmodule SynapsisWeb.AgentLive.ToolsetsTest do
 
       {:ok, view, _html} = live(conn, ~p"/agent/toolsets")
 
-      view
-      |> element(~s(button[phx-click="delete_toolset"][phx-value-id="#{toolset.id}"]))
-      |> render_click()
+      grid_click(
+        view,
+        "toolsets-table",
+        ~s(button[phx-click="delete_toolset"][phx-value-id="#{toolset.id}"])
+      )
 
       refute Toolsets.get(toolset.id)
     end

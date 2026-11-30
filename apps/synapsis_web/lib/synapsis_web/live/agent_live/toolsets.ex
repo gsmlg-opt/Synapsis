@@ -197,7 +197,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
         />
 
         <div :if={@live_action == :index && @toolsets != []} class="overflow-x-auto">
-          <.dm_table id="toolsets-table" data={@toolsets} compact hover>
+          <.data_grid id="toolsets-table" label="Toolsets" data={@toolsets} row_id={& &1.id}>
             <:col :let={toolset} label="Name">
               <span class="font-semibold break-words">{toolset.name}</span>
               <.dm_badge :if={toolset.is_builtin} variant="primary" size="sm">built-in</.dm_badge>
@@ -214,7 +214,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
             <:col :let={toolset} label="Tools" class="tabular-nums">
               {length(Enum.uniq(toolset.tool_names || []))}
             </:col>
-            <:col :let={toolset} label="Actions">
+            <:col :let={toolset} label="Actions" searchable={false}>
               <div class="flex items-center gap-1">
                 <.dm_tooltip
                   :let={attrs}
@@ -258,7 +258,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
                 </.dm_tooltip>
               </div>
             </:col>
-          </.dm_table>
+          </.data_grid>
         </div>
 
         <.empty_state

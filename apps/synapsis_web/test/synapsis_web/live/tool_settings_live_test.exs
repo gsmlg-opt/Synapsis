@@ -87,7 +87,12 @@ defmodule SynapsisWeb.ToolSettingsLiveTest do
     assert toolset.tool_names == ["synapsis::file_read"]
 
     {:ok, settings, _html} = live(conn, ~p"/settings/tools")
-    assert has_element?(settings, "a[href='/settings/tools/#{toolset.id}/edit']")
+
+    assert grid_has_element?(
+             settings,
+             "toolsets-table",
+             "a[href='/settings/tools/#{toolset.id}/edit']"
+           )
 
     {:ok, editor, _html} = live(conn, ~p"/settings/tools/#{toolset.id}/edit")
 

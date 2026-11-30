@@ -46,12 +46,12 @@ defmodule SynapsisWeb.ProviderCleanupLiveTest do
     skill = remote_skill(provider)
     {:ok, view, _} = live(conn, ~p"/settings/skills")
     render_async(view)
-    assert has_element?(view, "a[href='/settings/skills/#{skill.id}']")
+    assert grid_has_element?(view, "skills-table", "a[href='/settings/skills/#{skill.id}']")
 
     assert {:ok, _} = Providers.delete(provider.id)
 
     render_async(view)
-    refute has_element?(view, "a[href='/settings/skills/#{skill.id}']")
+    refute grid_has_element?(view, "skills-table", "a[href='/settings/skills/#{skill.id}']")
   end
 
   test "an open skill detail redirects when its provider deletes the skill", %{

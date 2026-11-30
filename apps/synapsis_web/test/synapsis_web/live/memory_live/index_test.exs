@@ -43,9 +43,16 @@ defmodule SynapsisWeb.MemoryLive.IndexTest do
     for nav <- ["settings-sidebar", "settings-mobile-nav"] do
       assert has_element?(
                view,
-               "[data-testid='#{nav}'] a[href='/settings/memory'][aria-current='page']"
+               "[data-testid='#{nav}'] a[href='/settings'][aria-current='page']",
+               "General"
              )
     end
+
+    assert has_element?(
+             view,
+             "[data-testid='general-settings-nav'] a[href='/settings/memory'][aria-current='page']",
+             "Memory"
+           )
   end
 
   test "reads configured agent workspace Markdown with line numbers and rejects arbitrary roots",

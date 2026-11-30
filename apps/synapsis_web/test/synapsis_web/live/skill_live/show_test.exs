@@ -25,11 +25,14 @@ defmodule SynapsisWeb.SkillLive.ShowTest do
     {:ok, index, _html} = live(conn, ~p"/settings/skills")
     render_async(index)
 
-    {:ok, view, _html} =
-      index
-      |> element("#skills-table a[href='/settings/skills/#{skill.id}']", skill.name)
-      |> render_click()
-      |> follow_redirect(conn, ~p"/settings/skills/#{skill.id}")
+    assert grid_has_element?(
+             index,
+             "skills-table",
+             "a[href='/settings/skills/#{skill.id}']",
+             skill.name
+           )
+
+    {:ok, view, _html} = live(conn, ~p"/settings/skills/#{skill.id}")
 
     render_async(view)
 

@@ -4,6 +4,7 @@ import { LiveSocket } from 'phoenix_live_view'
 import { VoiceControls } from './voice/hook'
 import { VoiceAudioTest } from './voice/settings-audio'
 import { AgentPortraitEditor } from './agent-portrait-editor'
+import { SynapsisDataGrid } from './data-grid'
 import '@duskmoon-dev/el-alert/register'
 import '@duskmoon-dev/el-chat/register'
 import '@duskmoon-dev/el-markdown/register'
@@ -114,12 +115,6 @@ const ThemeSwitcher = {
   }
 }
 
-function syncSkillTableSelection(this: { el: HTMLInputElement }) {
-  this.el.indeterminate = this.el.getAttribute('aria-checked') === 'mixed'
-}
-
-const SkillTableSelection = { mounted: syncSkillTableSelection, updated: syncSkillTableSelection }
-
 const csrfToken = document.querySelector("meta[name='csrf-token']")?.getAttribute('content') || ''
 
 // Clear any previously memorized Phoenix longpoll fallback decision.
@@ -136,10 +131,10 @@ const liveSocket = new LiveSocket('/live', Socket, {
     ...DuskmoonHooks,
     WebComponentHook,
     ThemeSwitcher,
-    SkillTableSelection,
     VoiceControls,
     VoiceAudioTest,
     AgentPortraitEditor,
+    SynapsisDataGrid,
     ...Hooks,
     DuskmoonReactForm: createSynapsisReactFormHook(DuskmoonReactForm),
     SynapsisReactChat: createSynapsisReactChat(createDuskmoonReactChat)

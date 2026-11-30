@@ -5,8 +5,6 @@ defmodule SynapsisWeb.SkillLive.Index do
   alias Synapsis.{Providers, SkillCatalog, SkillPreview, Skills}
   alias Synapsis.Backplane.{Connection, ProviderSource}
 
-  @batch_size 30
-
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket), do: Providers.subscribe()
@@ -16,7 +14,6 @@ defmodule SynapsisWeb.SkillLive.Index do
      |> assign(
        page_title: "Skills",
        selected_skill_ids: MapSet.new(),
-       visible_skill_count: @batch_size,
        source_feedback: nil,
        syncing_source: nil
      )
@@ -24,32 +21,8 @@ defmodule SynapsisWeb.SkillLive.Index do
   end
 
   @impl true
-  def handle_event("show_more_skills", _params, socket) do
-    {:noreply, update(socket, :visible_skill_count, &(&1 + @batch_size))}
-  end
-
-  def handle_event("toggle_skill_selection", %{"id" => id}, socket) do
-    current = current_skill_ids(socket)
-    selected = MapSet.intersection(socket.assigns.selected_skill_ids, current)
-
-    selected =
-      cond do
-        MapSet.member?(selected, id) -> MapSet.delete(selected, id)
-        MapSet.member?(current, id) -> MapSet.put(selected, id)
-        true -> selected
-      end
-
-    {:noreply, assign(socket, :selected_skill_ids, selected)}
-  end
-
-  def handle_event("toggle_all_skills", _params, socket) do
-    current = current_skill_ids(socket)
-
-    selected =
-      if MapSet.subset?(current, socket.assigns.selected_skill_ids),
-        do: MapSet.new(),
-        else: current
-
+  def handle_event("select_skills", %{"ids" => ids}, socket) when is_list(ids) do
+    selected = MapSet.intersection(current_skill_ids(socket), MapSet.new(ids))
     {:noreply, assign(socket, :selected_skill_ids, selected)}
   end
 
@@ -266,6 +239,17 @@ defmodule SynapsisWeb.SkillLive.Index do
 
   @impl true
   def render(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :bulk_enabled?,
+        assigns.catalog.ok? and
+          Enum.any?(
+            assigns.catalog.result.skills,
+            &MapSet.member?(assigns.selected_skill_ids, &1.id)
+          )
+      )
+
     ~H"""
     <.settings_layout current_path="/settings/skills">
       <.breadcrumb class="mb-4">
@@ -275,14 +259,50 @@ defmodule SynapsisWeb.SkillLive.Index do
 
       <div class="flex flex-wrap justify-between items-center gap-3 mb-6">
         <h1 class="text-2xl font-bold">Skills</h1>
-        <.dm_btn
-          type="button"
-          command="show-modal"
-          commandfor="skill-sources-modal"
-          disabled={!@catalog.ok?}
-        >
-          Remote skill sources
-        </.dm_btn>
+        <div id="skill-actions" class="flex items-center gap-2">
+          <.dm_tooltip :let={attrs} id="skills-enable-selected" content="Enable selected skills">
+            <.dm_btn
+              {attrs}
+              type="button"
+              shape="circle"
+              variant="outline"
+              aria-label="Enable selected skills"
+              phx-click="bulk_skill_status"
+              phx-value-enabled="true"
+              disabled={!@bulk_enabled?}
+            >
+              <.dm_mdi name="play" class="size-4" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <.dm_tooltip :let={attrs} id="skills-disable-selected" content="Disable selected skills">
+            <.dm_btn
+              {attrs}
+              type="button"
+              shape="circle"
+              variant="outline"
+              aria-label="Disable selected skills"
+              phx-click="bulk_skill_status"
+              phx-value-enabled="false"
+              disabled={!@bulk_enabled?}
+            >
+              <.dm_mdi name="pause" class="size-4" />
+            </.dm_btn>
+          </.dm_tooltip>
+          <.dm_tooltip :let={attrs} id="skills-remote-sources" content="Remote skill sources">
+            <.dm_btn
+              {attrs}
+              type="button"
+              shape="circle"
+              variant="outline"
+              aria-label="Remote skill sources"
+              command="show-modal"
+              commandfor="skill-sources-modal"
+              disabled={!@catalog.ok?}
+            >
+              <.dm_mdi name="cloud-outline" class="size-4" />
+            </.dm_btn>
+          </.dm_tooltip>
+        </div>
       </div>
 
       <p :if={@catalog.loading && !@catalog.ok?} role="status">Loading skills…</p>
@@ -293,8 +313,6 @@ defmodule SynapsisWeb.SkillLive.Index do
       <.skills_table
         :if={@catalog.ok?}
         skills={@catalog.result.skills}
-        visible_count={@visible_skill_count}
-        selected_ids={@selected_skill_ids}
       >
         <:name :let={skill}>
           <.dm_link navigate={~p"/settings/skills/#{skill.id}"} class="font-medium">

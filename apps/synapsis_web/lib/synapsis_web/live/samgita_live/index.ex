@@ -586,47 +586,49 @@ defmodule SynapsisWeb.SamgitaLive.Index do
         <:title><span class="px-4">Events received</span></:title>
         <p :if={@events == []} class="p-4 text-sm text-on-surface-variant">No events received yet.</p>
         <div :if={@events != []} class="overflow-x-auto">
-          <table class="table table-compact w-full text-sm">
-            <thead>
-              <tr>
-                <th>Event</th><th>Type</th><th>Project</th><th>Status</th><th>Received</th><th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={entry <- @events} id={event_row_id(entry)}>
-                <td class="font-mono text-xs">
-                  {event_id(entry)}
-                  <div :if={entry["device_id"]} class="text-on-surface-variant">
-                    {entry["device_id"]}
-                  </div>
-                </td>
-                <td>{entry["event"]["type"]}</td>
-                <td class="font-mono text-xs">{entry["event"]["project_ref"]}</td>
-                <td>
-                  <.dm_badge variant={status_variant(entry["processing_status"])} size="xs" soft>
-                    {entry["processing_status"]}
-                  </.dm_badge>
-                  <span class="text-xs text-on-surface-variant ml-1">{entry["acceptance"]}</span>
-                  <div :if={entry["note"]} class="text-xs text-on-surface-variant">
-                    {entry["note"]}
-                  </div>
-                </td>
-                <td class="text-xs text-on-surface-variant">{entry["received_at"]}</td>
-                <td>
-                  <.dm_btn
-                    :if={entry["processing_status"] == "pending"}
-                    variant="ghost"
-                    size="xs"
-                    phx-click="open_mark_processed"
-                    phx-value-id={event_id(entry)}
-                    phx-value-device={entry["device_id"] || ""}
-                  >
-                    Mark processed
-                  </.dm_btn>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <.data_grid
+            id="samgita-events-grid"
+            label="Samgita events"
+            data={@events}
+            row_id={&event_row_id/1}
+          >
+            <:col :let={entry} label="Event" width={210} class="font-mono text-xs">
+              {event_id(entry)}
+              <div :if={entry["device_id"]} class="text-on-surface-variant">
+                {entry["device_id"]}
+              </div>
+            </:col>
+            <:col :let={entry} label="Type">
+              {entry["event"]["type"]}
+            </:col>
+            <:col :let={entry} label="Project" class="font-mono text-xs">
+              {entry["event"]["project_ref"]}
+            </:col>
+            <:col :let={entry} label="Status" width={220}>
+              <.dm_badge variant={status_variant(entry["processing_status"])} size="xs" soft>
+                {entry["processing_status"]}
+              </.dm_badge>
+              <span class="text-xs text-on-surface-variant ml-1">{entry["acceptance"]}</span>
+              <div :if={entry["note"]} class="text-xs text-on-surface-variant">
+                {entry["note"]}
+              </div>
+            </:col>
+            <:col :let={entry} label="Received" width={180} class="text-xs text-on-surface-variant">
+              {entry["received_at"]}
+            </:col>
+            <:col :let={entry} label="Actions" searchable={false} width={160}>
+              <.dm_btn
+                :if={entry["processing_status"] == "pending"}
+                variant="ghost"
+                size="xs"
+                phx-click="open_mark_processed"
+                phx-value-id={event_id(entry)}
+                phx-value-device={entry["device_id"] || ""}
+              >
+                Mark processed
+              </.dm_btn>
+            </:col>
+          </.data_grid>
         </div>
         <div :if={@marking} class="p-4 border-t border-outline-variant">
           <.react_form

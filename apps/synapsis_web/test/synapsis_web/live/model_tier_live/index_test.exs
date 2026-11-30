@@ -320,8 +320,14 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
       Models.create(%{provider_id: provider.id, model: "manual", context_window: 32768})
 
     {:ok, view, _} = live(conn, ~p"/settings/models")
-    assert has_element?(view, "button[aria-label='Edit model manual'] svg")
-    view |> element("button[aria-label='Edit model manual']") |> render_click()
+
+    assert grid_has_element?(
+             view,
+             "model-catalog-grid",
+             "button[aria-label='Edit model manual'] svg"
+           )
+
+    grid_click(view, "model-catalog-grid", "button[aria-label='Edit model manual']")
     assert has_element?(view, "#model-modal-title", "Edit Model")
     assert has_element?(view, "#model-modal option[value='32768'][selected]")
 
@@ -338,12 +344,13 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
     refute edited.enabled
     assert render(view) =~ "Edited"
 
-    assert has_element?(
+    assert grid_has_element?(
              view,
+             "model-catalog-grid",
              "button[aria-label='Delete model manual'][command='show-modal'] svg"
            )
 
-    view |> element("#delete-model-action-#{model.id}-confirm") |> render_click()
+    grid_click(view, "model-catalog-grid", "#delete-model-action-#{model.id}-confirm")
     assert {:error, :not_found} = Models.get(model.id)
   end
 
@@ -362,13 +369,15 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
     [first, second, unselected] = models
     {:ok, view, _} = live(conn, ~p"/settings/models")
 
-    for model <- [first, second] do
-      view
-      |> element("input[phx-click='toggle_model'][phx-value-id='#{model.id}']")
-      |> render_click()
-    end
+    assert has_element?(view, "#delete-selected-models[disabled]")
 
-    assert has_element?(view, "#model-selection-count", "2 selected")
+    refute has_element?(
+             view,
+             "#model-bulk-actions button[phx-click='bulk_status']:not([disabled])"
+           )
+
+    render_hook(view, "select_models", %{"ids" => [first.id, second.id, "missing"]})
+    view |> element("[phx-click='open_bulk_context']") |> render_click()
 
     assert has_element?(
              view,
@@ -390,14 +399,14 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
 
     view |> element("[phx-click='bulk_status'][phx-value-enabled='true']") |> render_click()
     assert {:ok, %{enabled: true}} = Models.get(first.id)
-    view |> element("[phx-click='bulk_delete']") |> render_click()
+    view |> element("#delete-selected-models-confirm") |> render_click()
     assert {:error, :not_found} = Models.get(first.id)
     assert {:error, :not_found} = Models.get(second.id)
     assert {:ok, ^unselected} = Models.get(unselected.id)
-    assert has_element?(view, "#model-selection-count", "0 selected")
+    assert has_element?(view, "#delete-selected-models[disabled]")
   end
 
-  test "selects all, clears selection and rejects invalid bulk context without writes", %{
+  test "clears grid selection and rejects invalid bulk context without writes", %{
     conn: conn,
     provider: provider
   } do
@@ -405,13 +414,18 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
       Models.create(%{provider_id: provider.id, model: "bulk", context_window: 128_000})
 
     {:ok, view, _} = live(conn, ~p"/settings/models")
-    view |> element("input[phx-click='toggle_all_models']") |> render_click()
-    assert has_element?(view, "input[phx-value-id='#{model.id}'][checked]")
+    assert has_element?(view, "#model-catalog-grid[data-grid-selection-event='select_models']")
+    assert has_element?(view, "button[phx-click='open_bulk_context'][disabled]")
+    render_hook(view, "select_models", %{"ids" => [model.id]})
+    view |> element("button[phx-click='open_bulk_context']:not([disabled])") |> render_click()
+
     react_form_submit(view, "bulk-context-form", %{"context_window" => "0"})
     assert render(view) =~ "Select a context window preset"
     assert {:ok, ^model} = Models.get(model.id)
-    view |> element("[phx-click='clear_selection']") |> render_click()
-    refute has_element?(view, "input[phx-value-id='#{model.id}'][checked]")
+    view |> element("[phx-click='close_bulk_context']") |> render_click()
+    render_hook(view, "select_models", %{"ids" => []})
+
+    assert has_element?(view, "button[phx-click='open_bulk_context'][disabled]")
     refute has_element?(view, "[data-form-id='bulk-context-form']")
     render_hook(view, "bulk_delete", %{})
     assert {:ok, ^model} = Models.get(model.id)
