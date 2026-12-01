@@ -417,27 +417,34 @@ defmodule SynapsisWeb.CoreComponents do
         {item.label}
       </.dm_link>
     </nav>
-    <aside
+    <.dm_left_menu
+      id="settings-sidebar"
+      collapsible
+      storage_key="synapsis:settings-sidebar-collapsed"
+      nav_label="Settings navigation"
+      collapse_label="Collapse settings navigation"
+      expand_label="Expand settings navigation"
+      active={@active_path}
+      size="lg"
       class={[
-        "hidden w-64 shrink-0 overflow-y-auto border-r border-outline-variant bg-secondary px-5 py-6 text-secondary-content md:block",
+        "app-left-menu hidden h-full border-r border-outline-variant bg-secondary py-6 text-secondary-content md:flex",
         @class
       ]}
       data-testid="settings-sidebar"
-      aria-label="Settings navigation"
     >
-      <.dm_left_menu active={@active_path} size="lg" class="app-left-menu">
-        <:title>Settings</:title>
-        <:menu :for={item <- @items}>
-          <.dm_link
-            navigate={item.to}
-            aria-current={if(@active_path == item.to, do: "page")}
-            class={settings_sidebar_item_class(@active_path == item.to)}
-          >
-            <.dm_mdi name={item.icon} class="w-5 h-5 shrink-0" /> {item.label}
-          </.dm_link>
-        </:menu>
-      </.dm_left_menu>
-    </aside>
+      <:title>Settings</:title>
+      <:menu :for={item <- @items}>
+        <.dm_link
+          navigate={item.to}
+          aria-current={if(@active_path == item.to, do: "page")}
+          title={item.label}
+          class={settings_sidebar_item_class(@active_path == item.to)}
+        >
+          <.dm_mdi name={item.icon} class="w-5 h-5 shrink-0" aria-hidden="true" />
+          <span data-left-menu-label>{item.label}</span>
+        </.dm_link>
+      </:menu>
+    </.dm_left_menu>
     """
   end
 

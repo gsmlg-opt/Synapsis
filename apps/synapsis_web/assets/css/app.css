@@ -237,6 +237,8 @@
   }
 
   .app-left-menu {
+    --dm-left-menu-width: 16rem;
+    padding-inline: 1.25rem;
     --color-on-surface: var(--color-secondary-content);
     --color-on-surface-variant: color-mix(
       in oklch,
@@ -248,6 +250,14 @@
   .app-left-menu .nested-menu {
     gap: 0.25rem;
     padding: 0;
+  }
+
+  .app-left-menu[data-collapsed="true"] {
+    padding-inline: 0.5rem;
+  }
+
+  .app-left-menu [data-left-menu-toggle] {
+    color: inherit;
   }
 
   .app-left-menu .nested-menu-title {

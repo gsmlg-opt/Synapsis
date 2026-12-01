@@ -30,11 +30,8 @@ defmodule SynapsisWeb.SettingsLayoutTest do
       assert has_element?(view, "[data-testid='settings-sidebar']"),
              "expected settings sidebar on #{path}"
 
-      assert has_element?(view, "aside[data-testid='settings-sidebar'].w-64.bg-secondary"),
+      assert has_element?(view, "nav[data-testid='settings-sidebar'].h-full.bg-secondary"),
              "expected settings sidebar to use the full-height left rail on #{path}"
-
-      assert has_element?(view, "[data-testid='settings-sidebar'] .app-left-menu"),
-             "expected settings sidebar to use the shared left menu styling on #{path}"
 
       assert has_element?(
                view,
@@ -61,6 +58,23 @@ defmodule SynapsisWeb.SettingsLayoutTest do
                "expected Skills menu item in #{navigation} on #{path}"
       end
     end
+  end
+
+  test "desktop settings navigation exposes the DuskMoon collapse control", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/settings")
+
+    assert has_element?(
+             view,
+             "#settings-sidebar[phx-hook='DuskmoonLeftMenu'][data-storage-key='synapsis:settings-sidebar-collapsed'] button[data-left-menu-toggle][aria-expanded='true'][aria-controls='settings-sidebar-scroll']"
+           )
+
+    assert has_element?(
+             view,
+             "#settings-sidebar-scroll a[aria-current='page'] [data-left-menu-label]",
+             "General"
+           )
+
+    refute has_element?(view, "[data-testid='settings-mobile-nav'] [data-left-menu-toggle]")
   end
 
   test "old Agent links redirect to the current pages", %{conn: conn} do
