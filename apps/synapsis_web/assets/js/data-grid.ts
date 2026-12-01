@@ -72,7 +72,6 @@ function renderGrid(hook: GridHook) {
       class: cellClass
     } = (element as HTMLElement).dataset
     const type = valueType === 'boolean' || valueType === 'enum' ? valueType : 'text'
-    // TODO(upstream): duskmoon-dev/duskmoon-web#6
     const options: string[] = filterOptions ? JSON.parse(filterOptions) : []
     return {
       id: label,
@@ -87,6 +86,7 @@ function renderGrid(hook: GridHook) {
             : {
                 control: type,
                 operators: ['eq'],
+                presentation: 'radio',
                 options: options.map((value) => ({ label: value, value }))
               }
       }),

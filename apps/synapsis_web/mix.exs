@@ -40,7 +40,7 @@ defmodule SynapsisWeb.MixProject do
       {:phoenix, "~> 1.8"},
       {:phoenix_html, "~> 4.2"},
       {:phoenix_live_view, "~> 1.2"},
-      {:duskmoon_phoenix, "2.5.1"},
+      {:duskmoon_phoenix, "2.5.2"},
       {:gettext, "~> 1.0"},
       {:gaoxy_test, "~> 0.16", only: :test},
       {:websock_adapter, "~> 0.16", hex: :gaoxy_websock_adapter, override: true},
