@@ -13,7 +13,8 @@ function portraitTrigger(event: Event) {
 
 function syncPortrait(preview: HTMLImageElement) {
   // The React form owns its controls, so LiveView patches the dialog preview.
-  const avatar = preview.closest('[data-agent-editor]')
+  const avatar = preview
+    .closest('[data-agent-editor]')
     ?.querySelector<HTMLImageElement>(`${triggerSelector} img`)
 
   if (avatar && avatar.src !== preview.src) avatar.src = preview.src
@@ -42,26 +43,40 @@ export const AgentPortraitEditor = {
       dialog.showModal()
     }
 
-    editor.addEventListener('click', event => {
-      const trigger = portraitTrigger(event)
-      if (trigger) open(trigger)
-    }, { signal })
+    editor.addEventListener(
+      'click',
+      (event) => {
+        const trigger = portraitTrigger(event)
+        if (trigger) open(trigger)
+      },
+      { signal }
+    )
 
-    editor.addEventListener('pointerdown', event => {
-      if (!(event instanceof PointerEvent) || !event.isPrimary || event.button !== 0) return
-      const trigger = portraitTrigger(event)
-      if (!trigger) return
-      cancelPress()
-      press = event
-      timer = window.setTimeout(() => open(trigger), 500)
-    }, { signal })
-
-    window.addEventListener('pointermove', event => {
-      if (press?.pointerId === event.pointerId &&
-          Math.hypot(press.clientX - event.clientX, press.clientY - event.clientY) > 10) {
+    editor.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (!(event instanceof PointerEvent) || !event.isPrimary || event.button !== 0) return
+        const trigger = portraitTrigger(event)
+        if (!trigger) return
         cancelPress()
-      }
-    }, { signal })
+        press = event
+        timer = window.setTimeout(() => open(trigger), 500)
+      },
+      { signal }
+    )
+
+    window.addEventListener(
+      'pointermove',
+      (event) => {
+        if (
+          press?.pointerId === event.pointerId &&
+          Math.hypot(press.clientX - event.clientX, press.clientY - event.clientY) > 10
+        ) {
+          cancelPress()
+        }
+      },
+      { signal }
+    )
 
     const finishPress = (event: PointerEvent) => {
       if (press?.pointerId === event.pointerId) cancelPress()
@@ -69,9 +84,13 @@ export const AgentPortraitEditor = {
 
     window.addEventListener('pointerup', finishPress, { signal })
     window.addEventListener('pointercancel', finishPress, { signal })
-    editor.addEventListener('contextmenu', event => {
-      if (portraitTrigger(event)) event.preventDefault()
-    }, { signal })
+    editor.addEventListener(
+      'contextmenu',
+      (event) => {
+        if (portraitTrigger(event)) event.preventDefault()
+      },
+      { signal }
+    )
 
     this.stop = () => {
       cancelPress()
