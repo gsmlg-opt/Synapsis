@@ -111,7 +111,7 @@ defmodule Synapsis.Sessions do
     existing = Session.from_meta(meta)
 
     if host_voice?(existing) and existing.agent == session.agent do
-      with {:ok, projected} <- Titles.project(meta),
+      with {:ok, projected} <- Titles.project(session.id, meta),
            do: {:ok, with_messages(Session.from_meta(projected))}
     else
       {:error, :session_identity_conflict}
@@ -136,18 +136,9 @@ defmodule Synapsis.Sessions do
   end
 
   def get(session_id) do
-    case Store.get_meta(session_id) do
-      {:ok, meta} ->
-        with {:ok, meta} <- Titles.project(session_id, meta),
-             do: {:ok, with_messages(Session.from_meta(Map.put(meta, :id, session_id)))}
-
-      {:error, :not_found} ->
-        {:error, :not_found}
-
-      # Propagate storage-layer errors (e.g. {:error, :badarg} when the Concord
-      # store is unavailable) instead of raising a CaseClauseError on the caller.
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, meta} <- Store.get_meta(session_id),
+         {:ok, meta} <- Titles.project(session_id, meta) do
+      {:ok, with_messages(Session.from_meta(meta))}
     end
   end
 
@@ -184,23 +175,15 @@ defmodule Synapsis.Sessions do
   def list_by_agent(agent_name, opts \\ []) do
     limit = Keyword.get(opts, :limit, 20)
 
-    sessions =
-      all_sessions()
-      |> Enum.filter(&(&1.agent == agent_name))
-      |> sort_recent()
-      |> Enum.take(limit)
-
-    {:ok, sessions}
+    with {:ok, sessions} <- all_sessions(&(&1 == agent_name)) do
+      {:ok, sessions |> sort_recent() |> Enum.take(limit)}
+    end
   end
 
   def list_sidebar(agent_name, limit) do
-    with {:ok, metas} <- Store.list_metas(with_archive: true, with_ids: true),
+    with {:ok, metas} <- matching_metas(&(&1 == agent_name), with_archive: true),
          {:ok, metas} <- Titles.project_many(metas) do
-      {archived, active} =
-        metas
-        |> Enum.filter(&((&1[:agent] || &1["agent"]) == agent_name))
-        |> Enum.split_with(& &1[:archived])
-
+      {archived, active} = Enum.split_with(metas, & &1[:archived])
       {:ok, sidebar_group(active, limit), sidebar_group(archived, limit)}
     end
   end
@@ -216,19 +199,18 @@ defmodule Synapsis.Sessions do
   end
 
   def count_by_agent_names(agent_names) when is_list(agent_names) do
-    all_sessions()
-    |> Enum.filter(&(&1.agent in agent_names))
-    |> Enum.frequencies_by(& &1.agent)
+    with {:ok, metas} <- matching_metas(&(&1 in agent_names)) do
+      Enum.frequencies_by(metas, fn {_id, meta} -> meta_agent(meta) end)
+    end
   end
 
   def recent(opts \\ []) do
     limit = Keyword.get(opts, :limit, 10)
     agent = Keyword.get(opts, :agent)
 
-    all_sessions()
-    |> then(fn s -> if agent, do: Enum.filter(s, &(&1.agent == agent)), else: s end)
-    |> sort_recent()
-    |> Enum.take(limit)
+    with {:ok, sessions} <- all_sessions(&(agent in [nil, false] or &1 == agent)) do
+      sessions |> sort_recent() |> Enum.take(limit)
+    end
   end
 
   def delete(session_id) do
@@ -285,18 +267,20 @@ defmodule Synapsis.Sessions do
 
   # ── Concord-backed helpers ─────────────────────────────────────────────────
 
-  defp all_sessions do
-    case Store.list_metas(with_ids: true) do
-      {:ok, metas} ->
-        case Titles.project_many(metas) do
-          {:ok, metas} -> Enum.map(metas, &Session.from_meta/1)
-          {:error, reason} -> raise "session title projection failed: #{inspect(reason)}"
-        end
-
-      _ ->
-        []
+  defp all_sessions(agent_matches?) do
+    with {:ok, metas} <- matching_metas(agent_matches?),
+         {:ok, metas} <- Titles.project_many(metas) do
+      {:ok, Enum.map(metas, &Session.from_meta/1)}
     end
   end
+
+  defp matching_metas(agent_matches?, opts \\ []) do
+    with {:ok, metas} <- Store.list_metas([{:with_ids, true} | opts]) do
+      {:ok, Enum.filter(metas, fn {_id, meta} -> agent_matches?.(meta_agent(meta)) end)}
+    end
+  end
+
+  defp meta_agent(meta), do: Map.get(meta, :agent, Map.get(meta, "agent"))
 
   defp sort_recent(sessions) do
     Enum.sort_by(sessions, & &1.updated_at, fn a, b ->
@@ -390,13 +374,10 @@ defmodule Synapsis.Sessions do
   end
 
   defp update_meta_field(session_id, attrs) do
-    case Store.get_meta(session_id) do
-      {:ok, meta} ->
-        updated = persist_update(Session.from_meta(meta), attrs)
-        get(updated.id)
-
-      {:error, :not_found} ->
-        {:error, :not_found}
+    with {:ok, meta} <- Store.get_meta(session_id),
+         updated = meta |> Map.merge(attrs) |> Map.put(:updated_at, DateTime.utc_now()),
+         :ok <- Store.put_meta(session_id, updated) do
+      get(session_id)
     end
   end
 

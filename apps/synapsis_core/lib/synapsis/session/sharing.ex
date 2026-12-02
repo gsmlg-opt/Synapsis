@@ -5,8 +5,8 @@ defmodule Synapsis.Session.Sharing do
 
   def export(session_id) do
     case Sessions.get(session_id) do
-      {:error, :not_found} ->
-        {:error, :not_found}
+      {:error, _} = error ->
+        error
 
       {:ok, session} ->
         messages = load_messages(session_id)

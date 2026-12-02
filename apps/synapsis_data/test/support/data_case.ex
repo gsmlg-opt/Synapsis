@@ -22,6 +22,38 @@ defmodule Synapsis.DataCase do
     :ok
   end
 
+  @doc "Hold the real Turso connection while the test runs. The callback may release it early."
+  def with_busy_turso(test, timeout \\ 5_000) do
+    owner = self()
+
+    holder =
+      Task.async(fn ->
+        DBConnection.run(
+          Concord.Turso.DB,
+          fn _conn ->
+            send(owner, {:turso_checked_out, self()})
+
+            receive do
+              :release -> :ok
+            after
+              timeout -> :holder_timeout
+            end
+          end,
+          timeout: timeout + 1_000
+        )
+      end)
+
+    pid = holder.pid
+
+    try do
+      assert_receive {:turso_checked_out, ^pid}, 1_000
+      test.(fn -> send(pid, :release) end)
+    after
+      send(pid, :release)
+      assert :ok = Task.await(holder, 1_000)
+    end
+  end
+
   @doc """
   Reset a `Config.Store` type's persisted and in-memory entries between tests.
   """

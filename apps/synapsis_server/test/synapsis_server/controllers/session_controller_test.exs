@@ -2,7 +2,7 @@ defmodule SynapsisServer.SessionControllerTest do
   use SynapsisServer.ConnCase
 
   alias Concord.Turso, as: KV
-  alias Synapsis.Session.Store
+  alias Synapsis.Session.{Store, Titles}
 
   describe "POST /api/sessions" do
     test "creates a session", %{conn: conn} do
@@ -31,6 +31,62 @@ defmodule SynapsisServer.SessionControllerTest do
       conn = get(conn, "/api/sessions", %{project_path: path})
       assert %{"data" => sessions} = json_response(conn, 200)
       assert is_list(sessions)
+    end
+
+    test "projects official titles for current and ID-free metadata", %{conn: conn} do
+      agent = "title-index-#{Ecto.UUID.generate()}"
+      current_id = Ecto.UUID.generate()
+      legacy_id = Ecto.UUID.generate()
+      other_id = Ecto.UUID.generate()
+      now = DateTime.utc_now()
+
+      assert :ok =
+               Store.put_meta(current_id, %{
+                 id: current_id,
+                 agent: agent,
+                 title: "Current raw",
+                 updated_at: now
+               })
+
+      assert :ok =
+               Store.put_meta(legacy_id, %{agent: agent, title: "Legacy raw", updated_at: now})
+
+      assert :ok =
+               Store.put_meta(other_id, %{agent: "other-#{agent}", title: "Other legacy"})
+
+      on_exit(fn ->
+        for id <- [current_id, legacy_id, other_id], do: Store.delete_session(id)
+      end)
+
+      assert {:ok, _} = Titles.manual(current_id, "Current official")
+      assert {:ok, _} = Titles.manual(legacy_id, "Legacy official")
+
+      assert %{"data" => filtered} =
+               conn |> get("/api/sessions", %{agent: agent}) |> json_response(200)
+
+      expected = %{current_id => "Current official", legacy_id => "Legacy official"}
+      assert Map.new(filtered, &{&1["id"], &1["title"]}) == expected
+
+      assert %{"data" => recent} = conn |> get("/api/sessions") |> json_response(200)
+
+      assert recent |> Map.new(&{&1["id"], &1["title"]}) |> Map.take(Map.keys(expected)) ==
+               expected
+    end
+
+    test "a stored sidecar error is reported for its agent and isolated from other lists", %{
+      conn: conn
+    } do
+      id = Ecto.UUID.generate()
+      agent = "broken-title-#{id}"
+      assert :ok = Store.put_meta(id, %{agent: agent, title: "Stale"})
+      assert :ok = Store.put_value(id, "title", :unreadable)
+      on_exit(fn -> Store.delete_session(id) end)
+
+      assert %{"data" => []} =
+               conn |> get("/api/sessions", %{agent: "other-#{id}"}) |> json_response(200)
+
+      assert %{"error" => _} = conn |> get("/api/sessions", %{agent: agent}) |> json_response(503)
+      assert %{"error" => _} = conn |> get("/api/sessions") |> json_response(503)
     end
   end
 

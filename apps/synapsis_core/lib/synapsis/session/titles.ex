@@ -4,8 +4,9 @@ defmodule Synapsis.Session.Titles do
 
   def initialize(id, title), do: TitleStore.initialize(id, TitleStore.new(title))
   defdelegate project(meta), to: TitleStore
-  defdelegate project(id, meta), to: TitleStore
-  defdelegate project_many(metas), to: TitleStore
+  defdelegate project(id, meta, opts \\ []), to: TitleStore
+  defdelegate project_existing(id, meta), to: TitleStore
+  defdelegate project_many(entries), to: TitleStore
 
   def manual(id, title) when is_binary(title) do
     title = String.trim(title)

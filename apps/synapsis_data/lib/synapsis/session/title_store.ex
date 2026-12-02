@@ -14,7 +14,7 @@ defmodule Synapsis.Session.TitleStore do
     }
   end
 
-  def snapshot(id), do: Store.value_snapshot(id, "title")
+  def snapshot(id, opts \\ []), do: Store.value_snapshot(id, "title", opts)
 
   def initialize(id, state) do
     with {:ok, %{revision: revision}} <- Store.value_snapshot(id, "meta") do
@@ -214,67 +214,92 @@ defmodule Synapsis.Session.TitleStore do
     end
   end
 
-  def project(meta) do
-    project(meta[:id] || meta["id"], meta)
-  end
+  # For callers that already own an identified in-memory record.
+  def project(meta), do: project(meta[:id] || meta["id"], meta)
 
-  def project(id, meta) do
-    case snapshot(id) do
-      {:ok, %{value: state}} ->
-        {:ok,
-         Map.merge(
-           meta,
-           Map.take(state, [:title, :title_source, :title_revision])
-           |> Map.put(:title_incarnation, state.incarnation)
-           |> Map.put(:title_auto_attempted, state.auto_attempted)
-         )}
-
-      :not_found ->
-        {:ok, meta |> Map.put(:title_source, "legacy") |> Map.put(:title_revision, 0)}
-
-      error ->
-        error
+  def project(id, meta, opts \\ []) do
+    case project_existing(id, meta, opts) do
+      :not_found -> {:ok, legacy_meta(id, meta)}
+      result -> result
     end
   end
 
-  def project_many(metas) do
-    metas
-    |> Enum.map(fn
-      {id, meta} -> Map.put(meta, :id, id)
-      meta -> meta
-    end)
-    |> Enum.chunk_every(100)
+  @doc "Project only an existing sidecar. A historical snapshot can retain its exact shape on absence."
+  def project_existing(id, meta, opts \\ []) do
+    with {:ok, %{value: state}} <- snapshot(id, opts), do: overlay(id, meta, state)
+  end
+
+  @doc "Project keyed metadata in order, using the session ID from each storage key."
+  def project_many(entries) do
+    entries
+    |> Enum.chunk_every(Concord.Validation.max_batch_size() |> min(100) |> max(1))
     |> Enum.reduce_while({:ok, []}, fn page, {:ok, acc} ->
-      reads = Enum.map(page, fn meta -> {:get, {:key, key(meta[:id] || meta["id"])}, %{}} end)
+      # Unkeyed maps are supported for previously identified in-memory records.
+      page = Enum.map(page, &keyed_meta/1)
 
-      case Concord.Turso.txn(%{compare: [], success: reads, failure: []}, timeout: 5_000) do
-        {:ok, %{responses: responses}} ->
-          projected =
-            Enum.zip_with(page, responses, fn meta, {:get, _, %{kvs: records}} ->
-              case records do
-                [%{value: state}] ->
-                  Map.merge(
-                    meta,
-                    Map.take(state, [:title, :title_source, :title_revision])
-                    |> Map.put(:title_incarnation, state.incarnation)
-                    |> Map.put(:title_auto_attempted, state.auto_attempted)
-                  )
+      with true <- Enum.all?(page, fn {id, _meta} -> Store.value_segment?(id) end),
+           keys = Enum.map(page, fn {id, _meta} -> key(id) end),
+           {:ok, records} <- Concord.Turso.get_many(keys, timeout: 5_000),
+           {:ok, projected} <- project_page(page, records, acc) do
+        {:cont, {:ok, projected}}
+      else
+        false -> {:halt, {:error, :invalid_input}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+      error -> error
+    end
+  end
 
-                [] ->
-                  meta |> Map.put(:title_source, "legacy") |> Map.put(:title_revision, 0)
-              end
-            end)
+  defp keyed_meta({id, meta}), do: {id, meta}
+  defp keyed_meta(meta), do: {meta[:id] || meta["id"], meta}
 
-          {:cont, {:ok, acc ++ projected}}
+  defp project_page(page, records, acc) do
+    Enum.reduce_while(page, {:ok, acc}, fn {id, meta}, {:ok, rows} ->
+      result =
+        case Map.fetch(records, key(id)) do
+          {:ok, {:ok, state}} -> overlay(id, meta, Concord.Compression.decompress(state))
+          {:ok, {:error, :not_found}} -> {:ok, legacy_meta(id, meta)}
+          {:ok, {:error, _} = error} -> error
+          _ -> {:error, :invalid_record}
+        end
 
-        {:error, _} = error ->
-          {:halt, error}
-
-        _ ->
-          {:halt, {:error, :invalid_record}}
+      case result do
+        {:ok, projected} -> {:cont, {:ok, [projected | rows]}}
+        error -> {:halt, error}
       end
     end)
   end
+
+  defp legacy_meta(id, meta) do
+    meta |> canonical_meta(id) |> Map.merge(%{title_source: "legacy", title_revision: 0})
+  end
+
+  defp overlay(id, meta, %{
+         incarnation: incarnation,
+         auto_attempted: attempted,
+         title: title,
+         title_source: source,
+         title_revision: revision
+       }) do
+    {:ok,
+     meta
+     |> canonical_meta(id)
+     |> Map.drop(~w(title title_source title_revision title_incarnation title_auto_attempted))
+     |> Map.merge(%{
+       title: title,
+       title_source: source,
+       title_revision: revision,
+       title_incarnation: incarnation,
+       title_auto_attempted: attempted
+     })}
+  end
+
+  defp overlay(_, _, _), do: {:error, :invalid_record}
+
+  defp canonical_meta(meta, id), do: meta |> Map.delete("id") |> Map.put(:id, id)
 
   def cancel_pending(id, reason \\ "owner_lost") do
     case snapshot(id) do

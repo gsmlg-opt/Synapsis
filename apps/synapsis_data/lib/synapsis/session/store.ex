@@ -137,12 +137,13 @@ defmodule Synapsis.Session.Store do
     _, _ -> {:error, :unknown_outcome}
   end
 
-  defp value_segment?(segment) when is_binary(segment) do
+  @doc false
+  def value_segment?(segment) when is_binary(segment) do
     byte_size(segment) in 1..4_096 and String.valid?(segment) and
       segment not in [".", ".."] and not String.contains?(segment, ["/", "\\", <<0>>])
   end
 
-  defp value_segment?(_), do: false
+  def value_segment?(_), do: false
 
   defp value_timeout([]), do: {:ok, 5_000}
 
@@ -332,7 +333,10 @@ defmodule Synapsis.Session.Store do
     end
   end
 
-  @doc "List raw metadata, optionally paired with storage IDs or the sidebar archive marker."
+  @doc """
+  List session metadata snapshots. With `:with_ids`, return `{id, meta}` pairs
+  using the ID from the storage key. `:with_archive` includes the sidebar marker.
+  """
   def list_metas(opts \\ []) do
     case KV.prefix_scan("sessions/") do
       {:ok, pairs} ->
@@ -343,7 +347,9 @@ defmodule Synapsis.Session.Store do
 
         # WORKAROUND(upstream): gsmlg-dev/concord#23 — prefix_scan skips decompression.
         metas =
-          for {key, value} <- pairs, String.ends_with?(key, "/meta") do
+          for {"sessions/" <> suffix = key, value} <- pairs,
+              [id, "meta"] <- [:binary.split(suffix, "/")],
+              id != "" do
             meta = Concord.Compression.decompress(value)
 
             meta =
@@ -352,12 +358,7 @@ defmodule Synapsis.Session.Store do
                  do: Map.put(meta, :archived, true),
                  else: meta
 
-            if Keyword.get(opts, :with_ids, false) do
-              id = key |> String.trim_leading("sessions/") |> String.trim_trailing("/meta")
-              {id, meta}
-            else
-              meta
-            end
+            if Keyword.get(opts, :with_ids, false), do: {id, meta}, else: meta
           end
 
         {:ok, metas}

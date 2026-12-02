@@ -2,7 +2,7 @@ defmodule Synapsis.Session.ReadTest do
   @moduledoc "ADR-006 B2: read-authority fallback to Concord when the process is down."
   use ExUnit.Case, async: false
 
-  alias Synapsis.Session.{Read, Store}
+  alias Synapsis.Session.{Read, Snapshot, Store, TitleStore}
 
   setup do
     assert Store.ensure_started() == :ok
@@ -18,6 +18,21 @@ defmodule Synapsis.Session.ReadTest do
     assert Store.commit_turn(id, 0, %{role: "user", parts: []}, meta) == :ok
 
     assert {:durable, %{meta: ^meta, turns: [%{role: "user"}]}} = Read.live_snapshot(id)
+  end
+
+  test "durable read uses the storage key while rehydration keeps the raw snapshot", %{id: id} do
+    other = Ecto.UUID.generate()
+    raw = %{"id" => other, "title" => "Stale"}
+    assert :ok = Store.put_meta(other, %{id: other})
+    assert {:ok, _} = TitleStore.manual(other, "Other session")
+    assert :ok = Store.put_meta(id, raw)
+    assert {:ok, _} = TitleStore.manual(id, "This session")
+    on_exit(fn -> Enum.each([id, other], &Store.delete_session/1) end)
+
+    assert {:ok, %{meta: ^raw, turns: []}} = Snapshot.rehydrate(id)
+    assert {:durable, %{meta: %{id: ^id, title: "This session"} = meta}} = Read.live_snapshot(id)
+    refute Map.has_key?(meta, "id")
+    refute Map.has_key?(meta, "title")
   end
 
   test "returns :not_found when there is neither a process nor a snapshot", %{id: id} do

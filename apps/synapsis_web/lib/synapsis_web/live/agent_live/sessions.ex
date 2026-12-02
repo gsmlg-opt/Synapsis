@@ -1128,7 +1128,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
         socket
       ) do
     event =
-      case Synapsis.Session.Titles.project(%{id: id}) do
+      case Synapsis.Session.Titles.project(id, %{}) do
         {:ok, %{title_incarnation: incarnation, title_revision: current_revision} = projected}
         when incarnation == event.title_incarnation and current_revision >= revision ->
           Map.put(projected, :session_id, id)
@@ -1891,8 +1891,18 @@ defmodule SynapsisWeb.AgentLive.Sessions do
 
   defp load_sessions(socket, agent_name) do
     case Sessions.list_sidebar(agent_name, 50) do
-      {:ok, active, archived} -> assign(socket, sessions: active, archived_sessions: archived)
-      {:error, _} -> assign(socket, sessions: [], archived_sessions: [])
+      {:ok, active, archived} ->
+        assign(socket, sessions: active, archived_sessions: archived)
+
+      {:error, reason} ->
+        Logger.warning("session_sidebar_load_failed", agent: agent_name, reason: inspect(reason))
+
+        socket =
+          if socket.assigns.agent_id == agent_name,
+            do: socket,
+            else: assign(socket, sessions: [], archived_sessions: [])
+
+        put_flash(socket, :error, "Could not load sessions")
     end
   end
 

@@ -15,16 +15,17 @@ defmodule SynapsisWeb.DashboardLive do
   @impl true
   def handle_params(_params, _uri, socket) do
     agents = enabled_agents()
-    session_counts = Sessions.count_by_agent_names(Enum.map(agents, & &1.name))
-    total_sessions = session_counts |> Map.values() |> Enum.sum()
+    socket = assign(socket, page_title: "Dashboard", agents: agents)
 
-    {:noreply,
-     assign(socket,
-       page_title: "Dashboard",
-       agents: agents,
-       session_counts: session_counts,
-       total_sessions: total_sessions
-     )}
+    case Sessions.count_by_agent_names(Enum.map(agents, & &1.name)) do
+      {:error, reason} ->
+        Logger.warning("dashboard_session_count_failed", reason: inspect(reason))
+        {:noreply, put_flash(socket, :error, "Could not load session counts")}
+
+      session_counts ->
+        total_sessions = session_counts |> Map.values() |> Enum.sum()
+        {:noreply, assign(socket, session_counts: session_counts, total_sessions: total_sessions)}
+    end
   end
 
   @impl true

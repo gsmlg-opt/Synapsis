@@ -14,15 +14,21 @@ defmodule SynapsisServer.SessionController do
     if is_binary(agent) and byte_size(agent) > @max_agent_bytes do
       conn |> put_status(400) |> json(%{error: "agent too long"})
     else
-      sessions =
+      result =
         if is_binary(agent) and agent != "" do
-          {:ok, sessions} = Sessions.list(agent)
-          sessions
+          Sessions.list(agent)
         else
-          Sessions.recent(limit: 50)
+          with sessions when is_list(sessions) <- Sessions.recent(limit: 50), do: {:ok, sessions}
         end
 
-      json(conn, %{data: Enum.map(sessions, &serialize_session/1)})
+      case result do
+        {:ok, sessions} ->
+          json(conn, %{data: Enum.map(sessions, &serialize_session/1)})
+
+        {:error, reason} ->
+          Logger.warning("session_list_failed", reason: inspect(reason))
+          conn |> put_status(503) |> json(%{error: "Failed to load sessions"})
+      end
     end
   end
 
@@ -38,6 +44,10 @@ defmodule SynapsisServer.SessionController do
 
       {:error, :not_found} ->
         conn |> put_status(404) |> json(%{error: "Session not found"})
+
+      {:error, reason} ->
+        Logger.warning("session_load_failed", session_id: id, reason: inspect(reason))
+        conn |> put_status(503) |> json(%{error: "Failed to load session"})
     end
   end
 

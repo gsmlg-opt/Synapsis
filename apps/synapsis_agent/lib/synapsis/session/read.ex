@@ -11,13 +11,13 @@ defmodule Synapsis.Session.Read do
   assume Concord reflects the newest broadcast. This reverses the old
   "persist-before-broadcast / DB is the source of truth" guardrail.
   """
-  alias Synapsis.Session.{Snapshot, Worker}
+  alias Synapsis.Session.{Snapshot, Titles, Worker}
 
   @typedoc "Result of a read-authority lookup."
   @type result ::
           {:live, map()}
           | {:durable, %{meta: map(), turns: [map()]}}
-          | {:error, :not_found}
+          | {:error, term()}
 
   @doc """
   Read the current session view from the read authority.
@@ -35,9 +35,8 @@ defmodule Synapsis.Session.Read do
         try do
           snapshot = Worker.snapshot(session_id)
 
-          with {:ok, meta} <-
-                 Synapsis.Session.Titles.project(Synapsis.Session.to_meta(snapshot.session)),
-               do: {:live, %{snapshot | session: Synapsis.Session.from_meta(meta)}}
+          with {:ok, session} <- Titles.project(session_id, snapshot.session),
+               do: {:live, %{snapshot | session: session}}
         catch
           # Process died between lookup and call — fall back to durable state.
           :exit, _ -> durable(session_id)
@@ -57,9 +56,9 @@ defmodule Synapsis.Session.Read do
   defp durable(session_id) do
     case Snapshot.rehydrate(session_id) do
       {:ok, durable} ->
-        case Synapsis.Session.Titles.project(session_id, durable.meta) do
-          {:ok, %{title_source: "legacy"}} -> {:durable, durable}
+        case Titles.project_existing(session_id, durable.meta) do
           {:ok, meta} -> {:durable, %{durable | meta: meta}}
+          :not_found -> {:durable, durable}
           {:error, _} = error -> error
         end
 

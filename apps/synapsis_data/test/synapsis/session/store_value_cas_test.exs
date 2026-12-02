@@ -194,25 +194,8 @@ defmodule Synapsis.Session.StoreValueCASTest do
 
   test "a busy real Turso connection returns finite timeouts without changing values", %{id: id} do
     assert :ok = Store.put_value(id, "permission", :original)
-    owner = self()
-    supervisor = start_supervised!(Task.Supervisor)
 
-    holder =
-      Task.Supervisor.async_nolink(supervisor, fn ->
-        DBConnection.run(Concord.Turso.DB, fn _conn ->
-          send(owner, {:checked_out, self()})
-
-          receive do
-            :release -> :ok
-          after
-            2_000 -> :holder_timeout
-          end
-        end)
-      end)
-
-    try do
-      assert_receive {:checked_out, pid}, 1_000
-      assert pid == holder.pid
+    Synapsis.DataCase.with_busy_turso(fn _release ->
       started = System.monotonic_time(:millisecond)
       assert {:error, :timeout} = Store.value_snapshot(id, "permission", timeout: 20)
 
@@ -220,10 +203,7 @@ defmodule Synapsis.Session.StoreValueCASTest do
                Store.put_value_if_revision(id, "permission", :replacement, 0, timeout: 20)
 
       assert System.monotonic_time(:millisecond) - started < 1_000
-    after
-      send(holder.pid, :release)
-      assert :ok = Task.await(holder, 1_000)
-    end
+    end)
 
     assert Store.get_value(id, "permission") === :original
   end

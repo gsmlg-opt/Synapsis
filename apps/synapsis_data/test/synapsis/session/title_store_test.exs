@@ -37,6 +37,55 @@ defmodule Synapsis.Session.TitleStoreTest do
              Store.put_value_if_revision(id, "meta", Map.put(old, :status, "streaming"), revision)
   end
 
+  test "keyed projections preserve the exact ID-free value and its CAS revision", %{id: id} do
+    raw = %{"agent" => "main", "title" => "Before rename", "opaque" => {:extra, <<0, 255>>}}
+    :ok = Store.put_meta(id, raw)
+    assert {:ok, %{value: ^raw, revision: revision} = before} = Store.value_snapshot(id, "meta")
+    assert {:ok, _} = TitleStore.manual(id, "Official")
+    assert {:ok, listed} = Store.list_metas(with_ids: true)
+    assert {^id, ^raw} = List.keyfind(listed, id, 0)
+    assert {:ok, %{id: ^id, title: "Official"} = projected} = TitleStore.project(id, raw)
+    assert {:ok, [^projected]} = TitleStore.project_many([{id, raw}])
+    refute Map.has_key?(projected, "title")
+    assert {:ok, ^raw} = Store.get_meta(id)
+    assert {:ok, ^before} = Store.value_snapshot(id, "meta")
+
+    assert {:ok, %{succeeded: true}} =
+             Concord.Turso.txn(%{
+               compare: [
+                 {:value, Store.meta_key(id), :==, raw},
+                 {:mod_revision, Store.meta_key(id), :==, revision}
+               ],
+               success: [{:put, Store.meta_key(id), Map.put(raw, "status", "idle"), %{}}],
+               failure: []
+             })
+
+    assert {:error, :conflict} = Store.put_value_if_revision(id, "meta", raw, revision)
+    assert :ok = Store.commit_turn(id, 0, %{role: "user"}, raw)
+    assert {:ok, ^raw} = Store.get_meta(id)
+    assert {:ok, ^projected} = TitleStore.project(id, raw)
+  end
+
+  test "an unreadable sidecar fails both projections", %{id: id, meta: meta} do
+    :ok = Store.put_value(id, "title", :invalid_record)
+    assert {:error, :invalid_record} = TitleStore.project(id, meta)
+    assert {:error, :invalid_record} = TitleStore.project_many([{id, meta}])
+  end
+
+  test "a rejected batch read preserves the storage error", %{id: id, meta: meta} do
+    previous = Application.fetch_env(:concord, :max_batch_size)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:concord, :max_batch_size, value)
+        :error -> Application.delete_env(:concord, :max_batch_size)
+      end
+    end)
+
+    Application.put_env(:concord, :max_batch_size, 0)
+    assert {:error, :batch_too_large} = TitleStore.project_many([{id, meta}])
+  end
+
   test "claim is durable and repeated events cannot claim twice", %{id: id} do
     :ok = TitleStore.initialize(id, TitleStore.new(nil))
     assert {:ok, %{auto_attempted: true}} = claim(id)
