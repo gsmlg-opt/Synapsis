@@ -42,13 +42,42 @@ defmodule Synapsis.MCPConfigs do
   def runtime_available?(%MCPConfig{enabled: true, config: config} = record) do
     config = config || %{}
 
-    provider_available?(record.provider_id) and provider_link_current?(record, config) and
+    match?({:ok, _}, plugin_credential(record)) and
+      provider_available?(record.provider_id) and provider_link_current?(record, config) and
       (not backplane_managed?(config) or
          (Map.get(config, "backplane_available", Map.get(config, :backplane_available)) != false and
             source_connection_enabled?(config)))
   end
 
   def runtime_available?(_config), do: false
+
+  @doc false
+  def plugin_credential(%MCPConfig{
+        id: component_id,
+        provider_id: nil,
+        transport: "streamable_http",
+        url: url,
+        config:
+          %{
+            "plugin_release_id" => _,
+            "plugin_credential_id" => credential_id,
+            "plugin_credential_url" => url
+          } = binding
+      })
+      when is_binary(credential_id) and is_binary(url) do
+    case Synapsis.PluginInventory.component(:mcp, component_id) do
+      {:ok, %{"transport" => "streamable_http", "url" => ^url, "config" => ^binding}} ->
+        Synapsis.Credentials.resolve(credential_id)
+
+      _ ->
+        {:error, :credential_unavailable}
+    end
+  end
+
+  def plugin_credential(%MCPConfig{config: %{"plugin_credential_id" => _}}),
+    do: {:error, :credential_unavailable}
+
+  def plugin_credential(%MCPConfig{}), do: {:ok, nil}
 
   @doc false
   def reconciliation_available?(%MCPConfig{enabled: true, config: config} = record) do

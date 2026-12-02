@@ -82,7 +82,16 @@ defmodule Synapsis.Credentials do
           provider["credential_id"] == id,
           do: %{id: provider["id"], name: provider["name"]}
 
-    Enum.sort_by(providers ++ Synapsis.BuiltInTools.credential_references(id), & &1.id)
+    plugin_components =
+      for install <- Synapsis.PluginInventory.installed(),
+          component <- install["mcp"] || [],
+          get_in(component, ["config", "plugin_credential_id"]) == id,
+          do: %{kind: :plugin_mcp, id: component["id"], name: component["name"]}
+
+    Enum.sort_by(
+      providers ++ plugin_components ++ Synapsis.BuiltInTools.credential_references(id),
+      & &1.id
+    )
   end
 
   @doc "Import one legacy provider key, reusing its previous import after interrupted migration."

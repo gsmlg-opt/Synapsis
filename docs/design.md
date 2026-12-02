@@ -44,7 +44,7 @@ Synapsis 监督 Backplane Skill Protocol 的共享 `Directory`。每个启用的
 
 ## 3. 工具范围
 
-Settings → Plugins 的 Marketplace 标签页配置当前 Backplane 来源。保存后，Plugins 标签页显示来源目录和已安装插件。首次启用时校验并安装所选版本。停用会从运行目录撤下该插件的 Skills 和 MCP 组件，并停止它的 MCP 服务。已校验的安装记录和数据目录会保留，重新启用时可继续使用。
+Settings → Plugins 的 Marketplace 标签页配置当前 Backplane 来源。保存后，Plugins 标签页显示来源目录和已安装插件。首次启用时校验并安装所选版本。停用会从运行目录撤下该插件的 Skills 和 MCP 组件，并停止它的 MCP 服务。已校验的安装记录和数据目录会保留，重新启用时可继续使用。在已安装插件的操作列中可为每个 Streamable HTTP MCP 组件单独选择或清除运行凭据。升级改变组件 URL（含查询参数）后需要重新选择凭据。卸载插件会清除绑定，保留共享凭据。
 
 | 档位 | 工具族 |
 | --- | --- |

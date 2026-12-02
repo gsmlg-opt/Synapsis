@@ -53,18 +53,20 @@ defmodule Synapsis.PluginMarketplace do
          {:ok, download} <- Client.download(client, digest),
          true <- download.package.manifest["name"] == release["name"],
          {:ok, record} <- PluginPackage.prepare(registry_url, release, download) do
-      Store.with_write_lock(fn ->
+      update_installation(fn ->
         if settings() == source do
           previous = Store.get(:plugin, record["id"])
 
-          with {:ok, saved} <- Store.put(:plugin, record) do
+          updated = retain_bindings(record, previous)
+
+          clients =
             case previous do
-              {:ok, installed} when installed != saved -> stop_servers(installed)
-              _ -> :ok
+              {:ok, installed} when installed != updated -> running_clients(installed["mcp"])
+              _ -> []
             end
 
-            {:ok, saved}
-          end
+          with {:ok, saved} <- Store.put(:plugin, updated),
+               do: {:stop_clients, clients, {:ok, saved}}
         else
           {:error, :marketplace_changed}
         end
@@ -77,12 +79,90 @@ defmodule Synapsis.PluginMarketplace do
 
   def installed, do: PluginInventory.installed()
 
+  @doc "Bind an installed HTTP component to a saved credential for its displayed endpoint."
+  def bind_mcp_credential(installation_id, component_id, expected_url, credential_id)
+      when is_binary(expected_url) and is_binary(credential_id) do
+    update_installation(fn ->
+      with {:ok, %{"kind" => "marketplace_installation"} = record} <-
+             Store.get(:plugin, installation_id),
+           component when is_map(component) <-
+             Enum.find(record["mcp"], &(&1["id"] == component_id)),
+           %{"transport" => "streamable_http", "url" => ^expected_url} <- component,
+           :ok <- check_credential(credential_id) do
+        updated = put_binding(component, credential_id)
+
+        if updated == component do
+          {:ok, record}
+        else
+          clients = running_clients([component])
+
+          components =
+            Enum.map(record["mcp"], fn server ->
+              if server["id"] == component_id, do: updated, else: server
+            end)
+
+          with {:ok, saved} <- Store.put(:plugin, Map.put(record, "mcp", components)),
+               do: {:stop_clients, clients, {:ok, saved}}
+        end
+      else
+        {:error, _} = error -> error
+        nil -> {:error, :not_found}
+        _ -> {:error, :component_changed}
+      end
+    end)
+  end
+
+  defp retain_bindings(record, {:ok, previous}) do
+    by_id = Map.new(previous["mcp"] || [], &{&1["id"], &1})
+
+    Map.update!(record, "mcp", fn components ->
+      Enum.map(components, fn component ->
+        target = component["url"]
+        transport = component["transport"]
+
+        case by_id[component["id"]] do
+          %{
+            "transport" => "streamable_http",
+            "url" => ^target,
+            "config" => %{"plugin_credential_id" => id, "plugin_credential_url" => ^target}
+          }
+          when is_binary(id) and transport == "streamable_http" ->
+            put_binding(component, id)
+
+          _ ->
+            component
+        end
+      end)
+    end)
+  end
+
+  defp retain_bindings(record, _), do: record
+
+  defp put_binding(component, "") do
+    Map.update!(
+      component,
+      "config",
+      &Map.drop(&1, ["plugin_credential_id", "plugin_credential_url"])
+    )
+  end
+
+  defp put_binding(component, id) do
+    Map.update!(
+      component,
+      "config",
+      &Map.merge(&1, %{
+        "plugin_credential_id" => id,
+        "plugin_credential_url" => component["url"]
+      })
+    )
+  end
+
   def set_enabled(id, enabled) when is_boolean(enabled) do
-    Store.with_write_lock(fn ->
+    update_installation(fn ->
       with {:ok, %{"kind" => "marketplace_installation"} = record} <- Store.get(:plugin, id),
+           clients = if(enabled, do: [], else: running_clients(record["mcp"])),
            {:ok, saved} <- Store.put(:plugin, Map.put(record, "enabled", enabled)) do
-        unless enabled, do: stop_servers(record)
-        {:ok, saved}
+        {:stop_clients, clients, {:ok, saved}}
       else
         {:ok, _} -> {:error, :not_found}
         {:error, _} = error -> error
@@ -91,25 +171,40 @@ defmodule Synapsis.PluginMarketplace do
   end
 
   def uninstall(id) do
-    Store.with_write_lock(fn ->
+    update_installation(fn ->
       with {:ok, %{"kind" => "marketplace_installation"} = record} <- Store.get(:plugin, id),
+           clients = running_clients(record["mcp"]),
            :ok <- Store.delete(:plugin, id) do
-        stop_servers(record)
-        :ok
+        {:stop_clients, clients, :ok}
       else
         _ -> {:error, :not_found}
       end
     end)
   end
 
-  defp stop_servers(record) do
-    Enum.each(record["mcp"], &Synapsis.MCP.stop(&1["name"]))
+  defp running_clients(components) do
+    for component <- components,
+        {pid, _} <- Registry.lookup(Synapsis.MCP.Registry, component["name"]),
+        do: pid
+  end
+
+  # Starting an MCP under the DynamicSupervisor also takes the configuration write lock.
+  # Snapshot old PIDs before publishing the receipt and await their shutdown outside the lock.
+  defp update_installation(commit) do
+    case Store.with_write_lock(commit) do
+      {:stop_clients, clients, result} ->
+        Enum.each(clients, &Synapsis.MCP.stop_pid/1)
+        result
+
+      result ->
+        result
+    end
   end
 
   defp check_credential(""), do: :ok
 
   defp check_credential(id) do
-    if match?({:ok, _}, Credentials.get(id)), do: :ok, else: {:error, :credential_unavailable}
+    if match?({:ok, _}, Credentials.version(id)), do: :ok, else: {:error, :credential_unavailable}
   end
 
   defp client(%{"url" => url, "credential_id" => credential}) when url != "" do

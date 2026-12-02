@@ -17,6 +17,8 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
         catalog: [],
         busy: nil,
         error: nil,
+        editing_installation: nil,
+        binding_error: nil,
         installed: PluginMarketplace.installed()
       )
 
@@ -50,6 +52,43 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
   end
 
   def handle_event("refresh", _, socket), do: {:noreply, refresh(socket)}
+
+  def handle_event("edit_mcp_credentials", %{"id" => id}, socket) do
+    installed = PluginMarketplace.installed()
+    {:ok, credentials} = Credentials.list()
+
+    {:noreply,
+     assign(socket,
+       installed: installed,
+       editing_installation: Enum.find(installed, &(&1["id"] == id)),
+       credentials: credentials,
+       binding_error: nil
+     )}
+  end
+
+  def handle_event("close_mcp_credentials", _, socket),
+    do: {:noreply, assign(socket, editing_installation: nil, binding_error: nil)}
+
+  def handle_event(
+        "bind_mcp_credential",
+        %{
+          "component_id" => component_id,
+          "expected_url" => url,
+          "credential_id" => credential_id
+        },
+        %{assigns: %{editing_installation: %{"id" => installation_id}}} = socket
+      ) do
+    case PluginMarketplace.bind_mcp_credential(installation_id, component_id, url, credential_id) do
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> assign(installed: PluginMarketplace.installed(), editing_installation: nil)
+         |> put_flash(:info, "MCP credential saved.")}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, binding_error: message(reason))}
+    end
+  end
 
   def handle_event(action, %{"id" => id}, socket)
       when action in ["enable", "disable", "update"] do
@@ -121,6 +160,11 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     |> Enum.sort_by(&{String.downcase(&1.name), &1.id})
   end
 
+  defp http_components(nil), do: []
+
+  defp http_components(installation),
+    do: Enum.filter(installation["mcp"], &(&1["transport"] == "streamable_http"))
+
   defp refresh(socket) do
     socket
     |> assign(busy: :catalog, error: nil)
@@ -154,6 +198,9 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   defp message(reason) when reason in [:digest_mismatch, :installed_content_changed],
     do: "Plugin integrity verification failed."
+
+  defp message(:component_changed),
+    do: "The endpoint changed. Reopen the dialog to review its URL."
 
   defp message(:marketplace_unreachable), do: "The marketplace could not be reached."
   defp message(:release_changed), do: "The selected release changed. Refresh the marketplace."
@@ -284,6 +331,26 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                     </.dm_tooltip>
                     <.dm_tooltip
                       :let={attrs}
+                      :if={http_components(row.installation) != []}
+                      id={"plugin-#{row.id}-mcp-credentials"}
+                      content="Configure MCP credentials"
+                    >
+                      <.dm_btn
+                        {attrs}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        shape="circle"
+                        phx-click="edit_mcp_credentials"
+                        phx-value-id={row.id}
+                        aria-label={"Configure MCP credentials for #{row.name}"}
+                        disabled={@busy != nil}
+                      >
+                        <.dm_mdi name="key" />
+                      </.dm_btn>
+                    </.dm_tooltip>
+                    <.dm_tooltip
+                      :let={attrs}
                       :if={row.update}
                       id={"plugin-#{row.id}-update"}
                       content="Update"
@@ -308,6 +375,43 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
             </div>
           </:tab_content>
         </.dm_tab>
+
+        <.dm_modal
+          :if={@editing_installation}
+          id="plugin-mcp-credentials"
+          size="md"
+          class="synapsis-mcp-modal"
+          phx-hook="MCPFormModal"
+          data-close-event="close_mcp_credentials"
+        >
+          <:title>MCP credentials for {@editing_installation["name"]}</:title>
+          <:body>
+            <p :if={@binding_error} role="alert" class="text-error">{@binding_error}</p>
+            <.form
+              :for={component <- http_components(@editing_installation)}
+              for={%{}}
+              id={"plugin-mcp-binding-#{component["id"]}"}
+              class="mb-4 space-y-2"
+              phx-submit="bind_mcp_credential"
+            >
+              <h3 class="font-semibold">{component["name"]}</h3>
+              <p class="break-all text-sm">{component["url"]}</p>
+              <input type="hidden" name="component_id" value={component["id"]} />
+              <input type="hidden" name="expected_url" value={component["url"]} />
+              <.dm_select
+                id={"plugin-mcp-credential-#{component["id"]}"}
+                name="credential_id"
+                label={"Credential for #{component["name"]}"}
+                value={get_in(component, ["config", "plugin_credential_id"]) || ""}
+                options={[{"", "None"} | Enum.map(@credentials, &{&1.id, &1.name})]}
+              />
+              <.dm_btn type="submit" variant="primary">Save</.dm_btn>
+            </.form>
+          </:body>
+          <:footer>
+            <.dm_btn type="button" variant="ghost" phx-click="close_mcp_credentials">Close</.dm_btn>
+          </:footer>
+        </.dm_modal>
       </div>
     </.settings_layout>
     """

@@ -86,6 +86,41 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert MCPConfigs.get(mcp["id"]).url == ctx.url <> "/mcp"
   end
 
+  test "binds and clears a component credential independently of marketplace access", ctx do
+    {:ok, key} = Credentials.create(%{name: Ecto.UUID.generate(), key: "local-runtime-token"})
+    on_exit(fn -> Credentials.delete(key.id) end)
+    {release, archive} = package(Ecto.UUID.generate(), "1.0.0", ctx.url)
+    {:ok, _} = PluginMarketplace.configure(ctx.url, "")
+    publish(ctx.server, [{release, fn -> archive end}])
+    {:ok, installation} = install(ctx.url, release)
+    [mcp] = installation["mcp"]
+
+    Gaoxy.Test.expect_once(ctx.server, "GET", @prefix <> "/catalog", fn conn ->
+      json(conn, %{"data" => [release]})
+    end)
+
+    {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
+    render_async(view)
+    action = "[aria-label='Configure MCP credentials for demo']"
+    selector = "#plugin-mcp-binding-#{mcp["id"]}"
+    grid_click(view, "plugins-grid", action)
+    assert has_element?(view, selector, mcp["url"])
+    assert has_element?(view, "#{selector} option[value=''][selected]")
+    view |> form(selector, credential_id: key.id) |> render_submit()
+    refute has_element?(view, "#plugin-mcp-credentials")
+    assert MCPConfigs.get(mcp["id"]).config["plugin_credential_id"] == key.id
+    assert PluginMarketplace.settings()["credential_id"] == ""
+
+    {:ok, credentials_view, _} = live(ctx.conn, ~p"/settings/credentials")
+    assert has_element?(credentials_view, "a[href='/settings/plugins']", mcp["name"])
+
+    grid_click(view, "plugins-grid", action)
+    assert has_element?(view, "#{selector} option[value='#{key.id}'][selected]")
+    refute render(view) =~ "local-runtime-token"
+    view |> form(selector, credential_id: "") |> render_submit()
+    refute MCPConfigs.get(mcp["id"]).config["plugin_credential_id"]
+  end
+
   test "failed verification preserves active release and upgrades retire its running MCP", ctx do
     plugin = Ecto.UUID.generate()
     {one, archive} = package(plugin, "1.0.0", ctx.url)
@@ -112,6 +147,52 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     {:ok, pid} = register_server(updated["name"])
     assert :ok = PluginMarketplace.uninstall(upgraded["id"])
     refute Process.alive?(pid)
+  end
+
+  test "disable releases the configuration lock before awaiting the old MCP's shutdown", ctx do
+    {release, archive} = package(Ecto.UUID.generate(), "1.0.0", ctx.url)
+    {:ok, _} = PluginMarketplace.configure(ctx.url, "")
+    publish(ctx.server, [{release, fn -> archive end}])
+    {:ok, record} = install(ctx.url, release)
+    [component] = record["mcp"]
+    parent = self()
+
+    {:ok, old_pid} =
+      DynamicSupervisor.start_child(
+        MCP.DynamicSupervisor,
+        {Task,
+         fn ->
+           Process.flag(:trap_exit, true)
+           {:ok, _} = Registry.register(MCP.Registry, component["name"], nil)
+           send(parent, {:registered, self()})
+
+           receive do
+             {:EXIT, _, :shutdown} ->
+               send(parent, {:stopping, self()})
+
+               receive do
+                 :finish_shutdown -> :ok
+               end
+           end
+         end}
+      )
+
+    assert_receive {:registered, ^old_pid}, 2_000
+    disable = Task.async(fn -> PluginMarketplace.set_enabled(record["id"], false) end)
+
+    try do
+      assert_receive {:stopping, ^old_pid}, 2_000
+      assert {:ok, %{"enabled" => false}} = Store.get(:plugin, record["id"])
+      deadline = System.monotonic_time(:millisecond) + 1_000
+      assert :ok = Store.with_write_lock(fn -> :ok end, deadline: deadline)
+      assert {:ok, %{"enabled" => true}} = PluginMarketplace.set_enabled(record["id"], true)
+    after
+      send(old_pid, :finish_shutdown)
+    end
+
+    assert {:ok, %{"enabled" => false}} = Task.await(disable)
+    refute Process.alive?(old_pid)
+    assert MCPConfigs.get(component["id"])
   end
 
   test "invalid settings and failed catalog authentication are visible", ctx do

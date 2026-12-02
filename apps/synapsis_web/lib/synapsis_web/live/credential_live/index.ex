@@ -111,6 +111,7 @@ defmodule SynapsisWeb.CredentialLive.Index do
   defp reference_path(%{kind: :built_in_tool, id: section}),
     do: SynapsisWeb.ToolSettingsLive.Components.built_in_settings_path(section)
 
+  defp reference_path(%{kind: :plugin_mcp}), do: ~p"/settings/plugins"
   defp reference_path(reference), do: ~p"/settings/providers/#{reference.id}"
 
   defp close_form(socket) do

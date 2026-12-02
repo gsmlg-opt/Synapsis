@@ -831,6 +831,12 @@ defmodule Synapsis.MCP.Server do
     end)
   end
 
+  defp register_available_config(%MCPConfig{config: %{"plugin_release_id" => _}} = config) do
+    if MCPConfigs.get(config.id) == config and MCPConfigs.runtime_available?(config),
+      do: register_config_id(config),
+      else: {:error, :mcp_unavailable}
+  end
+
   defp register_available_config(%MCPConfig{provider_id: nil} = config),
     do: register_config_id(config)
 

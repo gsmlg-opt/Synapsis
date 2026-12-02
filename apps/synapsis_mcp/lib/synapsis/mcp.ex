@@ -68,20 +68,23 @@ defmodule Synapsis.MCP do
   def stop(name) do
     case Registry.lookup(Synapsis.MCP.Registry, name) do
       [{pid, _}] ->
-        result = DynamicSupervisor.terminate_child(Synapsis.MCP.DynamicSupervisor, pid)
-
-        if result == :ok do
-          Phoenix.PubSub.broadcast(
-            Synapsis.PubSub,
-            "tool_registry",
-            {:mcp_source_catalog_changed, %{source_name: name, status: :stopped}}
-          )
-        end
-
-        result
+        stop_pid(pid)
 
       [] ->
         {:error, :not_found}
+    end
+  end
+
+  @doc false
+  def stop_pid(pid) do
+    name = Enum.find(Registry.keys(Synapsis.MCP.Registry, pid), &is_binary/1)
+
+    with :ok <- DynamicSupervisor.terminate_child(Synapsis.MCP.DynamicSupervisor, pid) do
+      Phoenix.PubSub.broadcast(
+        Synapsis.PubSub,
+        "tool_registry",
+        {:mcp_source_catalog_changed, %{source_name: name, status: :stopped}}
+      )
     end
   end
 
@@ -109,7 +112,8 @@ defmodule Synapsis.MCP do
 
       configs =
         Enum.filter(MCPConfigs.list(), fn config ->
-          MapSet.member?(provider_ids, config.provider_id) and
+          (MapSet.member?(provider_ids, config.provider_id) or
+             get_in(config.config || %{}, ["plugin_credential_id"]) in ids) and
             (Registry.lookup(Synapsis.MCP.Registry, {:config_id, config.id}) != [] or
                Registry.lookup(Synapsis.MCP.Registry, config.name) != [])
         end)

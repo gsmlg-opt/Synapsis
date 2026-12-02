@@ -12,8 +12,8 @@ defmodule Synapsis.MCP.Transport do
     * `:streamable_http` — `base_url` (required), `mcp_path`, `headers`
       (`Backplane.McpProtocol.Transport.StreamableHTTP` options schema).
       Backplane requests `URI.append_path(base_url, mcp_path)` (mcp_path
-      default `/mcp`), so the configured `url` is split into host (`base_url`)
-      + path (`mcp_path`) to avoid a doubled `/mcp` path.
+      default `/mcp`), so the configured path is passed separately and its
+      raw query is retained on the base URI.
     * `:sse` — `server: [base_url: ...]` (nested, required) and top-level
       `headers` (`Backplane.McpProtocol.Transport.SSE` options schema).
   """
@@ -38,7 +38,7 @@ defmodule Synapsis.MCP.Transport do
   def build(%MCPConfig{transport: "streamable_http"} = c) do
     {base_url, mcp_path} = split_url(resolved_url(c))
 
-    {:streamable_http, base_url: base_url, mcp_path: mcp_path, headers: resolved_headers(c)}
+    {:streamable_http, [base_url: base_url, mcp_path: mcp_path] ++ http_headers(c)}
   end
 
   def build(%MCPConfig{transport: "sse"} = c) do
@@ -49,12 +49,13 @@ defmodule Synapsis.MCP.Transport do
   def protocol_version(%MCPConfig{transport: "sse"}), do: @legacy_sse_protocol_version
   def protocol_version(%MCPConfig{}), do: @current_protocol_version
 
-  # Split a configured endpoint URL into the host part (`base_url`) and the
-  # request path (`mcp_path`). Backplane appends `mcp_path` (default `/mcp`) to
-  # `base_url`, so passing the full URL as `base_url` would double the path.
+  # URI.append_path/2 updates only the path. Leave the query on the base URI
+  # to preserve repeated parameters, percent escapes, and their order.
   defp split_url(url) do
     uri = URI.parse(url)
-    base = URI.to_string(%URI{scheme: uri.scheme, host: uri.host, port: uri.port})
+
+    base =
+      URI.to_string(%URI{scheme: uri.scheme, host: uri.host, port: uri.port, query: uri.query})
 
     path =
       case uri.path do
@@ -78,6 +79,23 @@ defmodule Synapsis.MCP.Transport do
   end
 
   defp resolved_url(record), do: record.url
+
+  defp http_headers(%MCPConfig{config: %{"plugin_credential_id" => _}} = config) do
+    headers =
+      Map.reject(config.headers || %{}, fn {key, _} -> String.downcase(key) == "authorization" end)
+
+    [
+      headers: headers,
+      headers_provider: fn ->
+        with {:ok, token} <- Synapsis.MCPConfigs.plugin_credential(config) do
+          {:ok, %{"authorization" => "Bearer " <> token}}
+        end
+      end,
+      http_options: [allowed_origin: config.url]
+    ]
+  end
+
+  defp http_headers(config), do: [headers: resolved_headers(config)]
 
   defp resolved_headers(%MCPConfig{provider_id: id} = config) when is_binary(id) do
     headers =
