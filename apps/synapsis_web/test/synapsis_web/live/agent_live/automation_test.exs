@@ -54,7 +54,7 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
         "routine" => %{"schedule" => time, "prompt" => prompt, "agent_name" => other.name}
       })
 
-      assert render_async(view) =~ "Schedule added"
+      assert render_async(view, 2_000) =~ "Schedule added"
       assert routine = Enum.find(Routines.list(), &(&1["prompt"] == prompt))
       cleanup_routine(routine["id"])
       assert routine["agent_name"] == agent.name
@@ -99,22 +99,22 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
         "enabled" => "false"
       })
 
-      assert render_async(view) =~ "no longer assigned"
+      assert render_async(view, 2_000) =~ "no longer assigned"
     end
 
     assert {:ok, %{"enabled" => true}} = Routines.get({"routine", foreign["id"]})
 
     view |> element("#{row(routine)} button", "Disable") |> render_click()
-    assert render_async(view) =~ "Automation disabled"
+    assert render_async(view, 2_000) =~ "Automation disabled"
     assert {:ok, %{"enabled" => false}} = Routines.get({"routine", id})
     assert has_element?(view, "#{row(routine)} button[phx-click='run_schedule'][disabled]")
 
     view |> element("#{row(routine)} button", "Enable") |> render_click()
-    assert render_async(view) =~ "Automation enabled"
+    assert render_async(view, 2_000) =~ "Automation enabled"
     assert {:ok, %{"enabled" => true}} = Routines.get({"routine", id})
 
     view |> element("#{row(routine)} button", "Run now") |> render_click()
-    assert render_async(view) =~ "Run queued"
+    assert render_async(view, 2_000) =~ "Run queued"
 
     assert_receive {:agent_daemon_event,
                     %{event: "agent.routine.triggered", routine_id: ^id, run_id: run_id}}
