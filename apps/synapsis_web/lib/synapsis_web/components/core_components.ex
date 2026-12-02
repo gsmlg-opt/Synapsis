@@ -589,6 +589,7 @@ defmodule SynapsisWeb.CoreComponents do
   defp general_settings_items do
     [
       %{to: ~p"/settings", icon: "theme-light-dark", label: "Appearance"},
+      %{to: ~p"/settings/session-titles", icon: "format-title", label: "Session titles"},
       %{to: ~p"/settings/credentials", icon: "key", label: "Credentials"},
       %{to: ~p"/settings/providers", icon: "cloud", label: "Providers"},
       %{to: ~p"/settings/models", icon: "tune", label: "Models"},

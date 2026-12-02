@@ -11,6 +11,7 @@ defmodule SynapsisServer.Router do
               SynapsisWeb.AgentLive.Sessions,
               SynapsisWeb.AgentLive.Toolsets,
               SynapsisWeb.SettingsLive,
+              SynapsisWeb.TitleSettingsLive,
               SynapsisWeb.PluginMarketplaceLive,
               SynapsisWeb.CredentialLive.Index,
               SynapsisWeb.ProviderLive.Index,
@@ -135,6 +136,7 @@ defmodule SynapsisServer.Router do
     live "/local-agents/:agent_id/threads/:thread_id", LocalAgentLive.Index, :thread
 
     live "/settings", SettingsLive, :index
+    live "/settings/session-titles", TitleSettingsLive, :index
     live "/settings/plugins", PluginMarketplaceLive, :index
 
     live "/settings/credentials", CredentialLive.Index, :index

@@ -2,6 +2,29 @@ defmodule SynapsisWeb.TitleSettingsTest do
   use SynapsisWeb.ConnCase
   alias Synapsis.Provider.TitleClient
 
+  test "session titles has its own Settings menu entry", %{conn: conn} do
+    {:ok, appearance, _} = live(conn, ~p"/settings")
+    refute has_element?(appearance, "#session-title-settings")
+
+    {:ok, titles, _} =
+      appearance
+      |> element("[data-testid='general-settings-nav'] a[href='/settings/session-titles']")
+      |> render_click()
+      |> follow_redirect(conn, ~p"/settings/session-titles")
+
+    assert has_element?(titles, "h1", "Session titles")
+    assert page_title(titles) =~ "Session titles"
+    assert has_element?(titles, "#session-title-settings")
+
+    assert has_element?(
+             titles,
+             "[data-testid='general-settings-nav'] a[href='/settings/session-titles'][aria-current='page']",
+             "Session titles"
+           )
+
+    refute has_element?(titles, "#appearance-theme")
+  end
+
   test "settings persist explicit Backplane connection and named endpoint", %{conn: conn} do
     {:ok, provider} =
       Synapsis.Providers.create(%{
@@ -16,14 +39,15 @@ defmodule SynapsisWeb.TitleSettingsTest do
       Synapsis.Providers.delete(provider.id)
     end)
 
-    {:ok, view, _} = live(conn, "/settings")
-    assert has_element?(view, "#session-title-settings")
+    {:ok, view, _} = live(conn, ~p"/settings/session-titles")
 
-    assert render_submit(view, "save_title_settings", %{
+    assert view
+           |> form("#session-title-settings", %{
              "enabled" => "true",
              "provider_id" => provider.id,
              "endpoint" => "agent"
-           }) =~ "Session title settings saved"
+           })
+           |> render_submit() =~ "Session title settings saved"
 
     assert %{"enabled" => true, "provider_id" => selected, "endpoint" => "agent"} =
              TitleClient.settings()
@@ -32,11 +56,13 @@ defmodule SynapsisWeb.TitleSettingsTest do
     assert {:ok, settings} = Synapsis.Config.Store.get(:title_service, "session-titles")
     assert settings["provider_id"] == provider.id
 
-    assert render_submit(view, "save_title_settings", %{
+    assert view
+           |> form("#session-title-settings", %{
              "enabled" => "false",
              "provider_id" => provider.id,
              "endpoint" => "agent"
-           }) =~ "Session title settings saved"
+           })
+           |> render_submit() =~ "Session title settings saved"
 
     assert TitleClient.settings()["enabled"] == false
   end
