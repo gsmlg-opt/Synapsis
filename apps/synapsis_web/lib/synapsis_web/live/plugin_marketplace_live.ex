@@ -5,15 +5,14 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
   @impl true
   def mount(_params, _session, socket) do
     {:ok, credentials} = Credentials.list()
-    settings = PluginMarketplace.settings()
+    marketplaces = PluginMarketplace.marketplaces()
 
     socket =
-      assign(socket,
-        page_title: "Plugins",
-        active_tab: if(settings["url"] == "", do: "marketplace", else: "plugins"),
-        settings: settings,
+      socket
+      |> assign(
+        marketplaces: marketplaces,
         credentials: credentials,
-        endpoint_form: to_form(settings, as: :marketplace),
+        marketplace_form: nil,
         catalog: [],
         busy: nil,
         error: nil,
@@ -21,33 +20,74 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
         binding_error: nil,
         installed: PluginMarketplace.installed()
       )
+      |> assign_route()
 
-    {:ok, if(connected?(socket) and settings["url"] != "", do: refresh(socket), else: socket)}
+    {:ok,
+     if(
+       connected?(socket) and socket.assigns.active_tab == "plugins" and
+         any_enabled?(marketplaces),
+       do: refresh(socket),
+       else: socket
+     )}
   end
 
   @impl true
-  def handle_event("select_tab", %{"tab" => tab}, socket) when tab in ["marketplace", "plugins"],
-    do: {:noreply, assign(socket, :active_tab, tab)}
+  def handle_params(_params, _uri, socket), do: {:noreply, assign_route(socket)}
+
+  @impl true
+  def handle_event("close_marketplace_form", _, socket),
+    do: {:noreply, assign(socket, marketplace_form: nil)}
+
+  def handle_event("new_marketplace", _, socket),
+    do: {:noreply, assign(socket, marketplace_form: blank_marketplace_form(), error: nil)}
+
+  def handle_event("edit_marketplace", %{"id" => id}, socket) do
+    case Enum.find(socket.assigns.marketplaces, &(&1["id"] == id)) do
+      nil ->
+        {:noreply, assign(socket, error: "Refresh the marketplace and try again.")}
+
+      marketplace ->
+        {:noreply, assign(socket, marketplace_form: marketplace_form(marketplace), error: nil)}
+    end
+  end
 
   def handle_event(_, _, %{assigns: %{busy: busy}} = socket) when not is_nil(busy),
     do: {:noreply, socket}
 
-  def handle_event("configure", %{"marketplace" => attrs}, socket) do
-    case PluginMarketplace.configure(attrs["url"], attrs["credential_id"] || "") do
-      {:ok, settings} ->
+  def handle_event("save_marketplace", %{"marketplace" => attrs}, socket) do
+    result =
+      case attrs["id"] do
+        id when is_binary(id) and id != "" -> PluginMarketplace.update(id, attrs)
+        _ -> PluginMarketplace.create(attrs)
+      end
+
+    case result do
+      {:ok, _record} ->
         {:noreply,
          socket
-         |> assign(
-           settings: settings,
-           active_tab: "plugins",
-           endpoint_form: to_form(settings, as: :marketplace),
-           catalog: []
-         )
-         |> refresh()}
+         |> assign(marketplace_form: nil, error: nil)
+         |> refresh_marketplaces()}
 
       {:error, reason} ->
         {:noreply,
-         assign(socket, endpoint_form: to_form(attrs, as: :marketplace), error: message(reason))}
+         assign(socket,
+           marketplace_form: to_form(attrs, as: :marketplace),
+           error: message(reason)
+         )}
+    end
+  end
+
+  def handle_event("toggle_marketplace", %{"id" => id, "enabled" => enabled}, socket) do
+    case PluginMarketplace.set_marketplace_enabled(id, enabled in [true, "true"]) do
+      {:ok, _} -> {:noreply, refresh_marketplaces(socket)}
+      {:error, reason} -> {:noreply, assign(socket, error: message(reason))}
+    end
+  end
+
+  def handle_event("delete_marketplace", %{"id" => id}, socket) do
+    case PluginMarketplace.delete(id) do
+      :ok -> {:noreply, refresh_marketplaces(socket)}
+      {:error, reason} -> {:noreply, assign(socket, error: message(reason))}
     end
   end
 
@@ -131,10 +171,10 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   defp change_plugin(_, _), do: {:error, :not_found}
 
-  defp plugin_rows(%{catalog: catalog, installed: installed, settings: %{"url" => url}}) do
+  defp plugin_rows(%{catalog: catalog, installed: installed}) do
     releases =
       Map.new(catalog, fn release ->
-        {PluginInventory.component_id([url, release["plugin_id"]]), release}
+        {PluginInventory.component_id([release["url"], release["plugin_id"]]), release}
       end)
 
     installed = Map.new(installed, &{&1["id"], &1})
@@ -150,7 +190,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
       %{
         id: id,
         name: name,
-        url: if(release, do: url, else: installation["url"]),
+        url: if(release, do: release["url"], else: installation["url"]),
         release: release,
         installation: installation,
         enabled: enabled,
@@ -175,6 +215,11 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
   def handle_async(:catalog, {:ok, {:ok, catalog}}, socket),
     do: {:noreply, assign(socket, catalog: catalog, busy: nil, error: nil)}
 
+  def handle_async(:catalog, {:ok, {:ok, catalog, errors}}, socket) do
+    {:noreply,
+     assign(socket, catalog: catalog, busy: nil, error: Enum.map_join(errors, " ", &message/1))}
+  end
+
   def handle_async(:plugin, {:ok, {:ok, _}}, socket),
     do: {:noreply, assign(socket, installed: PluginMarketplace.installed(), busy: nil)}
 
@@ -193,8 +238,36 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     do: "Marketplace access denied. Check the credential and its plugin::read scope."
 
   defp message({:http_status, status}), do: "The marketplace returned HTTP #{status}."
-  defp message(:invalid_marketplace_url), do: "Enter a valid HTTP or HTTPS marketplace URL."
+
+  defp message(:invalid_marketplace_url),
+    do:
+      "Enter an HTTP(S) Backplane marketplace or an HTTPS Git repository on GitHub, GitLab, or Gitea."
+
   defp message(:credential_unavailable), do: "The selected credential is unavailable."
+  defp message(:duplicate_marketplace), do: "A marketplace with that URL already exists."
+  defp message(:invalid_git_ref), do: "Enter a branch, tag, or commit name, or HEAD."
+  defp message(:invalid_git_username), do: "Enter the Git username for this credential."
+  defp message(:invalid_marketplace_name), do: "Enter a marketplace name."
+
+  defp message(:marketplace_index_missing),
+    do: "The repository has no .synapsis-plugin/marketplace.json."
+
+  defp message(:git_not_found), do: "Git is not available on this machine."
+
+  defp message(:unsupported_marketplace_source),
+    do: "Only plugins stored in the marketplace repository can be installed."
+
+  defp message(:snapshot_too_large), do: "The marketplace repository is too large."
+  defp message(:builtin_marketplace), do: "The built-in marketplace cannot be deleted."
+
+  defp message(:plugin_name_mismatch),
+    do: "A plugin manifest name does not match the marketplace index."
+
+  defp message(:missing_plugin_path),
+    do: "A marketplace entry does not point at a plugin in the repository."
+
+  defp message(:invalid_marketplace), do: "The marketplace index is invalid."
+  defp message(:invalid_plugin), do: "A plugin in the marketplace could not be read."
 
   defp message(reason) when reason in [:digest_mismatch, :installed_content_changed],
     do: "Plugin integrity verification failed."
@@ -202,6 +275,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
   defp message(:component_changed),
     do: "The endpoint changed. Reopen the dialog to review its URL."
 
+  defp message(:marketplace_disabled), do: "The marketplace is disabled."
   defp message(:marketplace_unreachable), do: "The marketplace could not be reached."
   defp message(:release_changed), do: "The selected release changed. Refresh the marketplace."
   defp message(_), do: "The marketplace operation could not be completed."
@@ -211,50 +285,130 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     assigns = assign(assigns, :plugin_rows, plugin_rows(assigns))
 
     ~H"""
-    <.settings_layout current_path="/settings/plugins">
+    <.settings_layout current_path={@settings_path}>
       <div class="min-w-0 space-y-4">
         <h1 class="text-3xl font-bold">Plugins</h1>
-        <p :if={@error} role="alert" class="text-error">{@error}</p>
-
+        <p :if={@error && @marketplace_form == nil} role="alert" class="text-error">{@error}</p>
         <.dm_tab
           id="plugin-tabs"
           active_tab_name={@active_tab}
           variant="bordered"
           content_class="min-w-0 pt-4"
         >
-          <:tab name="marketplace" phx_click={JS.push("select_tab", value: %{tab: "marketplace"})}>
+          <:tab name="marketplace" phx_click={JS.navigate(~p"/settings/marketplaces")}>
             Marketplace
           </:tab>
-          <:tab name="plugins" phx_click={JS.push("select_tab", value: %{tab: "plugins"})}>
+          <:tab name="plugins" phx_click={JS.navigate(~p"/settings/plugins")}>
             Plugins
           </:tab>
           <:tab_content name="marketplace">
-            <.form
-              for={@endpoint_form}
-              id="plugin-marketplace-settings"
-              phx-submit="configure"
-              class="max-w-3xl space-y-3"
-            >
-              <.dm_input
-                field={@endpoint_form[:url]}
-                type="url"
-                label="Marketplace URL"
-                placeholder="https://backplane.example/marketplaces/backplane/synapsis"
-                required
-              />
-              <.dm_select
-                field={@endpoint_form[:credential_id]}
-                label="Credential"
-                options={[{"", "None"} | Enum.map(@credentials, &{&1.id, &1.name})]}
-              />
-              <.dm_btn type="submit" variant="primary" disabled={@busy != nil}>
-                {if @settings["url"] == "", do: "Add marketplace", else: "Save marketplace"}
-              </.dm_btn>
-            </.form>
+            <div class="space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <p class="max-w-3xl text-sm">
+                  Backplane is built in and can be disabled. Add other Backplane registries, or HTTPS Git repositories on GitHub, GitLab, or Gitea. Synapsis reads
+                  <code>.synapsis-plugin/marketplace.json</code>
+                  from the repository. Deleting a marketplace does not uninstall its plugins.
+                </p>
+                <.dm_btn
+                  type="button"
+                  variant="primary"
+                  phx-click="new_marketplace"
+                  aria-label="Add marketplace"
+                  disabled={@busy != nil}
+                >
+                  Add marketplace
+                </.dm_btn>
+              </div>
+              <.data_grid
+                id="plugin-marketplaces-grid"
+                label="Marketplaces"
+                data={@marketplaces}
+                row_id={& &1["id"]}
+              >
+                <:col :let={marketplace} label="Name">
+                  <strong>{marketplace["name"]}</strong>
+                </:col>
+                <:col :let={marketplace} label="URL" class="break-all">{marketplace["url"]}</:col>
+                <:col :let={marketplace} label="Type">
+                  {transport_label(marketplace["transport"])}
+                </:col>
+                <:col :let={marketplace} label="Status">
+                  <.dm_badge
+                    size="sm"
+                    variant={if marketplace["enabled"], do: "success", else: "neutral"}
+                  >
+                    {if marketplace["enabled"], do: "Enabled", else: "Disabled"}
+                  </.dm_badge>
+                </:col>
+                <:col :let={marketplace} label="Actions" searchable={false}>
+                  <div class="flex gap-1">
+                    <.dm_tooltip
+                      :let={attrs}
+                      id={"marketplace-#{marketplace["id"]}-edit"}
+                      content="Edit marketplace"
+                    >
+                      <.dm_btn
+                        {attrs}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        shape="circle"
+                        phx-click="edit_marketplace"
+                        phx-value-id={marketplace["id"]}
+                        aria-label={"Edit #{marketplace["name"]} marketplace"}
+                        disabled={@busy != nil}
+                      >
+                        <.dm_mdi name="pencil" />
+                      </.dm_btn>
+                    </.dm_tooltip>
+                    <.dm_tooltip
+                      :let={attrs}
+                      id={"marketplace-#{marketplace["id"]}-toggle"}
+                      content={if marketplace["enabled"], do: "Disable", else: "Enable"}
+                    >
+                      <.dm_btn
+                        {attrs}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        shape="circle"
+                        phx-click="toggle_marketplace"
+                        phx-value-id={marketplace["id"]}
+                        phx-value-enabled={to_string(marketplace["enabled"] != true)}
+                        aria-label={"#{if marketplace["enabled"], do: "Disable", else: "Enable"} #{marketplace["name"]} marketplace"}
+                        disabled={@busy != nil}
+                      >
+                        <.dm_mdi name={if marketplace["enabled"], do: "pause", else: "play"} />
+                      </.dm_btn>
+                    </.dm_tooltip>
+                    <.dm_tooltip
+                      :let={attrs}
+                      :if={not marketplace["builtin"]}
+                      id={"marketplace-#{marketplace["id"]}-delete"}
+                      content="Delete marketplace"
+                    >
+                      <.dm_btn
+                        {attrs}
+                        type="button"
+                        size="sm"
+                        variant="error"
+                        shape="circle"
+                        phx-click="delete_marketplace"
+                        phx-value-id={marketplace["id"]}
+                        aria-label={"Delete #{marketplace["name"]} marketplace"}
+                        disabled={@busy != nil}
+                      >
+                        <.dm_mdi name="delete" />
+                      </.dm_btn>
+                    </.dm_tooltip>
+                  </div>
+                </:col>
+              </.data_grid>
+            </div>
           </:tab_content>
           <:tab_content name="plugins">
             <div class="space-y-3">
-              <div :if={@settings["url"] != ""} class="flex justify-end">
+              <div :if={any_enabled?(@marketplaces)} class="flex justify-end">
                 <.dm_tooltip :let={attrs} id="plugins-refresh" content="Refresh plugins">
                   <.dm_btn
                     {attrs}
@@ -272,9 +426,9 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
               <p :if={@busy == :catalog} role="status">Loading plugins…</p>
               <p :if={@busy == :plugin} role="status">Updating plugin…</p>
               <p :if={@plugin_rows == [] and @busy == nil and @error == nil}>
-                {if @settings["url"] == "",
-                  do: "Add a marketplace to discover plugins.",
-                  else: "This marketplace has no published plugins."}
+                {if any_enabled?(@marketplaces),
+                  do: "These marketplaces have no published plugins.",
+                  else: "The marketplace is disabled."}
               </p>
               <.data_grid
                 :if={@plugin_rows != []}
@@ -377,6 +531,63 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
         </.dm_tab>
 
         <.dm_modal
+          :if={@marketplace_form}
+          id="plugin-marketplace-modal"
+          size="md"
+          class="synapsis-mcp-modal"
+          phx-hook="MCPFormModal"
+          data-close-event="close_marketplace_form"
+        >
+          <:title>
+            {if @marketplace_form[:id].value in [nil, ""],
+              do: "Add marketplace",
+              else: "Edit marketplace"}
+          </:title>
+          <:body>
+            <p :if={@error} role="alert" class="mb-3 text-error">{@error}</p>
+            <.form
+              for={@marketplace_form}
+              id="plugin-marketplace-form"
+              phx-submit="save_marketplace"
+              class="space-y-3"
+            >
+              <input type="hidden" name="marketplace[id]" value={@marketplace_form[:id].value} />
+              <.dm_input field={@marketplace_form[:name]} label="Name" required />
+              <.dm_input
+                field={@marketplace_form[:url]}
+                type="text"
+                label="Marketplace URL"
+                placeholder="https://github.com/org/plugins"
+                required
+              />
+              <.dm_input field={@marketplace_form[:ref]} label="Git ref" placeholder="HEAD" />
+              <.dm_input
+                field={@marketplace_form[:git_username]}
+                label="Git username"
+                placeholder="x-access-token"
+              />
+              <.dm_select
+                field={@marketplace_form[:credential_id]}
+                label="Credential"
+                options={[{"", "None"} | Enum.map(@credentials, &{&1.id, &1.name})]}
+              />
+              <.dm_checkbox field={@marketplace_form[:enabled]} label="Enabled" />
+              <p class="text-sm">
+                Git ref and username apply to a Git repository. Deleting a marketplace does not uninstall its plugins.
+              </p>
+              <div class="flex items-center gap-2">
+                <.dm_btn type="submit" variant="primary" disabled={@busy != nil}>
+                  Save marketplace
+                </.dm_btn>
+                <.dm_btn type="button" variant="ghost" phx-click="close_marketplace_form">
+                  Cancel
+                </.dm_btn>
+              </div>
+            </.form>
+          </:body>
+        </.dm_modal>
+
+        <.dm_modal
           :if={@editing_installation}
           id="plugin-mcp-credentials"
           size="md"
@@ -421,4 +632,59 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   defp plugin_version(%{release: release}),
     do: release["upstream_version"] || String.slice(release["artifact_digest"], 0, 12)
+
+  defp assign_route(socket) do
+    marketplace? = socket.assigns.live_action == :marketplaces
+
+    assign(socket,
+      active_tab: if(marketplace?, do: "marketplace", else: "plugins"),
+      page_title: if(marketplace?, do: "Marketplaces", else: "Plugins"),
+      settings_path: if(marketplace?, do: "/settings/marketplaces", else: "/settings/plugins")
+    )
+  end
+
+  defp any_enabled?(marketplaces), do: Enum.any?(marketplaces, &(&1["enabled"] == true))
+
+  defp transport_label("git"), do: "Git"
+  defp transport_label("registry"), do: "Backplane registry"
+  defp transport_label(_), do: "Marketplace"
+
+  defp blank_marketplace_form do
+    to_form(
+      %{
+        "id" => "",
+        "name" => "",
+        "url" => "",
+        "ref" => "HEAD",
+        "git_username" => "x-access-token",
+        "credential_id" => "",
+        "enabled" => true
+      },
+      as: :marketplace
+    )
+  end
+
+  defp marketplace_form(record) do
+    to_form(
+      Map.take(record, ["id", "name", "url", "ref", "git_username", "credential_id", "enabled"]),
+      as: :marketplace
+    )
+  end
+
+  defp refresh_marketplaces(socket) do
+    marketplaces = PluginMarketplace.marketplaces()
+    socket = assign(socket, marketplaces: marketplaces, error: nil)
+
+    if any_enabled?(marketplaces) do
+      push_navigate(socket, to: ~p"/settings/plugins")
+    else
+      socket = assign(socket, catalog: [], busy: nil, active_tab: "marketplace")
+
+      if socket.assigns.live_action == :marketplaces do
+        socket
+      else
+        push_navigate(socket, to: ~p"/settings/marketplaces")
+      end
+    end
+  end
 end

@@ -137,7 +137,8 @@ defmodule SynapsisServer.Router do
 
     live "/settings", SettingsLive, :index
     live "/settings/session-titles", TitleSettingsLive, :index
-    live "/settings/plugins", PluginMarketplaceLive, :index
+    live "/settings/plugins", PluginMarketplaceLive, :plugins
+    live "/settings/marketplaces", PluginMarketplaceLive, :marketplaces
 
     live "/settings/credentials", CredentialLive.Index, :index
 

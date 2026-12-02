@@ -606,6 +606,11 @@ defmodule SynapsisWeb.CoreComponents do
 
   defp settings_path_active?(current_path, "/settings"), do: current_path == "/settings"
 
+  defp settings_path_active?(current_path, "/settings/plugins") do
+    current_path in ["/settings/plugins", "/settings/marketplaces"] or
+      String.starts_with?(current_path, "/settings/plugins/")
+  end
+
   defp settings_path_active?(current_path, path) do
     current_path == path or String.starts_with?(current_path, path <> "/")
   end

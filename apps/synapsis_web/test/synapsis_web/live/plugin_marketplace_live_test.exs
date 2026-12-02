@@ -4,11 +4,12 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
   alias Backplane.PluginProtocol.Archive
   alias Synapsis.{Config.Store, Credentials, MCP, MCPConfigs, PluginMarketplace, Skills}
 
-  @prefix "/marketplaces/backplane/synapsis/plugin-protocol/v1"
+  @prefix "/marketplaces/backplane/plugin-protocol/v1"
   @schema "https://agent-plugins.org/schemas/1.0.0/"
 
   setup do
     Synapsis.DataCase.clear_config_store(:plugin)
+    assert {:ok, %{"enabled" => false}} = PluginMarketplace.set_marketplace_enabled(false)
 
     on_exit(fn ->
       for record <- PluginMarketplace.installed(), do: PluginMarketplace.uninstall(record["id"])
@@ -16,8 +17,79 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     end)
 
     server = Gaoxy.Test.open()
-    url = Gaoxy.Test.url(server, "/marketplaces/backplane/synapsis")
+    url = Gaoxy.Test.url(server, "/marketplaces/backplane")
     %{server: server, url: url}
+  end
+
+  test "defaults to the built-in Backplane marketplace until an operator disables it" do
+    Store.delete(:plugin, "backplane-marketplace")
+
+    assert PluginMarketplace.settings() == %{
+             "id" => "backplane-marketplace",
+             "kind" => "marketplace",
+             "name" => "Backplane",
+             "url" => "https://backplane.gsmlg.net/marketplaces/backplane",
+             "credential_id" => "",
+             "enabled" => true,
+             "builtin" => true,
+             "transport" => "registry",
+             "ref" => "HEAD",
+             "git_username" => "x-access-token"
+           }
+
+    assert {:ok, %{"enabled" => false, "builtin" => true}} =
+             PluginMarketplace.set_marketplace_enabled(false)
+
+    assert PluginMarketplace.catalog() == {:ok, []}
+
+    assert {:error, :marketplace_disabled} =
+             PluginMarketplace.install(
+               PluginMarketplace.builtin_url(),
+               Ecto.UUID.generate(),
+               Ecto.UUID.generate(),
+               String.duplicate("ab", 32)
+             )
+  end
+
+  test "shows the disabled built-in marketplace without loading a catalog", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/settings/marketplaces")
+
+    assert has_element?(
+             view,
+             "[role='tab'][data-tab-name='marketplace'][aria-selected='true']"
+           )
+
+    assert has_element?(view, "a[aria-current='page'][href='/settings/plugins']", "Plugins")
+
+    refute has_element?(view, "#plugin-marketplace-form")
+
+    assert grid_has_element?(
+             view,
+             "plugin-marketplaces-grid",
+             "[data-label='URL']",
+             PluginMarketplace.builtin_url()
+           )
+
+    assert grid_has_element?(
+             view,
+             "plugin-marketplaces-grid",
+             "[data-label='Status'] .badge",
+             "Disabled"
+           )
+
+    grid_click(view, "plugin-marketplaces-grid", "[aria-label='Edit Backplane marketplace']")
+
+    refute has_element?(
+             view,
+             "#plugin-marketplace-form input[name='marketplace[enabled]'][type='checkbox'][checked]"
+           )
+
+    view |> element("button", "Cancel") |> render_click()
+    refute has_element?(view, "#plugin-marketplace-form")
+    view = follow_tab(view, conn, "plugins")
+    assert has_element?(view, "#plugin-tabs", "The marketplace is disabled.")
+    refute has_element?(view, "[aria-label='Refresh plugins']")
+    refute has_element?(view, "#plugin-marketplaces-grid")
   end
 
   test "discovers a package in Plugins and persists enable, disable and re-enable", ctx do
@@ -31,16 +103,24 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     end)
 
     publish(ctx.server, [{release, fn -> archive end}])
-    {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
-    assert has_element?(view, "[role='tab'][data-tab-name='marketplace'][aria-selected='true']")
+    {:ok, view, _} = live(ctx.conn, ~p"/settings/marketplaces")
 
-    view
-    |> form("#plugin-marketplace-settings",
-      marketplace: %{url: ctx.url, credential_id: credential.id}
-    )
-    |> render_submit()
+    assert has_element?(
+             view,
+             "[role='tab'][data-tab-name='marketplace'][aria-selected='true']"
+           )
+
+    grid_click(view, "plugin-marketplaces-grid", "[aria-label='Edit Backplane marketplace']")
+
+    view =
+      submit_marketplace(view, ctx.conn, "#plugin-marketplace-form", %{
+        url: ctx.url,
+        credential_id: credential.id,
+        enabled: "true"
+      })
 
     render_async(view)
+
     assert has_element?(view, "[role='tab'][data-tab-name='plugins'][aria-selected='true']")
     assert grid_has_element?(view, "plugins-grid", "[data-label='Plugin']", "demo")
     assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Disabled")
@@ -195,6 +275,69 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert MCPConfigs.get(component["id"])
   end
 
+  @tag :tmp_dir
+  test "adds a Git marketplace and installs its plugin", %{conn: conn, tmp_dir: tmp_dir} do
+    repo = Path.join(tmp_dir, "team-plugins")
+    init_git_marketplace(repo)
+
+    {:ok, view, _} = live(conn, ~p"/settings/marketplaces")
+    view |> element("[aria-label='Add marketplace']") |> render_click()
+
+    view =
+      submit_marketplace(view, conn, "#plugin-marketplace-form", %{
+        name: "Team",
+        url: repo,
+        ref: "HEAD",
+        git_username: "x-access-token"
+      })
+
+    render_async(view)
+    assert has_element?(view, "[role='tab'][data-tab-name='plugins'][aria-selected='true']")
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Plugin']", "demo")
+
+    view = follow_tab(view, conn, "marketplace")
+    assert grid_has_element?(view, "plugin-marketplaces-grid", "[data-label='Name']", "Team")
+    assert grid_has_element?(view, "plugin-marketplaces-grid", "[data-label='Type']", "Git")
+
+    view = follow_tab(view, conn, "plugins")
+    render_async(view)
+    grid_click(view, "plugins-grid", "[aria-label='Enable demo']")
+    render_async(view)
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Version']", "1.0.0")
+    assert [%{"skill" => [skill], "mcp" => [mcp]}] = PluginMarketplace.installed()
+    assert Skills.get(skill["id"]).name == "hello"
+    assert MCPConfigs.get(mcp["id"]).url == "http://127.0.0.1:9/mcp"
+
+    view = follow_tab(view, conn, "marketplace")
+    grid_click(view, "plugin-marketplaces-grid", "[aria-label='Edit Team marketplace']")
+
+    view = submit_marketplace(view, conn, "#plugin-marketplace-form", %{name: "Team plugins"})
+    render_async(view)
+    view = follow_tab(view, conn, "marketplace")
+
+    assert grid_has_element?(
+             view,
+             "plugin-marketplaces-grid",
+             "[data-label='Name']",
+             "Team plugins"
+           )
+
+    grid_click(
+      view,
+      "plugin-marketplaces-grid",
+      "[aria-label='Delete Team plugins marketplace']"
+    )
+
+    assert [%{"name" => "demo"}] = PluginMarketplace.installed()
+
+    refute grid_has_element?(
+             view,
+             "plugin-marketplaces-grid",
+             "[data-label='Name']",
+             "Team plugins"
+           )
+  end
+
   test "invalid settings and failed catalog authentication are visible", ctx do
     assert {:error, :invalid_marketplace_url} = PluginMarketplace.configure(nil, "")
 
@@ -209,10 +352,92 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
       resp(conn, 401, "")
     end)
 
-    {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
-    view |> form("#plugin-marketplace-settings", marketplace: %{url: ctx.url}) |> render_submit()
+    {:ok, view, _} = live(ctx.conn, ~p"/settings/marketplaces")
+    grid_click(view, "plugin-marketplaces-grid", "[aria-label='Edit Backplane marketplace']")
+
+    view =
+      submit_marketplace(view, ctx.conn, "#plugin-marketplace-form", %{
+        url: ctx.url,
+        enabled: "true"
+      })
+
     render_async(view)
     assert has_element?(view, "[role=alert]", "Marketplace access denied")
+  end
+
+  defp follow_tab(view, conn, tab) do
+    path = if tab == "marketplace", do: ~p"/settings/marketplaces", else: ~p"/settings/plugins"
+
+    {:ok, view, _html} =
+      view
+      |> element("[role='tab'][data-tab-name='#{tab}']")
+      |> render_click()
+      |> follow_redirect(conn, path)
+
+    view
+  end
+
+  defp submit_marketplace(view, conn, form_id, params) do
+    {:ok, view, _html} =
+      view
+      |> form(form_id, marketplace: params)
+      |> render_submit()
+      |> follow_redirect(conn, ~p"/settings/plugins")
+
+    view
+  end
+
+  defp init_git_marketplace(repo) do
+    manifest = %{
+      "$schema" => @schema <> "plugin.schema.json",
+      "name" => "demo",
+      "version" => "1.0.0",
+      "description" => "Demo"
+    }
+
+    files = %{
+      ".synapsis-plugin/marketplace.json" =>
+        JSON.encode!(%{
+          "name" => "Team",
+          "plugins" => [%{"name" => "demo", "source" => "./plugins/demo"}]
+        }),
+      "plugins/demo/.synapsis-plugin/plugin.json" => JSON.encode!(manifest),
+      "plugins/demo/skills/hello/SKILL.md" =>
+        "---\nname: hello\ndescription: Read the example.\n---\nUse the example.\n",
+      "plugins/demo/mcp.json" =>
+        JSON.encode!(%{
+          "$schema" => @schema <> "mcp.schema.json",
+          "mcpServers" => %{
+            "echo" => %{"type" => "streamable-http", "url" => "http://127.0.0.1:9/mcp"}
+          }
+        })
+    }
+
+    File.mkdir_p!(repo)
+
+    Enum.each(files, fn {relative, contents} ->
+      path = Path.join(repo, relative)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, contents)
+    end)
+
+    git!(repo, ["init"])
+    git!(repo, ["add", "."])
+
+    git!(repo, [
+      "-c",
+      "user.email=marketplace@example.com",
+      "-c",
+      "user.name=Marketplace",
+      "commit",
+      "-m",
+      "init"
+    ])
+  end
+
+  defp git!(repo, args) do
+    {output, 0} = System.cmd("git", args, cd: repo, stderr_to_stdout: true)
+    output
   end
 
   defp register_server(name) do

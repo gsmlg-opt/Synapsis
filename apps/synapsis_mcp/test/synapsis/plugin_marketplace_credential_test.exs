@@ -8,7 +8,7 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
   alias Synapsis.{Config.Store, Credentials, MCPConfigs, PluginMarketplace}
   alias Synapsis.MCP.Transport
 
-  @registry "/marketplaces/backplane/synapsis"
+  @registry "/marketplaces/backplane"
   @protocol @registry <> "/plugin-protocol/v1"
   @schema "https://agent-plugins.org/schemas/1.0.0/"
 

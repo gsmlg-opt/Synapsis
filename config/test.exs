@@ -12,6 +12,8 @@ config :synapsis_data, encryption_key: "test-encryption-key-32bytes!!!!!"
 
 config :logger, level: :warning
 
+config :synapsis_mcp, :allow_local_marketplace_git, true
+
 # Every BEAM that loads test config (a test run, or an editor language server
 # compiling with MIX_ENV=test) gets its own data root, so loading config can
 # never wipe the stores of a suite that is already running. Roots left by
