@@ -335,8 +335,8 @@ defmodule SynapsisServer.SessionControllerTest do
       %{"data" => %{"id" => id}} = json_response(create_conn, 201)
       {:ok, session} = Synapsis.Sessions.get(id)
 
-      # 15 messages × 12k tokens each = 180k > 160k (80% of claude-sonnet 200k limit)
-      for i <- 1..15 do
+      # 16 messages × 12k tokens each = 192k > 180k (90% of claude-sonnet 200k limit)
+      for i <- 1..16 do
         (fn a -> Synapsis.Message.append(a.session_id, a) end).(%{
           session_id: session.id,
           role: if(rem(i, 2) == 0, do: "assistant", else: "user"),
