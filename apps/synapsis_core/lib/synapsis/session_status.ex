@@ -2,34 +2,24 @@ defmodule Synapsis.SessionStatus do
   @moduledoc """
   Exact durable session metadata observation, without turns or live Worker calls.
 
-  One linked reader shares an absolute deadline of at most five seconds with
-  the exact Store.get_meta read. The 1 MiB external-size budget applies to the
-  already read metadata, not pre-decode allocations. Public JSON is at most
-  64 KiB. Durable status describes the saved record, not current activity.
+  The linked reader uses one absolute deadline of at most five seconds for
+  metadata, title and public projection. The 1 MiB external-size budget applies
+  to the already read metadata, not pre-decode allocations. Public JSON is at
+  most 64 KiB. Durable status describes the saved record, not current activity.
   The public projection is also used for Worker-owned live metadata.
   """
-  alias Synapsis.Session.Store
+  alias Synapsis.Session.{Store, Titles}
   @output_limit 65_536
   @metadata_limit 1_048_576
   @text_fields ~w(title agent provider model status)a
-  @errors ~w(not_found timeout malformed_metadata payload_too_large storage_unavailable)a
+  @errors ~w(not_found timeout malformed_metadata payload_too_large output_limit storage_unavailable)a
 
   def read(input, context, opts \\ []) do
     with :ok <- validate(input),
          :ok <- context_valid(context),
          {:ok, deadline} <- deadline(opts),
-         id = Map.get(input, "session_id", context.session_id),
-         {:ok, meta} <- bounded_read(id, deadline),
-         {:ok, meta} <- Synapsis.Session.Titles.project(meta),
-         {:ok, session} <- project(meta, id),
-         result = %{source: "durable", session: session},
-         {:ok, json} <- Synapsis.JSON.encode(result),
-         true <- byte_size(json) <= @output_limit,
-         :ok <- remaining(deadline) do
-      {:ok, result}
-    else
-      false -> {:error, :output_limit}
-      {:error, reason} when is_atom(reason) -> {:error, reason}
+         id = Map.get(input, "session_id", context.session_id) do
+      bounded_read(id, deadline)
     end
   end
 
@@ -100,35 +90,65 @@ defmodule Synapsis.SessionStatus do
       task =
         Task.async(fn ->
           try do
-            with :ok <- remaining(deadline),
-                 result <- Store.get_meta(id, timeout: max(deadline - now(), 1)),
-                 :ok <- remaining(deadline) do
-              result
-            end
+            durable_result(id, deadline)
           rescue
             _ -> {:error, :storage_unavailable}
           catch
             :exit, {:timeout, _} -> {:error, :timeout}
+            :exit, :timeout -> {:error, :timeout}
             _, _ -> {:error, :storage_unavailable}
           end
         end)
 
       case Task.yield(task, max(deadline - now(), 0)) do
-        {:ok, {:ok, meta}} ->
-          with :ok <- remaining(deadline), do: {:ok, meta}
+        {:ok, {:ok, result}} ->
+          with :ok <- remaining(deadline), do: {:ok, result}
 
-        {:ok, {:error, reason}} when reason in @errors ->
-          {:error, reason}
+        {:ok, {:error, reason} = error} when reason in @errors ->
+          with :ok <- remaining(deadline), do: error
 
         nil ->
           Task.shutdown(task, :brutal_kill)
           {:error, :timeout}
 
         _ ->
-          {:error, :storage_unavailable}
+          with :ok <- remaining(deadline), do: {:error, :storage_unavailable}
       end
     end
   end
+
+  defp durable_result(id, deadline) do
+    with {:ok, timeout} <- remaining_timeout(deadline),
+         {:ok, meta} <- Store.get_meta(id, timeout: timeout),
+         :ok <- validate_raw_meta(meta, id),
+         {:ok, timeout} <- remaining_timeout(deadline),
+         {:ok, meta} <- Titles.project(id, meta, timeout: timeout),
+         :ok <- remaining(deadline),
+         {:ok, session} <- project(meta, id),
+         result = %{source: "durable", session: session},
+         {:ok, json} <- Synapsis.JSON.encode(result),
+         true <- byte_size(json) <= @output_limit do
+      {:ok, result}
+    else
+      false -> {:error, :output_limit}
+      error -> error
+    end
+  end
+
+  defp validate_raw_meta(meta, id) when is_map(meta) and not is_struct(meta) do
+    cond do
+      :erlang.external_size(meta) > @metadata_limit ->
+        {:error, :payload_too_large}
+
+      Map.get(meta, :id, id) !== id or Map.get(meta, "id", id) !== id ->
+        {:error, :malformed_metadata}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_raw_meta(_, _), do: {:error, :malformed_metadata}
 
   defp timestamp(nil), do: {:ok, nil}
 
@@ -155,6 +175,15 @@ defmodule Synapsis.SessionStatus do
 
   defp uuid?(id) when is_binary(id), do: match?({:ok, ^id}, Ecto.UUID.cast(id))
   defp uuid?(_), do: false
-  defp remaining(deadline), do: if(deadline > now(), do: :ok, else: {:error, :timeout})
+
+  defp remaining(deadline) do
+    with {:ok, _timeout} <- remaining_timeout(deadline), do: :ok
+  end
+
+  defp remaining_timeout(deadline) do
+    timeout = deadline - now()
+    if timeout > 0, do: {:ok, timeout}, else: {:error, :timeout}
+  end
+
   defp now, do: System.monotonic_time(:millisecond)
 end

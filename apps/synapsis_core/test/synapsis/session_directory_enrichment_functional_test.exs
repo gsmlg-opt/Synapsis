@@ -67,6 +67,30 @@ defmodule Synapsis.SessionDirectoryEnrichmentFunctionalTest do
     end
   end
 
+  test "directory scan and enrichment capture share the caller's title deadline", ctx do
+    id = persist(ctx.marker, [message("user", "Read the title")])
+    deadline = System.monotonic_time(:millisecond) + 4_000
+
+    {result, events} =
+      observe(fn ->
+        SessionDirectory.list(
+          %{"search" => ctx.marker, "include_last_message" => true},
+          ctx.context,
+          deadline: deadline,
+          node_executable: node_executable()
+        )
+      end)
+
+    assert {:ok, %{sessions: [%{id: ^id}]}} = result
+    title_key = Store.value_key(id, "title")
+
+    assert [[^title_key, scan_opts], [^title_key, capture_title_opts]] =
+             Enum.filter(calls(events, KV, :get), fn [key, _] -> key == title_key end)
+
+    assert scan_opts[:timeout] in 1..4_000
+    assert capture_title_opts[:timeout] in 1..scan_opts[:timeout]
+  end
+
   test "first eligible authored user derives a title while latest visible Markdown supplies preview",
        ctx do
     imported = %{
@@ -247,6 +271,7 @@ defmodule Synapsis.SessionDirectoryEnrichmentFunctionalTest do
     assert [[^id, capture_opts]] = calls(events, ReadSnapshot, :capture)
     assert capture_opts[:deadline] == deadline
     assert capture_opts[:max_bytes] == 1_048_576
+
     pages = calls(events, ReadSnapshot, :read_page)
     assert length(pages) == 4
     handles = Enum.map(pages, &hd/1)

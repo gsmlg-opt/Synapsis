@@ -304,7 +304,6 @@ defmodule Synapsis.Session.Worker do
         {session, agent, pc, graph, engine_state, engine_ctx, project_path} ->
           # Successful boot clears the poison-protection failure counter.
           Synapsis.Session.Quarantine.clear(session.id)
-          Phoenix.PubSub.subscribe(Synapsis.PubSub, "session:#{session.id}")
           Logger.info("session_worker_started", session_id: session.id)
 
           data = %__MODULE__{
@@ -459,11 +458,9 @@ defmodule Synapsis.Session.Worker do
   def handle_event({:call, from}, {:public_status, deadline}, state, data) do
     result =
       with :ok <- public_status_remaining(deadline),
-           {:ok, title_meta} <-
-             Synapsis.Session.Titles.project(Synapsis.Session.to_meta(data.session)),
            {:ok, session} <-
              Synapsis.SessionStatus.project(
-               title_meta,
+               Synapsis.Session.to_meta(data.session),
                data.session_id
              ),
            result = %{
@@ -769,19 +766,20 @@ defmodule Synapsis.Session.Worker do
           Map.take(projected, [:title, :title_source, :title_revision, :title_incarnation])
         )
 
-      keep(%{data | session: session})
+      {:keep_state, %{data | session: session}, [timeout_action()]}
     else
       keep(data)
     end
   end
 
   def handle_event(:info, {:title_claimed, token, claimed}, _state, %{title_owner: token} = data),
-    do: keep(%{data | title_claimed: claimed})
+    do: {:keep_state, %{data | title_claimed: claimed}, [timeout_action()]}
 
   def handle_event(:info, {ref, _result}, _state, %{title_task: %Task{ref: ref}} = data) do
     Process.demonitor(ref, [:flush])
     if data.title_timer, do: Process.cancel_timer(data.title_timer)
-    keep(%{data | title_task: nil, title_timer: nil, title_owner: nil, title_claimed: nil})
+    data = %{data | title_task: nil, title_timer: nil, title_owner: nil, title_claimed: nil}
+    {:keep_state, data, [timeout_action()]}
   end
 
   def handle_event(
@@ -790,13 +788,13 @@ defmodule Synapsis.Session.Worker do
         _state,
         %{title_task: %Task{ref: ref}} = data
       ),
-      do: keep(Synapsis.Session.Worker.Titles.stop(data))
+      do: {:keep_state, Synapsis.Session.Worker.Titles.stop(data), [timeout_action()]}
 
   def handle_event(:info, {:title_timeout, ref}, _state, %{title_task: %Task{ref: ref}} = data),
-    do: keep(Synapsis.Session.Worker.Titles.stop(data, :timeout))
+    do: {:keep_state, Synapsis.Session.Worker.Titles.stop(data, :timeout), [timeout_action()]}
 
   def handle_event(:info, {"session_title_updated", event}, _state, data),
-    do: keep(Synapsis.Session.Worker.Titles.updated(data, event))
+    do: {:keep_state, Synapsis.Session.Worker.Titles.updated(data, event), [timeout_action()]}
 
   def handle_event(:info, {ref, result}, _state, %{runtime_task: %Task{ref: ref}} = data) do
     Process.demonitor(ref, [:flush])

@@ -2,11 +2,11 @@ defmodule Synapsis.SessionDirectory do
   @moduledoc """
   Bounded durable session directory for a trusted operator.
 
-  Default calls read only key pages and individual metadata, never turns or live
-  processes. Scans pages of 100, at most 1,000 candidate keys; any further
-  candidate returns `:scan_limit` instead of a partially sorted result. Orphan
-  keys are skipped. The 1 MiB aggregate external-size budget applies to already
-  read metadata, including full raw configs, not pre-decode allocations.
+  Default calls read only key pages, individual metadata and title sidecars,
+  never turns or live processes. Scans pages of 100, at most 1,000 candidate keys;
+  any further candidate returns `:scan_limit` instead of a partially sorted result.
+  Orphan keys are skipped. The 1 MiB aggregate external-size budget applies to
+  already read metadata, including full raw configs, not pre-decode allocations.
 
   Filters precede updated_at descending / id ascending ordering and offset
   pagination. Missing timestamps sort last. Activity means durable updated_at
@@ -19,7 +19,7 @@ defmodule Synapsis.SessionDirectory do
   lifecycles are validated together after helper completion, before pure result
   fitting. Public pretty JSON has a separate 64 KiB prefix/omission budget.
   """
-  alias Synapsis.Session.{ReadSnapshot, Store}
+  alias Synapsis.Session.{ReadSnapshot, Store, Titles}
   alias Synapsis.SessionDirectory.{History, Projection, Result}
   alias Synapsis.SessionDirectory.History.Services
   alias Synapsis.SessionDirectory.Projection.PortSession
@@ -40,10 +40,13 @@ defmodule Synapsis.SessionDirectory do
          {:ok, rows} <- bounded_read(deadline),
          :ok <- remaining(deadline),
          {entries, page} = select(rows, input, captured_now),
-         {:ok, entries} <- materialize(entries, input, captured_now, opts, deadline),
          :ok <- remaining(deadline),
-         {:ok, result} <- Result.fit_rendered(entries, page),
-         :ok <- remaining(deadline) do
+         materialized <- materialize(entries, input, captured_now, opts, deadline),
+         :ok <- remaining(deadline),
+         {:ok, entries} <- materialized,
+         fitted <- Result.fit_rendered(entries, page),
+         :ok <- remaining(deadline),
+         {:ok, result} <- fitted do
       {:ok, result}
     else
       {:error, reason} when is_atom(reason) -> {:error, reason}
@@ -101,6 +104,8 @@ defmodule Synapsis.SessionDirectory do
           rescue
             _ -> {:error, :storage_unavailable}
           catch
+            :exit, {:timeout, _} -> {:error, :timeout}
+            :exit, :timeout -> {:error, :timeout}
             _, _ -> {:error, :storage_unavailable}
           end
         end)
@@ -109,15 +114,15 @@ defmodule Synapsis.SessionDirectory do
         {:ok, {:ok, rows}} ->
           {:ok, rows}
 
-        {:ok, {:error, reason}} when reason in @errors ->
-          {:error, reason}
+        {:ok, {:error, reason} = error} when reason in @errors ->
+          with :ok <- remaining(deadline), do: error
 
         nil ->
           Task.shutdown(task, :brutal_kill)
           {:error, :timeout}
 
         _ ->
-          {:error, :storage_unavailable}
+          with :ok <- remaining(deadline), do: {:error, :storage_unavailable}
       end
     end
   end
@@ -142,11 +147,12 @@ defmodule Synapsis.SessionDirectory do
 
   defp read_metadata(ids, bytes, rows, deadline) do
     Enum.reduce_while(ids, {:ok, bytes, rows}, fn id, {:ok, bytes, rows} ->
-      with :ok <- remaining(deadline),
-           {:ok, meta} <- Store.get_meta(id, timeout: max(deadline - now(), 1)),
-           {:ok, meta} <- Synapsis.Session.Titles.project(meta),
-           :ok <- remaining(deadline),
-           size = bytes + :erlang.external_size(meta),
+      with {:ok, timeout} <- remaining_timeout(deadline),
+           {:ok, meta} <- Store.get_meta(id, timeout: timeout),
+           raw_size = :erlang.external_size(meta),
+           true <- bytes + raw_size <= @metadata_limit,
+           {:ok, meta} <- project_title(meta, id, deadline),
+           size = bytes + max(raw_size, :erlang.external_size(meta)),
            true <- size <= @metadata_limit,
            {:ok, row} <- project(meta, id) do
         {:cont, {:ok, size, [row | rows]}}
@@ -157,6 +163,24 @@ defmodule Synapsis.SessionDirectory do
       end
     end)
   end
+
+  defp project_title(meta, id, deadline) when is_map(meta) and not is_struct(meta) do
+    with true <- Map.get(meta, :id, id) === id and Map.get(meta, "id", id) === id,
+         {:ok, timeout} <- remaining_timeout(deadline),
+         result <- Titles.project(id, meta, timeout: timeout),
+         :ok <- remaining(deadline) do
+      case result do
+        {:ok, _meta} -> result
+        {:error, :timeout} -> result
+        {:error, _reason} -> {:error, :storage_unavailable}
+      end
+    else
+      false -> {:error, :malformed_metadata}
+      error -> error
+    end
+  end
+
+  defp project_title(_, _, _), do: {:error, :malformed_metadata}
 
   defp project(meta, id) when is_map(meta) and not is_struct(meta) do
     if field(meta, :id) === id and
@@ -230,8 +254,10 @@ defmodule Synapsis.SessionDirectory do
 
     if projection?(input) or message_limit > 0 do
       with {:ok, captured} <- capture(entries, input, captured_now, deadline),
+           :ok <- remaining(deadline),
            {:ok, enriched} <-
              enrich(captured, input, message_limit, opts[:node_executable], deadline),
+           :ok <- remaining(deadline),
            {:ok, retained} <- validate_lifecycles(enriched) do
         {:ok, retained}
       end
@@ -267,9 +293,10 @@ defmodule Synapsis.SessionDirectory do
 
   defp capture(entries, input, captured_now, deadline) do
     Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, acc} ->
-      with {:ok, handle} <-
+      with :ok <- remaining(deadline),
+           {:ok, handle} <-
              ReadSnapshot.capture(entry.row.id, deadline: deadline, max_bytes: @metadata_limit),
-           {:ok, meta} <- Synapsis.Session.Titles.project(handle.meta),
+           {:ok, meta} <- project_title(handle.meta, entry.row.id, deadline),
            {:ok, row} <- project(meta, entry.row.id) do
         if matches?(row, input, captured_now),
           do: {:cont, {:ok, [Map.merge(entry, %{row: row, handle: handle}) | acc]}},
@@ -317,6 +344,15 @@ defmodule Synapsis.SessionDirectory do
 
   defp uuid?(id) when is_binary(id), do: match?({:ok, ^id}, Ecto.UUID.cast(id))
   defp uuid?(_), do: false
-  defp remaining(deadline), do: if(deadline > now(), do: :ok, else: {:error, :timeout})
+
+  defp remaining(deadline) do
+    with {:ok, _timeout} <- remaining_timeout(deadline), do: :ok
+  end
+
+  defp remaining_timeout(deadline) do
+    timeout = deadline - now()
+    if timeout > 0, do: {:ok, timeout}, else: {:error, :timeout}
+  end
+
   defp now, do: System.monotonic_time(:millisecond)
 end

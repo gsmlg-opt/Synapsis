@@ -312,8 +312,17 @@ ready) before the first session, rather than relying on Concord's app-start task
 Session titles have a separate `sessions/<id>/title` Concord record. The record
 owns the effective title, source, independent title revision, session incarnation
 and one automatic generation claim. Turn snapshots continue writing raw metadata.
-Public session readers explicitly project the title record over metadata. Missing
-records represent protected legacy sessions, while storage errors remain errors.
+Public session readers look up the title using the ID from the metadata key.
+Listing a session or reading its title never writes metadata or changes its CAS
+revision. Rehydration returns the exact stored snapshot. The public durable
+snapshot overlays an existing sidecar and preserves the historical metadata shape
+when it is absent. Missing sidecars represent protected legacy sessions. Storage
+failures propagate to the caller.
+
+Live status uses the Worker's in-memory title. The Worker subscribes before its
+initial read and accepts newer title revisions for its incarnation. Durable
+status and directory readers spend one absolute deadline across metadata, title
+and the remaining projection work.
 
 New sessions initialize title state before accepting input. The first committed
 real user text may claim one asynchronous title request. Manual rename increments

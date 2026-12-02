@@ -69,16 +69,16 @@ defmodule Synapsis.Session.Titles do
   end
 
   defp broadcast(id, state) do
+    event =
+      {"session_title_updated",
+       Map.merge(Map.take(state, [:title, :title_source, :title_revision]), %{
+         session_id: id,
+         title_incarnation: state.incarnation
+       })}
+
+    Phoenix.PubSub.broadcast(Synapsis.PubSub, "session:#{id}", event)
+
     with {:ok, meta} <- Store.get_meta(id) do
-      event =
-        {"session_title_updated",
-         Map.merge(Map.take(state, [:title, :title_source, :title_revision]), %{
-           session_id: id,
-           title_incarnation: state.incarnation
-         })}
-
-      Phoenix.PubSub.broadcast(Synapsis.PubSub, "session:#{id}", event)
-
       Phoenix.PubSub.broadcast(
         Synapsis.PubSub,
         "agent:#{meta[:agent] || meta["agent"]}:sessions",

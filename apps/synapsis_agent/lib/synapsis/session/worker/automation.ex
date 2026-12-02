@@ -256,7 +256,9 @@ defmodule Synapsis.Session.Worker.Automation do
         runtime_history: nil,
         session: %{
           Session.from_meta(meta)
-          | title: data.session.title,
+          | id: data.session_id,
+            title: data.session.title,
+            title_auto_attempted: data.session.title_auto_attempted,
             title_source: data.session.title_source,
             title_revision: data.session.title_revision,
             title_incarnation: data.session.title_incarnation

@@ -19,10 +19,13 @@ defmodule Synapsis.Session.Worker.Boot do
   or `{:stop, reason}`.
   """
   def load_and_boot(session_id, _opts \\ []) do
+    # Queue updates that arrive while the initial title is being loaded.
+    Phoenix.PubSub.subscribe(Synapsis.PubSub, "session:#{session_id}")
+
     case with(
            :ok <- Synapsis.Session.TitleStore.cancel_pending(session_id),
            {:ok, meta} <- Store.get_meta(session_id),
-           do: Synapsis.Session.Titles.project(session_id, Map.put(meta, :id, session_id))
+           do: Synapsis.Session.Titles.project(session_id, meta)
          ) do
       {:error, :not_found} -> {:stop, {:error, :session_not_found}}
       {:ok, meta} -> boot(reset_transient_status(Session.from_meta(meta)), session_id)
@@ -45,7 +48,6 @@ defmodule Synapsis.Session.Worker.Boot do
 
   defp boot(session, session_id) do
     Process.flag(:trap_exit, true)
-    Phoenix.PubSub.subscribe(Synapsis.PubSub, "session:#{session_id}")
 
     with {:ok, session, agent, provider, provider_config} <-
            resolve_boot_defaults(session),

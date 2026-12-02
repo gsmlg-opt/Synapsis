@@ -1,6 +1,6 @@
 defmodule Synapsis.SessionStatusTest do
   use ExUnit.Case, async: false
-  alias Synapsis.Session.Store
+  alias Synapsis.Session.{Store, TitleStore}
   alias Synapsis.SessionStatus
 
   setup do
@@ -34,6 +34,16 @@ defmodule Synapsis.SessionStatusTest do
              SessionStatus.read(%{"session_id" => id, "source" => "durable"}, ctx.context)
   end
 
+  test "legacy metadata uses the requested id and rejects a conflicting embedded id", ctx do
+    id = ctx.id
+    assert :ok = Store.put_meta(id, %{title: "Legacy"})
+    assert {:ok, _} = TitleStore.manual(id, "Formal")
+    assert {:ok, %{session: %{id: ^id, title: "Formal"}}} = SessionStatus.read(%{}, ctx.context)
+
+    assert :ok = Store.put_meta(id, %{id: Ecto.UUID.generate(), title: "Foreign"})
+    assert {:error, :malformed_metadata} = SessionStatus.read(%{}, ctx.context)
+  end
+
   test "shared public projection normalizes DateTime and ISO8601 timestamps", ctx do
     assert {:ok, row} =
              SessionStatus.project(
@@ -59,5 +69,51 @@ defmodule Synapsis.SessionStatusTest do
              SessionStatus.read(%{}, ctx.context,
                deadline: System.monotonic_time(:millisecond) - 1
              )
+  end
+
+  test "the title lookup uses the budget remaining after contended metadata", ctx do
+    assert {:ok, _} = TitleStore.manual(ctx.id, "Formal")
+    owner = self()
+    token = make_ref()
+    meta_key = Store.meta_key(ctx.id)
+    title_key = Store.value_key(ctx.id, "title")
+    assert Code.ensure_loaded?(Concord.KV)
+    assert Code.ensure_loaded?(Concord.Turso)
+
+    request =
+      Task.async(fn ->
+        receive do
+          {:start, ^token, deadline} -> SessionStatus.read(%{}, ctx.context, deadline: deadline)
+        end
+      end)
+
+    :erlang.trace_pattern({Concord.Turso, :get, 2}, true, [:local])
+    :erlang.trace_pattern({Concord.KV, :get, 2}, true, [:local])
+    :erlang.trace(request.pid, true, [:call, :set_on_spawn, {:tracer, owner}])
+
+    try do
+      Synapsis.DataCase.with_busy_turso(fn release ->
+        started = System.monotonic_time(:millisecond)
+        send(request.pid, {:start, token, started + 1_500})
+
+        assert_receive {:trace, reader, :call, {Concord.Turso, :get, [^meta_key, meta_opts]}},
+                       1_000
+
+        refute_receive {:trace, ^reader, :call, {Concord.KV, :get, [^title_key, _opts]}}, 150
+
+        release.()
+
+        assert_receive {:trace, ^reader, :call, {Concord.KV, :get, [^title_key, title_opts]}},
+                       1_000
+
+        assert title_opts[:timeout] in 1..(meta_opts[:timeout] - 100)
+
+        assert {:ok, %{session: %{title: "Formal"}}} = Task.await(request, 1_000)
+        assert System.monotonic_time(:millisecond) - started < 1_500
+      end)
+    after
+      :erlang.trace_pattern({Concord.Turso, :get, 2}, false, [:local])
+      :erlang.trace_pattern({Concord.KV, :get, 2}, false, [:local])
+    end
   end
 end

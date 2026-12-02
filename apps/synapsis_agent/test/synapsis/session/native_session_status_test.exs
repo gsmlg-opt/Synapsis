@@ -3,7 +3,7 @@ defmodule Synapsis.Session.NativeSessionStatusTest do
   alias Synapsis.Agent.TestSupport.{DeterministicProvider, SessionHarness}
   alias Synapsis.Agent.Tools.SessionStatus
   alias Synapsis.Provider.ToolName
-  alias Synapsis.Session.{Store, Worker}
+  alias Synapsis.Session.{DynamicSupervisor, Store, Titles, Worker}
   @moduletag :tmp_dir
   @name "synapsis::session_status"
 
@@ -47,6 +47,66 @@ defmodule Synapsis.Session.NativeSessionStatusTest do
 
     assert {:error, :timeout} =
              Worker.public_status(ctx.id, deadline: System.monotonic_time(:millisecond) - 1)
+  end
+
+  test "public status and a subsequent Worker call use no Turso connection", %{id: id} do
+    assert :ok = DynamicSupervisor.stop_session(id)
+    assert {:ok, _} = Titles.manual(id, "Cached official title")
+    assert {:ok, %{title: nil}} = Store.get_meta(id)
+    SessionHarness.ensure_running!(id)
+    [{worker, _}] = Registry.lookup(Synapsis.Session.Registry, id)
+
+    Synapsis.DataCase.with_busy_turso(fn _release ->
+      deadline = System.monotonic_time(:millisecond) + 500
+
+      assert {:ok, %{session: %{title: "Cached official title"}}} =
+               Worker.public_status(id, deadline: deadline)
+
+      assert :waiting = :gen_statem.call(worker, :get_status, 500)
+    end)
+  end
+
+  test "Worker caches newer title events and fences old incarnations and revisions", %{id: id} do
+    assert {:ok, _} = Titles.manual(id, "First title")
+    SessionHarness.ensure_running!(id)
+    [{worker, _}] = Registry.lookup(Synapsis.Session.Registry, id)
+
+    assert {:ok, %{session: %{title: "First title", updated_at: activity}}} =
+             Worker.public_status(id)
+
+    assert {:ok, current} = Titles.manual(id, "New title")
+
+    assert %{session: %{title: "New title", title_revision: revision}} = Worker.snapshot(id)
+    assert revision == current.title_revision
+
+    assert {:ok, %{session: %{title: "New title", updated_at: ^activity}}} =
+             Worker.public_status(id)
+
+    event = %{
+      session_id: id,
+      title: "Stale title",
+      title_source: "manual",
+      title_revision: current.title_revision - 1,
+      title_incarnation: current.incarnation
+    }
+
+    send(worker, {"session_title_updated", event})
+
+    assert {:ok, %{session: %{title: "New title", updated_at: ^activity}}} =
+             Worker.public_status(id)
+
+    send(
+      worker,
+      {"session_title_updated",
+       %{
+         event
+         | title_revision: current.title_revision + 1,
+           title_incarnation: Ecto.UUID.generate()
+       }}
+    )
+
+    assert {:ok, %{session: %{title: "New title", updated_at: ^activity}}} =
+             Worker.public_status(id)
   end
 
   test "public observation retains owned data and renews inactivity, including history error",

@@ -1,6 +1,6 @@
 defmodule Synapsis.SessionDirectoryTest do
   use ExUnit.Case, async: false
-  alias Synapsis.Session.Store
+  alias Synapsis.Session.{Store, TitleStore}
   alias Synapsis.SessionDirectory
 
   setup do
@@ -15,6 +15,26 @@ defmodule Synapsis.SessionDirectoryTest do
     assert page.source == "durable"
     assert Enum.any?(page.sessions, &(&1.id == id))
     assert page.limit_applied == 100
+  end
+
+  test "the exact metadata key identifies a legacy row and its title", ctx do
+    id = Ecto.UUID.generate()
+    assert :ok = Store.put_meta(id, %{title: "Legacy"})
+    on_exit(fn -> Store.delete_session(id) end)
+    assert {:ok, _} = TitleStore.manual(id, ctx.prefix)
+
+    assert {:ok, %{sessions: [%{id: ^id, title: title}]}} =
+             SessionDirectory.list(%{"search" => ctx.prefix}, ctx.context)
+
+    assert title == ctx.prefix
+  end
+
+  test "a conflicting embedded id is malformed metadata", ctx do
+    id = Ecto.UUID.generate()
+    assert :ok = Store.put_meta(id, %{id: Ecto.UUID.generate(), title: ctx.prefix})
+    on_exit(fn -> Store.delete_session(id) end)
+
+    assert {:error, :malformed_metadata} = SessionDirectory.list(%{}, ctx.context)
   end
 
   test "filtering precedes stable recency ordering and offset pagination", ctx do

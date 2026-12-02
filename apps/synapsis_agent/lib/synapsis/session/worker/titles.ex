@@ -81,7 +81,7 @@ defmodule Synapsis.Session.Worker.Titles do
     incarnation = event[:title_incarnation] || event[:incarnation]
 
     cond do
-      id != data.session_id ->
+      id != data.session_id or not is_binary(incarnation) or not is_integer(revision) ->
         data
 
       is_nil(data.session.title_incarnation) and is_binary(incarnation) ->
@@ -89,7 +89,7 @@ defmodule Synapsis.Session.Worker.Titles do
         epoch = data.epoch
 
         Task.Supervisor.start_child(Synapsis.Tool.TaskSupervisor, fn ->
-          with {:ok, projected} <- Titles.project(%{id: id}),
+          with {:ok, projected} <- Titles.project(id, %{}),
                true <- projected[:title_incarnation] == incarnation do
             send(owner, {:title_cache_refresh, epoch, projected})
           end
@@ -99,7 +99,10 @@ defmodule Synapsis.Session.Worker.Titles do
 
       incarnation == data.session.title_incarnation and
           revision > (data.session.title_revision || 0) ->
-        data = if event.title_source == "manual", do: stop(data), else: data
+        data =
+          if event.title_source == "manual" and match?(%Task{}, data.title_task),
+            do: stop(data),
+            else: data
 
         %{
           data
