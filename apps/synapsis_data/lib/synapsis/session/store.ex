@@ -332,7 +332,7 @@ defmodule Synapsis.Session.Store do
     end
   end
 
-  @doc "List session metadata snapshots, optionally including the sidebar archive marker."
+  @doc "List raw metadata, optionally paired with storage IDs or the sidebar archive marker."
   def list_metas(opts \\ []) do
     case KV.prefix_scan("sessions/") do
       {:ok, pairs} ->
@@ -346,10 +346,18 @@ defmodule Synapsis.Session.Store do
           for {key, value} <- pairs, String.ends_with?(key, "/meta") do
             meta = Concord.Compression.decompress(value)
 
-            if archived_keys &&
-                 MapSet.member?(archived_keys, String.replace_suffix(key, "/meta", "/archived")),
-               do: Map.put(meta, :archived, true),
-               else: meta
+            meta =
+              if archived_keys &&
+                   MapSet.member?(archived_keys, String.replace_suffix(key, "/meta", "/archived")),
+                 do: Map.put(meta, :archived, true),
+                 else: meta
+
+            if Keyword.get(opts, :with_ids, false) do
+              id = key |> String.trim_leading("sessions/") |> String.trim_trailing("/meta")
+              {id, meta}
+            else
+              meta
+            end
           end
 
         {:ok, metas}

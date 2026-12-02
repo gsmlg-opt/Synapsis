@@ -43,6 +43,21 @@ defmodule Synapsis.Session.TitleStoreTest do
     assert {:error, :ineligible} = claim(id)
   end
 
+  test "observed storage ID projects a title over metadata without an embedded ID", %{id: id} do
+    raw = %{"title" => "Old title", "extra" => %{"retained" => true}}
+    :ok = Store.put_meta(id, raw)
+    :ok = TitleStore.initialize(id, TitleStore.new("Official title"))
+
+    assert {:ok, %{"extra" => %{"retained" => true}, title: "Official title"}} =
+             TitleStore.project(id, raw)
+
+    assert {:ok, [%{id: ^id, title: "Official title"}]} =
+             TitleStore.project_many([{id, raw}])
+
+    assert {:ok, ^raw} = Store.get_meta(id)
+    assert {:ok, %{value: ^raw}} = Store.value_snapshot(id, "meta")
+  end
+
   test "manual rename fences pending result, including confirming same text", %{id: id} do
     :ok = TitleStore.initialize(id, TitleStore.new(nil))
     {:ok, pending} = claim(id)

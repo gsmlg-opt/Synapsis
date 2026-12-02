@@ -2,6 +2,27 @@ defmodule Synapsis.SessionTitleProjectionTest do
   use ExUnit.Case, async: false
   alias Synapsis.Session.{Store, Titles}
 
+  test "legacy metadata without embedded IDs can be read and listed by storage identity" do
+    id = Ecto.UUID.generate()
+    agent = "legacy-projection-#{System.unique_integer([:positive])}"
+    raw = %{"agent" => agent, "title" => "Original", "status" => "idle"}
+    assert :ok = Store.put_meta(id, raw)
+    on_exit(fn -> Store.delete_session(id) end)
+
+    assert {:ok, %{id: ^id, title: "Original", title_source: "legacy"}} =
+             Synapsis.Sessions.get(id)
+
+    assert :ok = Titles.initialize(id, "Renamed")
+
+    assert {:ok, %{id: ^id, title: "Renamed"}} = Synapsis.Sessions.get(id)
+    assert {:ok, [%{id: ^id, title: "Renamed"}]} = Synapsis.Sessions.list(agent)
+
+    assert {:ok, [%{id: ^id, title: "Renamed"}], []} =
+             Synapsis.Sessions.list_sidebar(agent, 20)
+
+    assert {:ok, ^raw} = Store.get_meta(id)
+  end
+
   test "public durable, list, recent, status and export agree after stale raw metadata commit" do
     id = Ecto.UUID.generate()
     agent = "projection-#{System.unique_integer([:positive])}"

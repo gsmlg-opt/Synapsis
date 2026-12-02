@@ -215,8 +215,10 @@ defmodule Synapsis.Session.TitleStore do
   end
 
   def project(meta) do
-    id = meta[:id] || meta["id"]
+    project(meta[:id] || meta["id"], meta)
+  end
 
+  def project(id, meta) do
     case snapshot(id) do
       {:ok, %{value: state}} ->
         {:ok,
@@ -237,6 +239,10 @@ defmodule Synapsis.Session.TitleStore do
 
   def project_many(metas) do
     metas
+    |> Enum.map(fn
+      {id, meta} -> Map.put(meta, :id, id)
+      meta -> meta
+    end)
     |> Enum.chunk_every(100)
     |> Enum.reduce_while({:ok, []}, fn page, {:ok, acc} ->
       reads = Enum.map(page, fn meta -> {:get, {:key, key(meta[:id] || meta["id"])}, %{}} end)

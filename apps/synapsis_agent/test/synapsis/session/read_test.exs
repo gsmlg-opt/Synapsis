@@ -6,7 +6,9 @@ defmodule Synapsis.Session.ReadTest do
 
   setup do
     assert Store.ensure_started() == :ok
-    {:ok, id: "read-" <> Integer.to_string(System.unique_integer([:positive]))}
+    id = "read-" <> Integer.to_string(System.unique_integer([:positive]))
+    on_exit(fn -> Store.delete_session(id) end)
+    {:ok, id: id}
   end
 
   test "falls back to Concord's durable snapshot when no process is running", %{id: id} do
@@ -21,5 +23,17 @@ defmodule Synapsis.Session.ReadTest do
   test "returns :not_found when there is neither a process nor a snapshot", %{id: id} do
     refute Read.live?(id)
     assert {:error, :not_found} = Read.live_snapshot(id)
+  end
+
+  test "durable reads project the sidecar using the observed ID", %{id: id} do
+    meta = %{"title" => "Original", "status" => "idle", "extra" => true}
+    assert :ok = Store.commit_turn(id, 0, %{role: "user", parts: []}, meta)
+    assert :ok = Synapsis.Session.Titles.initialize(id, "Renamed")
+
+    assert {:durable, %{meta: %{title: "Renamed", title_source: "manual"} = projected}} =
+             Read.live_snapshot(id)
+
+    assert projected["extra"]
+    assert {:ok, ^meta} = Store.get_meta(id)
   end
 end

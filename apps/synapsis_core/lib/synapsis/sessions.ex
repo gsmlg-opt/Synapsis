@@ -138,8 +138,8 @@ defmodule Synapsis.Sessions do
   def get(session_id) do
     case Store.get_meta(session_id) do
       {:ok, meta} ->
-        with {:ok, meta} <- Titles.project(meta),
-             do: {:ok, with_messages(Session.from_meta(meta))}
+        with {:ok, meta} <- Titles.project(session_id, meta),
+             do: {:ok, with_messages(Session.from_meta(Map.put(meta, :id, session_id)))}
 
       {:error, :not_found} ->
         {:error, :not_found}
@@ -194,7 +194,7 @@ defmodule Synapsis.Sessions do
   end
 
   def list_sidebar(agent_name, limit) do
-    with {:ok, metas} <- Store.list_metas(with_archive: true),
+    with {:ok, metas} <- Store.list_metas(with_archive: true, with_ids: true),
          {:ok, metas} <- Titles.project_many(metas) do
       {archived, active} =
         metas
@@ -286,7 +286,7 @@ defmodule Synapsis.Sessions do
   # ── Concord-backed helpers ─────────────────────────────────────────────────
 
   defp all_sessions do
-    case Store.list_metas() do
+    case Store.list_metas(with_ids: true) do
       {:ok, metas} ->
         case Titles.project_many(metas) do
           {:ok, metas} -> Enum.map(metas, &Session.from_meta/1)

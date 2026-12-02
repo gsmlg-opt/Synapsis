@@ -56,9 +56,18 @@ defmodule Synapsis.Session.Read do
 
   defp durable(session_id) do
     case Snapshot.rehydrate(session_id) do
-      {:ok, durable} -> {:durable, durable}
-      {:error, :no_snapshot} -> {:error, :not_found}
-      {:error, _} = err -> err
+      {:ok, durable} ->
+        case Synapsis.Session.Titles.project(session_id, durable.meta) do
+          {:ok, %{title_source: "legacy"}} -> {:durable, durable}
+          {:ok, meta} -> {:durable, %{durable | meta: meta}}
+          {:error, _} = error -> error
+        end
+
+      {:error, :no_snapshot} ->
+        {:error, :not_found}
+
+      {:error, _} = err ->
+        err
     end
   end
 end

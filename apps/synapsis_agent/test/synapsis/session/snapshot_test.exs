@@ -6,7 +6,9 @@ defmodule Synapsis.Session.SnapshotTest do
 
   setup do
     assert Store.ensure_started() == :ok
-    {:ok, id: "snap-" <> Integer.to_string(System.unique_integer([:positive]))}
+    id = "snap-" <> Integer.to_string(System.unique_integer([:positive]))
+    on_exit(fn -> Store.delete_session(id) end)
+    {:ok, id: id}
   end
 
   describe "rehydrate/1" do
@@ -21,6 +23,15 @@ defmodule Synapsis.Session.SnapshotTest do
 
     test "is :no_snapshot for an unknown session", %{id: id} do
       assert {:error, :no_snapshot} = Snapshot.rehydrate(id)
+    end
+
+    test "rehydrates raw metadata even when an independent title exists", %{id: id} do
+      meta = %{"title" => "Original", "status" => "idle", "extra" => true}
+      assert :ok = Store.commit_turn(id, 0, %{role: "user", parts: []}, meta)
+      assert :ok = Synapsis.Session.Titles.initialize(id, "Renamed")
+
+      assert {:ok, %{meta: ^meta, turns: [%{role: "user"}]}} = Snapshot.rehydrate(id)
+      assert {:ok, ^meta} = Store.get_meta(id)
     end
   end
 

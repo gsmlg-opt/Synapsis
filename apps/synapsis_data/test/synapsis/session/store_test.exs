@@ -27,6 +27,16 @@ defmodule Synapsis.Session.StoreTest do
     test "missing meta returns :not_found", %{id: id} do
       assert Store.get_meta(id) == {:error, :not_found}
     end
+
+    test "listing can retain storage identity without changing raw metadata", %{id: id} do
+      meta = %{"agent" => "legacy", "extra" => ["saved"]}
+      assert :ok = Store.put_meta(id, meta)
+      assert {:ok, entries} = Store.list_metas(with_ids: true)
+      assert {id, meta} in entries
+      assert {:ok, metas} = Store.list_metas()
+      assert meta in metas
+      assert {:ok, ^meta} = Store.get_meta(id)
+    end
   end
 
   describe "turn round-trip + ordering" do

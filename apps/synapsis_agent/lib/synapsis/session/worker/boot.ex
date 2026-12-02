@@ -22,7 +22,7 @@ defmodule Synapsis.Session.Worker.Boot do
     case with(
            :ok <- Synapsis.Session.TitleStore.cancel_pending(session_id),
            {:ok, meta} <- Store.get_meta(session_id),
-           do: Synapsis.Session.Titles.project(meta)
+           do: Synapsis.Session.Titles.project(session_id, Map.put(meta, :id, session_id))
          ) do
       {:error, :not_found} -> {:stop, {:error, :session_not_found}}
       {:ok, meta} -> boot(reset_transient_status(Session.from_meta(meta)), session_id)
