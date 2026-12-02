@@ -140,19 +140,10 @@ defmodule SynapsisWeb.DashboardLive do
   defp enabled_agents do
     case AgentConfigs.list_enabled() do
       [] ->
-        Enum.map(AgentConfigs.default_attrs(), fn attrs ->
-          struct(
-            __MODULE__.AgentConfigLite,
-            Map.take(attrs, [:name, :label, :icon, :description])
-          )
-        end)
+        Enum.map(AgentConfigs.default_attrs(), &struct(AgentConfig, &1))
 
       agents ->
         agents
     end
-  end
-
-  defmodule AgentConfigLite do
-    defstruct [:name, :label, :icon, :description]
   end
 end

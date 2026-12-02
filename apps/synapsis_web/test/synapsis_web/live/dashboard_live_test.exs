@@ -12,6 +12,11 @@ defmodule SynapsisWeb.DashboardLiveTest do
       {:ok, view, html} = live(conn, ~p"/")
       assert html =~ "Synapsis"
       assert has_element?(view, "h1", "Dashboard")
+
+      assert has_element?(
+               view,
+               "img[data-agent-portrait][src='/images/default-agent-portrait.webp']"
+             )
     end
 
     test "shows enabled agents summary", %{conn: conn} do
@@ -46,6 +51,7 @@ defmodule SynapsisWeb.DashboardLiveTest do
           name: "coder",
           label: "Coder",
           description: "Coding agent",
+          portrait: "/uploads/agents/coder.webp",
           enabled: true
         })
 
@@ -63,7 +69,8 @@ defmodule SynapsisWeb.DashboardLiveTest do
 
       {:ok, view, html} = live(conn, ~p"/")
       assert html =~ "Coder"
-      assert html =~ "Coding agent"
+      assert has_element?(view, "img[data-agent-portrait][src='/uploads/agents/coder.webp']")
+      assert has_element?(view, "a[href='/agent/agents/coder/sessions']", "Sessions")
       assert has_element?(view, ".badge", "2")
       refute html =~ "Paused"
     end
