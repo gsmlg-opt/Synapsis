@@ -18,8 +18,9 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
         error: nil,
         editing_installation: nil,
         binding_error: nil,
-        installed: PluginMarketplace.installed()
+        selected_plugin_ids: MapSet.new()
       )
+      |> reload_plugins()
       |> assign_route()
 
     {:ok,
@@ -49,6 +50,13 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
       marketplace ->
         {:noreply, assign(socket, marketplace_form: marketplace_form(marketplace), error: nil)}
     end
+  end
+
+  def handle_event("select_plugins", %{"ids" => ids}, socket) when is_list(ids) do
+    current_ids = MapSet.new(socket.assigns.plugin_rows, & &1.id)
+
+    {:noreply,
+     assign(socket, :selected_plugin_ids, MapSet.intersection(current_ids, MapSet.new(ids)))}
   end
 
   def handle_event(_, _, %{assigns: %{busy: busy}} = socket) when not is_nil(busy),
@@ -98,8 +106,9 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     {:ok, credentials} = Credentials.list()
 
     {:noreply,
-     assign(socket,
-       installed: installed,
+     socket
+     |> reload_plugins(installed)
+     |> assign(
        editing_installation: Enum.find(installed, &(&1["id"] == id)),
        credentials: credentials,
        binding_error: nil
@@ -122,7 +131,8 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
       {:ok, _} ->
         {:noreply,
          socket
-         |> assign(installed: PluginMarketplace.installed(), editing_installation: nil)
+         |> reload_plugins()
+         |> assign(editing_installation: nil)
          |> put_flash(:info, "MCP credential saved.")}
 
       {:error, reason} ->
@@ -130,9 +140,27 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     end
   end
 
+  def handle_event("bulk_plugin_status", %{"action" => action}, socket)
+      when action in ["enable", "disable"] do
+    socket = reload_plugins(socket)
+    target_enabled = action == "enable"
+    rows = Enum.reject(selected_plugins(socket.assigns), &(&1.enabled == target_enabled))
+
+    case rows do
+      [] ->
+        {:noreply, socket}
+
+      rows ->
+        {:noreply,
+         socket
+         |> assign(busy: :bulk_plugins, error: nil)
+         |> start_async(:bulk_plugins, fn -> change_plugins(rows, action) end)}
+    end
+  end
+
   def handle_event(action, %{"id" => id}, socket)
       when action in ["enable", "disable", "update"] do
-    case Enum.find(plugin_rows(socket.assigns), &(&1.id == id)) do
+    case Enum.find(socket.assigns.plugin_rows, &(&1.id == id)) do
       nil ->
         {:noreply, assign(socket, error: "Refresh the marketplace and try again.")}
 
@@ -142,6 +170,15 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
          |> assign(busy: :plugin, error: nil)
          |> start_async(:plugin, fn -> change_plugin(row, action) end)}
     end
+  end
+
+  defp change_plugins(rows, action) do
+    Enum.flat_map(rows, fn row ->
+      case change_plugin(row, action) do
+        {:ok, _} -> []
+        {:error, reason} -> ["#{row.name}: #{message(reason)}"]
+      end
+    end)
   end
 
   defp change_plugin(%{installation: %{"id" => id}}, "disable"),
@@ -171,7 +208,17 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   defp change_plugin(_, _), do: {:error, :not_found}
 
-  defp plugin_rows(%{catalog: catalog, installed: installed}) do
+  defp selected_plugins(assigns) do
+    Enum.filter(assigns.plugin_rows, &MapSet.member?(assigns.selected_plugin_ids, &1.id))
+  end
+
+  defp reload_plugins(socket, installed \\ PluginMarketplace.installed()) do
+    rows = plugin_rows(socket.assigns.catalog, installed)
+    socket = assign(socket, :plugin_rows, rows)
+    if rows == [], do: assign(socket, :selected_plugin_ids, MapSet.new()), else: socket
+  end
+
+  defp plugin_rows(catalog, installed) do
     releases =
       Map.new(catalog, fn release ->
         {PluginInventory.component_id([release["url"], release["plugin_id"]]), release}
@@ -213,15 +260,22 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   @impl true
   def handle_async(:catalog, {:ok, {:ok, catalog}}, socket),
-    do: {:noreply, assign(socket, catalog: catalog, busy: nil, error: nil)}
+    do: {:noreply, socket |> assign(catalog: catalog, busy: nil, error: nil) |> reload_plugins()}
 
   def handle_async(:catalog, {:ok, {:ok, catalog, errors}}, socket) do
     {:noreply,
-     assign(socket, catalog: catalog, busy: nil, error: Enum.map_join(errors, " ", &message/1))}
+     socket
+     |> assign(catalog: catalog, busy: nil, error: Enum.map_join(errors, " ", &message/1))
+     |> reload_plugins()}
   end
 
   def handle_async(:plugin, {:ok, {:ok, _}}, socket),
-    do: {:noreply, assign(socket, installed: PluginMarketplace.installed(), busy: nil)}
+    do: {:noreply, socket |> reload_plugins() |> assign(busy: nil)}
+
+  def handle_async(:bulk_plugins, {:ok, errors}, socket) do
+    error = if errors != [], do: Enum.join(errors, " ")
+    {:noreply, socket |> reload_plugins() |> assign(busy: nil, error: error)}
+  end
 
   def handle_async(event, {:ok, {:error, reason}}, socket),
     do: failed(socket, event, message(reason))
@@ -231,7 +285,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   defp failed(socket, event, error) do
     socket = if event == :catalog, do: assign(socket, :catalog, []), else: socket
-    {:noreply, assign(socket, error: error, busy: nil)}
+    {:noreply, socket |> reload_plugins() |> assign(error: error, busy: nil)}
   end
 
   defp message({:http_status, status}) when status in [401, 403],
@@ -282,7 +336,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
 
   @impl true
   def render(assigns) do
-    assigns = assign(assigns, :plugin_rows, plugin_rows(assigns))
+    assigns = assign(assigns, :selected_plugins, selected_plugins(assigns))
 
     ~H"""
     <.settings_layout current_path={@settings_path}>
@@ -408,8 +462,38 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
           </:tab_content>
           <:tab_content name="plugins">
             <div class="space-y-3">
-              <div :if={any_enabled?(@marketplaces)} class="flex justify-end">
-                <.dm_tooltip :let={attrs} id="plugins-refresh" content="Refresh plugins">
+              <div class="flex flex-wrap items-center justify-end gap-2">
+                <span :if={@selected_plugins != []} class="mr-auto text-sm" role="status">
+                  {length(@selected_plugins)} selected
+                </span>
+                <.dm_btn
+                  :if={@plugin_rows != []}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  phx-click="bulk_plugin_status"
+                  phx-value-action="enable"
+                  disabled={@busy != nil or Enum.all?(@selected_plugins, & &1.enabled)}
+                >
+                  <.dm_mdi name="play" /> Enable selected
+                </.dm_btn>
+                <.dm_btn
+                  :if={@plugin_rows != []}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  phx-click="bulk_plugin_status"
+                  phx-value-action="disable"
+                  disabled={@busy != nil or not Enum.any?(@selected_plugins, & &1.enabled)}
+                >
+                  <.dm_mdi name="pause" /> Disable selected
+                </.dm_btn>
+                <.dm_tooltip
+                  :let={attrs}
+                  :if={any_enabled?(@marketplaces)}
+                  id="plugins-refresh"
+                  content="Refresh plugins"
+                >
                   <.dm_btn
                     {attrs}
                     type="button"
@@ -425,6 +509,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
               </div>
               <p :if={@busy == :catalog} role="status">Loading plugins…</p>
               <p :if={@busy == :plugin} role="status">Updating plugin…</p>
+              <p :if={@busy == :bulk_plugins} role="status">Updating selected plugins…</p>
               <p :if={@plugin_rows == [] and @busy == nil and @error == nil}>
                 {if any_enabled?(@marketplaces),
                   do: "These marketplaces have no published plugins.",
@@ -436,6 +521,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                 label="Plugins"
                 data={@plugin_rows}
                 row_id={& &1.id}
+                selection_event="select_plugins"
               >
                 <:col :let={row} label="Plugin">
                   <strong>{row.name}</strong>
@@ -678,7 +764,8 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     if any_enabled?(marketplaces) do
       push_navigate(socket, to: ~p"/settings/plugins")
     else
-      socket = assign(socket, catalog: [], busy: nil, active_tab: "marketplace")
+      socket =
+        socket |> assign(catalog: [], busy: nil, active_tab: "marketplace") |> reload_plugins()
 
       if socket.assigns.live_action == :marketplaces do
         socket

@@ -2,7 +2,16 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
   use SynapsisWeb.ConnCase
 
   alias Backplane.PluginProtocol.Archive
-  alias Synapsis.{Config.Store, Credentials, MCP, MCPConfigs, PluginMarketplace, Skills}
+
+  alias Synapsis.{
+    Config.Store,
+    Credentials,
+    MCP,
+    MCPConfigs,
+    PluginInventory,
+    PluginMarketplace,
+    Skills
+  }
 
   @prefix "/marketplaces/backplane/plugin-protocol/v1"
   @schema "https://agent-plugins.org/schemas/1.0.0/"
@@ -199,6 +208,81 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     refute render(view) =~ "local-runtime-token"
     view |> form(selector, credential_id: "") |> render_submit()
     refute MCPConfigs.get(mcp["id"]).config["plugin_credential_id"]
+  end
+
+  test "bulk actions persist the selected plugins' status and leave other plugins alone", ctx do
+    packages =
+      for name <- ["active", "first", "second", "untouched"] do
+        package(Ecto.UUID.generate(), "1.0.0", ctx.url, name)
+      end
+
+    [{active, _}, {first, _}, {second, _}, {untouched, _}] = packages
+    publish_catalog(ctx, packages)
+    {:ok, _} = install(ctx.url, active)
+    {:ok, untouched_record} = install(ctx.url, untouched)
+
+    {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
+    render_async(view)
+    assert has_element?(view, "#plugins-grid[data-grid-selection-event='select_plugins']")
+    assert has_element?(view, "button[disabled]", "Enable selected")
+    assert has_element?(view, "button[disabled]", "Disable selected")
+
+    selected_ids = Enum.map([active, first, second], &plugin_row_id(ctx.url, &1))
+    render_hook(view, "select_plugins", %{"ids" => ["missing" | selected_ids]})
+    assert has_element?(view, "[role=status]", "3 selected")
+    assert has_element?(view, "button:not([disabled])", "Disable selected")
+    view |> element("button:not([disabled])", "Enable selected") |> render_click()
+    render_async(view)
+
+    assert :ok = Store.reload(:plugin)
+
+    for id <- selected_ids do
+      assert {:ok, record} = Store.get(:plugin, id)
+      assert PluginInventory.enabled?(record)
+    end
+
+    assert has_element?(view, "button[disabled]", "Enable selected")
+    view |> element("button:not([disabled])", "Disable selected") |> render_click()
+    render_async(view)
+    assert :ok = Store.reload(:plugin)
+    assert {:ok, ^untouched_record} = Store.get(:plugin, untouched_record["id"])
+    assert has_element?(view, "button[disabled]", "Disable selected")
+    render_hook(view, "select_plugins", %{"ids" => []})
+    assert has_element?(view, "button[disabled]", "Enable selected")
+
+    {:ok, reopened, _} = live(ctx.conn, ~p"/settings/plugins")
+    render_async(reopened)
+
+    for id <- selected_ids do
+      assert {:ok, %{"enabled" => false}} = Store.get(:plugin, id)
+
+      assert grid_has_element?(
+               reopened,
+               "plugins-grid",
+               "[data-grid-row='#{id}'] [data-label='Status']",
+               "Disabled"
+             )
+    end
+  end
+
+  test "a failed bulk install identifies the plugin and still enables the next one", ctx do
+    {broken, _} = package(Ecto.UUID.generate(), "1.0.0", ctx.url, "broken")
+    {healthy, archive} = package(Ecto.UUID.generate(), "1.0.0", ctx.url, "healthy")
+    publish_catalog(ctx, [{broken, "incorrect artifact"}, {healthy, archive}])
+
+    {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
+    render_async(view)
+    ids = Enum.map([broken, healthy], &plugin_row_id(ctx.url, &1))
+    render_hook(view, "select_plugins", %{"ids" => ids})
+    view |> element("button:not([disabled])", "Enable selected") |> render_click()
+    render_async(view)
+
+    assert has_element?(view, "[role=alert]", "broken")
+    assert grid_has_element?(view, "plugins-grid", "[aria-label='Enable broken']")
+    assert grid_has_element?(view, "plugins-grid", "[aria-label='Disable healthy']")
+    assert :ok = Store.reload(:plugin)
+    assert [%{"name" => "healthy"} = record] = PluginMarketplace.installed()
+    assert PluginInventory.enabled?(record)
   end
 
   test "failed verification preserves active release and upgrades retire its running MCP", ctx do
@@ -450,10 +534,10 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     DynamicSupervisor.start_child(MCP.DynamicSupervisor, spec)
   end
 
-  defp package(id, version, url) do
+  defp package(id, version, url, name \\ "demo") do
     manifest = %{
       "$schema" => @schema <> "plugin.schema.json",
-      "name" => "demo",
+      "name" => name,
       "version" => version,
       "description" => "Demo"
     }
@@ -476,7 +560,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
        "plugin_id" => id,
        "release_id" => Ecto.UUID.generate(),
        "artifact_digest" => Archive.digest(bytes),
-       "name" => "demo",
+       "name" => name,
        "manifest" => manifest,
        "upstream_version" => version
      }, bytes}
@@ -484,6 +568,19 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
 
   defp install(url, r),
     do: PluginMarketplace.install(url, r["plugin_id"], r["release_id"], r["artifact_digest"])
+
+  defp plugin_row_id(url, release),
+    do: PluginInventory.component_id([url, release["plugin_id"]])
+
+  defp publish_catalog(ctx, packages) do
+    {:ok, _} = PluginMarketplace.configure(ctx.url, "")
+
+    Gaoxy.Test.stub(ctx.server, "GET", @prefix <> "/catalog", fn conn ->
+      json(conn, %{"data" => Enum.map(packages, &elem(&1, 0))})
+    end)
+
+    publish(ctx.server, Enum.map(packages, fn {release, bytes} -> {release, fn -> bytes end} end))
+  end
 
   defp publish(server, versions) do
     Gaoxy.Test.stub(server, "GET", @prefix <> "/resolve", fn conn ->
