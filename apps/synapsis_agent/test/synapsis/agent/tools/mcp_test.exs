@@ -111,7 +111,7 @@ defmodule Synapsis.Agent.Tools.MCPTest do
       config: config,
       state: state,
       context: context,
-      name: "mcp::#{source.source_id}::echo.raw"
+      name: "mcp::#{config.name}::echo.raw"
     }
   end
 
@@ -119,6 +119,11 @@ defmodule Synapsis.Agent.Tools.MCPTest do
        ctx do
     assert {:ok, [descriptor] = descriptors} = MCP.descriptors(ctx.context)
     assert descriptor.tool_name == ctx.name
+
+    assert String.replace(descriptor.tool_name, "::", "__") ==
+             "mcp__#{ctx.config.name}__echo.raw"
+
+    refute descriptor.tool_name =~ ctx.config.id
     assert descriptor.tool_revision === ctx.context.source.generation
     assert descriptor.schema === schema()
     assert descriptor.backend == MCP

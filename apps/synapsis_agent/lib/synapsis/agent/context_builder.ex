@@ -431,9 +431,9 @@ defmodule Synapsis.Agent.ContextBuilder do
   defp selected_tool_metadata(_agent_config), do: []
 
   defp captured_mcp_metadata(agent_config, "mcp::" <> qualified = name) do
-    with [id, raw_name] <- String.split(qualified, "::", parts: 2),
+    with [segment, raw_name] <- String.split(qualified, "::", parts: 2),
          sources when is_map(sources) <- agent_config[:mcp_sources],
-         %{source_id: ^id, tools: tools} when is_list(tools) <- sources[id],
+         %{tools: tools} when is_list(tools) <- snapshot_for(sources, segment),
          %{description: description} <-
            Enum.find(tools, fn
              %{raw_name: ^raw_name} -> true
@@ -446,6 +446,19 @@ defmodule Synapsis.Agent.ContextBuilder do
   end
 
   defp captured_mcp_metadata(_agent_config, _name), do: []
+
+  defp snapshot_for(sources, segment) do
+    case sources[segment] do
+      %{source_id: ^segment} = snapshot ->
+        snapshot
+
+      _ ->
+        case Synapsis.MCPConfigs.locate(segment) do
+          {:ok, %{id: id}} -> sources[id]
+          _ -> nil
+        end
+    end
+  end
 
   defp positive_integer_or_nil(value) when is_integer(value) and value > 0, do: value
   defp positive_integer_or_nil(_value), do: nil

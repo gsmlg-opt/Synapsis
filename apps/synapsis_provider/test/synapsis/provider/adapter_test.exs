@@ -283,6 +283,13 @@ defmodule Synapsis.Provider.AdapterTest do
       assert {[%{name: ^wire}], %{^wire => ^name}} =
                Synapsis.Provider.Realtime.Protocol.tools([tool])
 
+      flow = "mcp::#{source.name}::agent-note::get_note"
+
+      assert Synapsis.Provider.ToolName.wire_names([flow, name]) == %{
+               flow => wire,
+               name => wire
+             }
+
       literal = %{tool | name: wire}
       long = %{tool | name: name <> String.duplicate("_extra", 12)}
       {declarations, names} = Synapsis.Provider.Realtime.Protocol.tools([tool, literal, long])

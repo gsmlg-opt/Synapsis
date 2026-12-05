@@ -285,7 +285,7 @@ defmodule Synapsis.Agent.DaemonNativeFunctionalTest do
       if index == 0 and tool do
         Provider.send_sse(conn, [
           Provider.tool_call_chunk(
-            Synapsis.Provider.ToolName.encode(tool),
+            Map.fetch!(Synapsis.Provider.ToolName.wire_names([tool]), tool),
             "daemon-native-call",
             arguments
           ),

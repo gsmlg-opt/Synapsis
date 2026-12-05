@@ -225,7 +225,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
               do:
                 Enum.find(
                   descriptor.backend_context.source.tools,
-                  &("mcp::#{descriptor.backend_context.source.source_id}::#{&1.raw_name}" == name)
+                  &(MCP.tool_name(descriptor.backend_context.source, &1.raw_name) == name)
                 ).permission_level,
               else: permission_level(name)
 

@@ -119,6 +119,7 @@ defmodule Synapsis.Session.MCPRefreshTest do
       )
 
     name = "mcp::#{source.id}::read"
+    flow = "mcp::#{source.name}::read"
     assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: [name]})
     SessionHarness.subscribe!(harness.session.id)
     SessionHarness.ensure_running!(harness.session.id)
@@ -132,6 +133,7 @@ defmodule Synapsis.Session.MCPRefreshTest do
       harness: harness,
       id: harness.session.id,
       name: name,
+      flow: flow,
       source: source,
       source_pid: pid,
       source_state: state
@@ -151,9 +153,11 @@ defmodule Synapsis.Session.MCPRefreshTest do
       assert_receive {:mcp_worker_provider, request, handler}, 5_000
       assert [%{"type" => "function"} = function] = request["tools"]
       assert function["name"] == "mcp__#{ctx.source.name}__read"
+      refute function["name"] =~ ctx.source.id
       assert function["parameters"]["properties"] == %{field => %{"type" => "string"}}
       runtime = runtime(ctx.id)
-      descriptor = :sys.get_state(runtime.root).catalog.registry.tools[ctx.name]
+      descriptor = :sys.get_state(runtime.root).catalog.registry.tools[ctx.flow]
+      refute Map.has_key?(:sys.get_state(runtime.root).catalog.registry.tools, ctx.name)
       assert descriptor.backend == Synapsis.Agent.Tools.MCP
       assert descriptor.tool_revision == revision
       assert descriptor.backend_context.source.source_id == ctx.source.id

@@ -43,7 +43,7 @@ defmodule Synapsis.Agent.Tools.MCPResourceSourcesFunctionalTest do
   test "tool-selected source has empty resource selection unless selected independently" do
     selected = source(true)
     id = selected.config.id
-    name = "mcp::#{id}::selected"
+    name = "mcp::#{selected.config.name}::selected"
 
     assert {:ok, captured} =
              MCPSources.capture(%{
@@ -77,7 +77,10 @@ defmodule Synapsis.Agent.Tools.MCPResourceSourcesFunctionalTest do
     assert refreshed.mcp_resource_source_ids == [id]
     assert refreshed.mcp_resource_sources == %{id => current}
     assert refreshed.mcp_sources == %{id => current}
-    assert refreshed.tools == Enum.sort(["clock::curr_time", "mcp::#{id}::selected"])
+
+    assert refreshed.tools ==
+             Enum.sort(["clock::curr_time", "mcp::#{selected.config.name}::selected"])
+
     assert Enum.count(methods(selected), &(&1 == "tools/list")) == before_lists + 1
 
     assert Enum.all?(methods(selected), fn method ->

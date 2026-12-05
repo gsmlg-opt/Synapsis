@@ -161,7 +161,7 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
     assert {:ok, agent} = MCPSources.capture(%{tools: names})
 
     assert agent.tools ==
-             ["synapsis::todo_read", native(ctx.first, "shared"), native(ctx.second, "shared")]
+             ["synapsis::todo_read", flow(ctx.first, "shared"), flow(ctx.second, "shared")]
              |> Enum.sort()
 
     assert Map.keys(agent.mcp_sources) |> Enum.sort() == Enum.sort([ctx.first.id, ctx.second.id])
@@ -172,13 +172,15 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
     refute_received :unexpected_tool_call
   end
 
-  test "source-qualified native selection remains stable across a source rename", ctx do
-    name = native(ctx.first, "agent-note::get_note")
-    assert {:ok, before} = MCPSources.capture(%{tools: [name], tool_contract_version: 1})
-    assert {:ok, _} = MCPConfigs.update(ctx.first, %{name: ctx.first.name <> "-renamed"})
-    assert {:ok, after_rename} = MCPSources.capture(%{tools: [name], tool_contract_version: 1})
-    assert before.tools == after_rename.tools
+  test "saved source ids keep selecting a tool after its name changes", ctx do
+    saved = native(ctx.first, "agent-note::get_note")
+    assert {:ok, before} = MCPSources.capture(%{tools: [saved], tool_contract_version: 1})
+    assert before.tools == [flow(ctx.first, "agent-note::get_note")]
+    assert {:ok, renamed} = MCPConfigs.update(ctx.first, %{name: ctx.first.name <> "-renamed"})
+    assert {:ok, after_rename} = MCPSources.capture(%{tools: [saved], tool_contract_version: 1})
+    assert after_rename.tools == [flow(renamed, "agent-note::get_note")]
     assert before.mcp_sources == after_rename.mcp_sources
+    refute Enum.any?(after_rename.tools, &String.contains?(&1, ctx.first.id))
   end
 
   test "all selected and none policy rules use raw names including namespace separators", ctx do
@@ -197,7 +199,7 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
     assert {:ok, agent} = MCPSources.capture(selection)
 
     assert agent.tools ==
-             [native(ctx.second, "agent-note::get_note"), "obsolete mcp name"] |> Enum.sort()
+             [flow(ctx.second, "agent-note::get_note"), "obsolete mcp name"] |> Enum.sort()
 
     assert Map.keys(agent.mcp_sources) == [ctx.second.id]
 
@@ -208,7 +210,7 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
              })
 
     assert Enum.sort(all.tools) ==
-             Enum.sort([native(ctx.first, "shared"), native(ctx.first, "agent-note::get_note")])
+             Enum.sort([flow(ctx.first, "shared"), flow(ctx.first, "agent-note::get_note")])
   end
 
   test "missing selected sources and tools fail visibly without mutating saved selection", ctx do
@@ -244,7 +246,7 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
     assert :ok = Server.refresh(ctx.first_pid)
     assert {:ok, fresh} = MCPSources.capture(agent)
     assert {:ok, revisions} = MCPSources.revisions(fresh, fresh.tools)
-    assert revisions[native(ctx.first, "shared")] == 2
+    assert revisions[flow(ctx.first, "shared")] == 2
     assert old.mcp_sources[ctx.first.id].generation == 1
     assert {:error, _} = MCPSources.revisions(%{fresh | mcp_sources: %{}}, fresh.tools)
   end
@@ -284,9 +286,11 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
     alias Synapsis.Agent.Tools.{MCP, Policy, Profiles}
     alias Synapsis.Session.Store
     assert :ok = Server.refresh(ctx.first_pid)
-    name = native(ctx.first, "shared")
+    saved = native(ctx.first, "shared")
     other = native(ctx.first, "agent-note::get_note")
-    assert {:ok, agent} = MCPSources.capture(%{tools: [name], tool_contract_version: 1})
+    name = flow(ctx.first, "shared")
+    assert {:ok, agent} = MCPSources.capture(%{tools: [saved], tool_contract_version: 1})
+    assert agent.tools == [name]
     session = Ecto.UUID.generate()
     on_exit(fn -> Store.delete_session(session) end)
 
@@ -332,7 +336,7 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
            }
 
     assert snapshot.permission_levels[name] == :write
-    assert Map.has_key?(snapshot.known_bindings, other)
+    assert Map.has_key?(snapshot.known_bindings, flow(ctx.first, "agent-note::get_note"))
 
     invocation =
       Map.merge(Map.take(identity, [:run_id, :incarnation, :catalog_revision]), %{
@@ -353,4 +357,5 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
 
   defp policy(sources, default \\ "selected"), do: %{"default" => default, "sources" => sources}
   defp native(config, raw), do: "mcp::#{config.id}::#{raw}"
+  defp flow(config, raw), do: "mcp::#{config.name}::#{raw}"
 end

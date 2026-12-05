@@ -3,7 +3,7 @@ defmodule Synapsis.Agent.Daemon.NativeSelection do
 
   alias Synapsis.Agent.{Resolver, Runs}
   alias Synapsis.Agent.Daemon.Toolsets
-  alias Synapsis.Agent.Tools.{Discovery, MCPSources, Profiles}
+  alias Synapsis.Agent.Tools.{Discovery, MCP, MCPSources, Profiles}
   alias Synapsis.Session
 
   @snapshot_keys ~w(version selection_kind agent_id agent_name tool_names sources)
@@ -33,7 +33,7 @@ defmodule Synapsis.Agent.Daemon.NativeSelection do
         "selection_kind" => "native_agent",
         "agent_id" => agent.id,
         "agent_name" => agent.name,
-        "tool_names" => names,
+        "tool_names" => Enum.map(names, &stored_tool_name(&1, captured)),
         "sources" => agent.tool_selection_sources
       }
 
@@ -246,6 +246,18 @@ defmodule Synapsis.Agent.Daemon.NativeSelection do
   end
 
   defp valid_profile_sources?(_, _, _, _, _), do: false
+
+  # Live tools use the source name. A saved run keeps the source id so a later
+  # rename still locates that server.
+  defp stored_tool_name(name, %{mcp_sources: sources}) when is_binary(name) and is_map(sources) do
+    Enum.find_value(sources, name, fn {id, snapshot} ->
+      Enum.find_value(snapshot.tools, fn tool ->
+        if MCP.tool_name(snapshot, tool.raw_name) == name, do: "mcp::#{id}::#{tool.raw_name}"
+      end)
+    end)
+  end
+
+  defp stored_tool_name(name, _captured), do: name
 
   defp exact_name?(name),
     do:

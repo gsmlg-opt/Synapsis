@@ -370,6 +370,23 @@ defmodule Synapsis.MCPConfigsTest do
     refute MCPConfigs.trust_tool_annotations?(managed)
   end
 
+  test "a 16-byte source name stays a flow label and a canonical id does not" do
+    name = "native-tools-963"
+    assert byte_size(name) == 16
+    assert MCPConfigs.flow_segment?(name)
+    assert {:error, :invalid_mcp_name} = MCPConfigs.validate_name(Ecto.UUID.generate(), nil)
+    assert {:error, :invalid_mcp_name} = MCPConfigs.validate_name("server::name", nil)
+
+    assert {:ok, config} =
+             MCPConfigs.create(%{name: name, transport: "stdio", command: "test"})
+
+    assert MCPConfigs.flow_tool_name(config.id, "web::fetch") ==
+             {:ok, "mcp::#{name}::web::fetch"}
+
+    assert {:ok, ^config} = MCPConfigs.locate(name)
+    assert {:ok, ^config} = MCPConfigs.locate(config.id)
+  end
+
   defp errors_on(changeset) do
     Ecto.Changeset.traverse_errors(changeset, fn {msg, _opts} -> msg end)
   end

@@ -62,7 +62,7 @@ Settings → Tools → Built in 按分类列出本机的全部内置工具，可
 
 旧 Agent 的浏览器 profile 和网页工具设置不再用于运行时配置。Browser 工具 revision 2 使用 CDP 的数字 `pageId` 和快照中的元素 `uid`。
 
-模型直接调用 MCP 工具时，函数名包含来源名称，例如 `mcp__backplane__agent-note__get_note`。普通会话和实时语音均按本次请求的工具目录将调用映射回来源 ID 和原始工具名。
+模型调用 MCP 工具时，包括普通会话、实时语音和 Code Mode 的 `exec`，函数名都用来源名称，例如 `mcp__backplane__web__fetch`。来源 ID 只用来定位已保存的 MCP 服务器。调用按本次工具目录映射回该服务器和原始工具名。
 
 在 Agents → 具体 Agent → Automation 中添加定时任务时，任务绑定当前 Agent 并使用其配置的工具。执行时间可填 UTC cron 或带时区偏移的一次性时间。该页显示当前 Agent 的下次执行时间和最近结果，并提供立即运行与启停。全局队列和 Daemon 就绪状态可通过 `/api/agent/daemon/status` 查看，调度器健康可通过 `/api/health` 查看。
 

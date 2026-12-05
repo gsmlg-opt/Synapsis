@@ -260,6 +260,8 @@ defmodule Synapsis.Agent.Tools.PermissionSnapshot do
   end
 
   defp override_name(spec) when is_binary(spec) do
+    spec = stored_flow_override(spec)
+
     case Regex.run(~r/^(\w+)\(\*\)$/, spec) do
       [_, name] ->
         {:ok, name}
@@ -272,6 +274,26 @@ defmodule Synapsis.Agent.Tools.PermissionSnapshot do
   end
 
   defp override_name(_), do: {:needs_review, :invalid_override_name}
+
+  # Saved overrides address a server by id. The live binding uses its name.
+  defp stored_flow_override("mcp::" <> qualified = spec) do
+    case String.split(qualified, "::", parts: 2) do
+      [id, raw] ->
+        if match?({:ok, ^id}, Ecto.UUID.cast(id)) do
+          case Synapsis.MCPConfigs.flow_tool_name(id, raw) do
+            {:ok, name} -> name
+            _ -> spec
+          end
+        else
+          spec
+        end
+
+      _ ->
+        spec
+    end
+  end
+
+  defp stored_flow_override(spec), do: spec
 
   defp override_decision(value) when value in [:allow, :allowed, "allow", "allowed"],
     do: {:ok, :allow}

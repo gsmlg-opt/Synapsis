@@ -99,7 +99,9 @@ defmodule Synapsis.Agent.DaemonNativeMCPFunctionalTest do
     assert {:ok, completed} = wait_for_run(queued.id, "completed")
     assert_receive {:native_source_list, 1}, 5_000
     assert_receive {:native_request, 0, first}, 5_000
-    assert Native.tool_names(first) == [Synapsis.Provider.ToolName.encode(name)]
+    assert Native.tool_names(first) == [
+             Map.fetch!(Synapsis.Provider.ToolName.wire_names([name]), name)
+           ]
     assert_receive {:native_request, 1, following}, 5_000
 
     assert [%ToolResult{is_error: false} = result] =

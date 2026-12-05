@@ -147,7 +147,7 @@ defmodule Synapsis.Agent.Tools.ToolInspection do
         tool =
           Enum.find(
             source.tools,
-            &("mcp::#{source.source_id}::#{&1.raw_name}" == descriptor.tool_name)
+            &(MCP.tool_name(source, &1.raw_name) == descriptor.tool_name)
           )
 
         case tool do

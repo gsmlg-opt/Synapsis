@@ -160,7 +160,7 @@ defmodule Synapsis.Agent.DaemonToolsIntegrationTest do
             :respond ->
               send_sse(conn, [
                 tool_call_chunk(
-                  Synapsis.Provider.ToolName.encode(tool_name),
+                  Map.fetch!(Synapsis.Provider.ToolName.wire_names([tool_name]), tool_name),
                   "daemon-tool-call",
                   input
                 ),

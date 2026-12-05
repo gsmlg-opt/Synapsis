@@ -24,9 +24,12 @@ defmodule Synapsis.Agent.Tools.MCP do
 
   def descriptors(context) do
     with :ok <- context_valid(context),
-         :ok <- source_current(context.source) do
-      {:ok, Enum.map(context.source.tools, &descriptor(&1, context))}
+         :ok <- source_current(context.source),
+         descriptors = Enum.map(context.source.tools, &descriptor(&1, context)),
+         true <- Enum.all?(descriptors, &is_binary(&1.tool_name)) do
+      {:ok, descriptors}
     else
+      false -> {:error, error(:invalid_mcp_name)}
       {:error, reason} -> {:error, error(reason)}
     end
   end
@@ -79,7 +82,7 @@ defmodule Synapsis.Agent.Tools.MCP do
 
   defp descriptor(tool, context) do
     %{
-      tool_name: native_name(context.source, tool.raw_name),
+      tool_name: tool_name(context.source, tool.raw_name),
       tool_revision: context.source.generation,
       description: tool.description,
       schema: tool.parameters,
@@ -207,13 +210,28 @@ defmodule Synapsis.Agent.Tools.MCP do
   end
 
   defp selected_tool(source, name) do
-    case Enum.find(source.tools, &(native_name(source, &1.raw_name) === name)) do
+    case Enum.find(source.tools, &(tool_name(source, &1.raw_name) === name)) do
       nil -> {:error, :tool_unavailable}
       tool -> {:ok, tool}
     end
   end
 
-  defp native_name(source, raw_name), do: "mcp::#{source.source_id}::#{raw_name}"
+  @doc """
+  Flow name for one live source tool.
+
+  A saved server uses `mcp::<source name>::<raw>`. The source id stays on the
+  snapshot and is used only to locate that server. A snapshot with no saved
+  record keeps the id form so detached fixtures can still name their tools.
+  """
+  def tool_name(%{source_id: source_id}, raw_name) when is_binary(raw_name) do
+    case Synapsis.MCPConfigs.flow_tool_name(source_id, raw_name) do
+      {:ok, name} -> name
+      {:error, :missing} -> "mcp::#{source_id}::#{raw_name}"
+      _ -> nil
+    end
+  end
+
+  def tool_name(_source, _raw_name), do: nil
 
   defp arguments_valid(schema, arguments) when is_map(arguments) and not is_struct(arguments) do
     case InputSchema.validate(schema, arguments) do
@@ -327,7 +345,7 @@ defmodule Synapsis.Agent.Tools.MCP do
   defp error(reason) do
     class =
       cond do
-        reason in [:invalid_context, :invalid_arguments, :invalid_input] ->
+        reason in [:invalid_context, :invalid_arguments, :invalid_input, :invalid_mcp_name] ->
           :validation
 
         reason in [:scope_mismatch, :stale_source, :stale_snapshot, :tool_unavailable] ->

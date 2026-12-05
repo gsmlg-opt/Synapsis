@@ -31,47 +31,85 @@ defmodule Synapsis.Provider.ToolName do
   @doc "Freeze provider-safe names for a catalog and its replayed tool calls."
   def wire_names(names, fallback \\ &encode/1) do
     names = Enum.uniq(names)
+    configs = Synapsis.MCPConfigs.list()
+    resolved = Map.new(names, &{&1, mcp_identity(&1, configs)})
 
-    sources =
-      for "mcp::" <> qualified <- names,
-          [id, _raw] <- [String.split(qualified, "::", parts: 2)],
-          uniq: true,
-          do: id
+    desired =
+      Map.new(names, fn name ->
+        wire =
+          case resolved[name] do
+            {:ok, _id, display, raw} -> readable_wire(name, display, raw)
+            _ -> fallback.(name)
+          end
 
-    source_names =
-      Map.new(sources, fn id ->
-        config = Synapsis.MCPConfigs.get(id)
-        {id, config && Synapsis.MCPConfigs.display_name(config)}
+        {name, wire}
       end)
 
-    candidates = Map.new(names, &{&1, mcp_wire_name(&1, source_names) || fallback.(&1)})
-    counts = candidates |> Map.values() |> Enum.frequencies()
+    groups = Enum.group_by(names, &desired[&1])
 
-    Map.new(candidates, fn {native, wire} ->
-      {native, if(counts[wire] > 1, do: fallback.(native), else: wire)}
+    Map.new(names, fn name ->
+      wire = desired[name]
+      {name, if(compatible_wire?(groups[wire], resolved), do: wire, else: fallback.(name))}
     end)
   end
 
-  defp mcp_wire_name("mcp::" <> qualified = native, sources) do
-    with [id, raw] <- String.split(qualified, "::", parts: 2),
-         source when is_binary(source) <- sources[id] do
-      readable = String.replace("mcp::#{source}::#{raw}", "::", "__")
-      safe = String.replace(readable, ~r/[^A-Za-z0-9_-]/u, "_")
+  # A saved `mcp::<id>::<raw>` and the live `mcp::<name>::<raw>` are one tool.
+  # They keep a single source-name wire. Unrelated names that sanitize to the
+  # same string still take the collision fallback.
+  defp compatible_wire?(peers, resolved) do
+    identities =
+      Enum.map(peers, fn peer ->
+        case resolved[peer] do
+          {:ok, id, _display, raw} -> {:mcp, id, raw}
+          _ -> {:other, peer}
+        end
+      end)
 
-      if safe == readable and byte_size(safe) <= @max_length do
-        safe
-      else
-        suffix =
-          :crypto.hash(:sha256, native) |> Base.encode16(case: :lower) |> binary_part(0, 16)
-
-        String.slice(safe, 0, @max_length - 17) <> "_" <> suffix
-      end
-    else
-      _ -> nil
+    case Enum.uniq(identities) do
+      [{:mcp, _id, _raw}] -> true
+      [{:other, _peer}] -> length(peers) == 1
+      _ -> false
     end
   end
 
-  defp mcp_wire_name(_, _), do: nil
+  defp mcp_identity("mcp::" <> qualified, configs) do
+    case String.split(qualified, "::", parts: 2) do
+      [segment, raw] ->
+        case Enum.filter(configs, &(&1.id == segment or flow_segment?(&1, segment))) do
+          [config] ->
+            case Synapsis.MCPConfigs.flow_segment(config) do
+              {:ok, display} -> {:ok, config.id, display, raw}
+              _ -> nil
+            end
+
+          _ ->
+            nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp mcp_identity(_name, _configs), do: nil
+
+  defp flow_segment?(config, segment) do
+    match?({:ok, ^segment}, Synapsis.MCPConfigs.flow_segment(config))
+  end
+
+  defp readable_wire(native, source, raw) do
+    readable = String.replace("mcp::#{source}::#{raw}", "::", "__")
+    safe = String.replace(readable, ~r/[^A-Za-z0-9_-]/u, "_")
+
+    if safe == readable and byte_size(safe) <= @max_length do
+      safe
+    else
+      suffix =
+        :crypto.hash(:sha256, native) |> Base.encode16(case: :lower) |> binary_part(0, 16)
+
+      String.slice(safe, 0, @max_length - 17) <> "_" <> suffix
+    end
+  end
 
   def decode("synapsis__" <> skill) when skill in @skill_tools, do: "synapsis::" <> skill
 

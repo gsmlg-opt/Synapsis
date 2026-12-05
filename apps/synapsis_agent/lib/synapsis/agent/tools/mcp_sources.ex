@@ -2,7 +2,9 @@ defmodule Synapsis.Agent.Tools.MCPSources do
   @moduledoc """
   Resolves saved MCP selections against source-owned native snapshots.
 
-  Source UUIDs survive renames. Explicit selected tools and sources fail visibly
+  Source UUIDs survive renames in the saved selection. The captured runtime names
+  use the source's display name, and the id only locates the saved server.
+  Explicit selected tools and sources fail visibly
   when unavailable; a missing catalog never becomes an empty selection.
   Tool and resource selections are independent; omitted resource UUIDs select none.
   `capture/1` reads local discovery state into separate snapshot maps. `refresh/1`
@@ -79,12 +81,12 @@ defmodule Synapsis.Agent.Tools.MCPSources do
          {:ok, rules} <- rules(agent, configs),
          {:ok, selected, snapshots} <- collect(rules),
          {:ok, resource_ids} <- resource_source_ids(agent),
-         {:ok, resource_snapshots} <- collect_resource_sources(resource_ids) do
-      builtins = Enum.reject(names, &mcp_name?/1)
-
+         {:ok, resource_snapshots} <- collect_resource_sources(resource_ids),
+         {:ok, tools} <- flow_tools(names, selected),
+         {:ok, agent} <- flow_deferred(agent) do
       {:ok,
        agent
-       |> Map.put(:tools, Enum.sort(Enum.uniq(builtins ++ selected)))
+       |> Map.put(:tools, tools)
        |> Map.put(:mcp_sources, snapshots)
        |> Map.put(:mcp_resource_source_ids, resource_ids)
        |> Map.put(:mcp_resource_sources, resource_snapshots)}
@@ -233,20 +235,81 @@ defmodule Synapsis.Agent.Tools.MCPSources do
     with {:ok, snapshot} <- MCP.runtime_snapshot(id),
          raw_names = Enum.map(snapshot.tools, & &1.raw_name),
          selected = if(rule["mode"] == "all", do: raw_names, else: rule["tools"]),
-         [] <- selected -- raw_names do
-      {:ok, Enum.map(selected, &"mcp::#{id}::#{&1}"), snapshot}
+         [] <- selected -- raw_names,
+         {:ok, names} <- flow_names(id, selected) do
+      {:ok, names, snapshot}
     else
       missing when is_list(missing) ->
         unavailable(id, "Selected MCP tools are unavailable", missing)
+
+      {:error, :invalid_mcp_name} ->
+        invalid()
 
       _ ->
         unavailable(id, "Selected MCP source is unavailable")
     end
   end
 
+  defp flow_names(id, raw_names) do
+    raw_names
+    |> Enum.reduce_while({:ok, []}, fn raw, {:ok, names} ->
+      case MCPConfigs.flow_tool_name(id, raw) do
+        {:ok, name} -> {:cont, {:ok, [name | names]}}
+        {:error, :invalid_mcp_name} -> {:halt, {:error, :invalid_mcp_name}}
+        _ -> {:halt, :unavailable}
+      end
+    end)
+    |> case do
+      {:ok, names} -> {:ok, Enum.reverse(names)}
+      other -> other
+    end
+  end
+
+  defp flow_tools(names, selected) do
+    tools = names |> Enum.reject(&mcp_name?/1) |> Enum.concat(selected) |> Enum.sort()
+    if tools == Enum.uniq(tools), do: {:ok, tools}, else: invalid()
+  end
+
+  # Saved deferred names may still address a server by id. The live plan uses
+  # the same flow names as the captured tool list.
+  defp flow_deferred(%{deferred_tool_names: deferred} = agent) when is_list(deferred) do
+    translated =
+      Enum.map(deferred, fn name ->
+        case stored_flow_name(name) do
+          {:ok, flow} -> flow
+          :keep -> name
+        end
+      end)
+
+    if translated == Enum.uniq(translated),
+      do: {:ok, Map.put(agent, :deferred_tool_names, translated)},
+      else: invalid()
+  end
+
+  defp flow_deferred(agent) when is_map(agent), do: {:ok, agent}
+
+  defp stored_flow_name("mcp::" <> qualified) do
+    case String.split(qualified, "::", parts: 2) do
+      [id, raw] ->
+        if uuid?(id) do
+          case MCPConfigs.flow_tool_name(id, raw) do
+            {:ok, name} -> {:ok, name}
+            _ -> :keep
+          end
+        else
+          :keep
+        end
+
+      _ ->
+        :keep
+    end
+  end
+
+  defp stored_flow_name(_name), do: :keep
+
   defp revision(sources, "mcp::" <> qualified) do
-    with [id, raw] <- String.split(qualified, "::", parts: 2),
-         %{source_id: ^id, generation: generation, tools: tools} <- sources[id],
+    with [segment, raw] <- String.split(qualified, "::", parts: 2),
+         {:ok, %{generation: generation, tools: tools}} <- snapshot_for(sources, segment),
          true <- is_integer(generation) and generation > 0,
          true <- Enum.any?(tools, &(&1.raw_name === raw)) do
       {:ok, generation}
@@ -289,6 +352,25 @@ defmodule Synapsis.Agent.Tools.MCPSources do
 
   defp revision(_sources, "mcp:" <> _), do: invalid()
   defp revision(_sources, name), do: if(name?(name), do: {:ok, 1}, else: invalid())
+
+  defp snapshot_for(sources, segment) do
+    case sources[segment] do
+      %{source_id: ^segment} = snapshot ->
+        {:ok, snapshot}
+
+      _ ->
+        case MCPConfigs.locate(segment) do
+          {:ok, %{id: id}} ->
+            case sources[id] do
+              %{source_id: ^id} = snapshot -> {:ok, snapshot}
+              _ -> :error
+            end
+
+          _ ->
+            :error
+        end
+    end
+  end
 
   defp uuid?(id), do: is_binary(id) and Ecto.UUID.cast(id) == {:ok, id}
 

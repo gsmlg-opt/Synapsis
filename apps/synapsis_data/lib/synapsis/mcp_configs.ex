@@ -35,6 +35,61 @@ defmodule Synapsis.MCPConfigs do
 
   def display_name(source), do: source.name
 
+  @doc """
+  Source label used in the runtime tool flow.
+
+  The label is one `::` segment. A UUID-shaped label would be indistinguishable
+  from the stored source id, so it is rejected.
+  """
+  def flow_segment(config) do
+    name = display_name(config)
+    if flow_segment?(name), do: {:ok, name}, else: {:error, :invalid_mcp_name}
+  end
+
+  def flow_segment?(name) when is_binary(name) do
+    String.trim(name) != "" and String.length(name) <= 255 and
+      not String.contains?(name, ["::", "\0"]) and not canonical_uuid?(name)
+  end
+
+  def flow_segment?(_name), do: false
+
+  # `Ecto.UUID.cast/1` accepts every 16-byte binary as a raw UUID. A source name
+  # such as `native-tools-963` is 16 bytes and must stay a flow label. Only the
+  # canonical text form collides with a stored source id.
+  defp canonical_uuid?(name) do
+    case Ecto.UUID.cast(name) do
+      {:ok, cast} -> cast == String.downcase(name)
+      :error -> false
+    end
+  end
+
+  @doc "Runtime tool name `mcp::<source name>::<raw>`. The stored id only locates the server."
+  def flow_tool_name(source_id, raw_name)
+      when is_binary(source_id) and is_binary(raw_name) do
+    case get(source_id) do
+      nil ->
+        {:error, :missing}
+
+      config ->
+        case flow_segment(config) do
+          {:ok, segment} -> {:ok, "mcp::#{segment}::#{raw_name}"}
+          error -> error
+        end
+    end
+  end
+
+  def flow_tool_name(_source_id, _raw_name), do: {:error, :invalid_mcp_name}
+
+  @doc "Find the one saved server addressed by its id or its flow name."
+  def locate(segment) when is_binary(segment) do
+    case Enum.filter(list(), &(&1.id == segment or match?({:ok, ^segment}, flow_segment(&1)))) do
+      [config] -> {:ok, config}
+      _ -> :error
+    end
+  end
+
+  def locate(_segment), do: :error
+
   @doc "List enabled MCP configs."
   def enabled, do: Enum.filter(list(), &runtime_available?/1)
 
@@ -122,7 +177,7 @@ defmodule Synapsis.MCPConfigs do
     name = String.trim(name)
 
     cond do
-      name == "" or String.length(name) > 255 -> {:error, :invalid_mcp_name}
+      not flow_segment?(name) -> {:error, :invalid_mcp_name}
       Enum.any?(list(), &(&1.name == name and &1.id != id)) -> {:error, :mcp_name_taken}
       true -> {:ok, name}
     end
