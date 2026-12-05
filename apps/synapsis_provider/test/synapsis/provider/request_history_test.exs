@@ -82,6 +82,49 @@ defmodule Synapsis.Provider.RequestHistoryTest do
              })
   end
 
+  test "responses history supplies an output for a tool call that never returned" do
+    messages = [
+      %{role: "user", parts: [%Part.Text{content: "Search"}]},
+      %{
+        role: "assistant",
+        parts: [
+          %Part.ToolUse{
+            tool: "web::x_search",
+            tool_use_id: "call-x",
+            input: %{"query" => "q"}
+          },
+          %Part.ToolUse{tool: "web::search", tool_use_id: "call-s", input: %{}}
+        ]
+      },
+      %{role: "user", parts: [%Part.ToolResult{tool_use_id: "call-s", content: "found"}]},
+      %{role: "user", parts: [%Part.Text{content: "go ahead"}]}
+    ]
+
+    assert {:ok, wire} =
+             MessageMapper.build_request(:openai_responses, messages, [], %{model: "gpt"})
+
+    input = wire["input"]
+    call = Enum.find_index(input, &(&1["type"] == "function_call" and &1["call_id"] == "call-x"))
+
+    output =
+      Enum.find_index(
+        input,
+        &(&1["type"] == "function_call_output" and &1["call_id"] == "call-x")
+      )
+
+    follow_up =
+      Enum.find_index(input, fn item ->
+        item["role"] == "user" and Enum.any?(item["content"] || [], &(&1["text"] == "go ahead"))
+      end)
+
+    assert is_integer(call) and is_integer(output) and is_integer(follow_up)
+    assert call < output and output < follow_up
+
+    assert Enum.find(input, &(&1["call_id"] == "call-x" and &1["type"] == "function_call_output"))[
+             "output"
+           ] == Synapsis.Provider.RequestHistory.interrupted_tool_result_text()
+  end
+
   test "portable projection rejects an orphan tool result rather than inventing a call" do
     assert {:error, %Backplane.AiProtocol.Error{kind: :invalid_request}} =
              MessageMapper.build_request(

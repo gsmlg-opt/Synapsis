@@ -122,6 +122,15 @@ defmodule Synapsis.Session.Worker.Runtime do
         Keyword.put(prompt_options, :memory_context, false)
       )
 
+    # Interrupted tool calls are closed before this turn's history is read.
+    # Providers reject a later request that still contains an unanswered call.
+    _ =
+      Synapsis.Agent.ResponseFlusher.ensure_tool_results(
+        data.session_id,
+        Synapsis.Provider.RequestHistory.interrupted_tool_result_text(),
+        true
+      )
+
     {:ok, _} =
       Synapsis.Session.Compactor.maybe_compact(data.session_id, agent[:model],
         provider: agent[:provider],

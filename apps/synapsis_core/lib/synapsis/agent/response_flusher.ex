@@ -271,9 +271,14 @@ defmodule Synapsis.Agent.ResponseFlusher do
         Enum.filter(msg.parts || [], &match?(%Synapsis.Part.ToolResult{}, &1))
       end)
       |> Enum.filter(&MapSet.member?(id_set, &1.tool_use_id))
-      |> Enum.reduce(%{}, fn r, acc -> Map.put(acc, r.tool_use_id, r) end)
+      |> Enum.reduce(%{}, fn result, acc ->
+        Map.update(acc, result.tool_use_id, result, &prefer_tool_result(&1, result))
+      end)
 
     missing = Enum.reject(ids, &Map.has_key?(collected, &1))
+
+    # A recorded result wins over the synthetic interruption note, whichever
+    # arrived first. Two recorded results keep the later one.
 
     blocks =
       Enum.map(ids, fn id ->
@@ -321,6 +326,16 @@ defmodule Synapsis.Agent.ResponseFlusher do
         new_assistant.parts != assistant.parts
 
     {new_assistant, new_window, length(missing), group_changed}
+  end
+
+  defp prefer_tool_result(existing, incoming) do
+    synthetic? = &Synapsis.Provider.RequestHistory.synthetic_tool_result?/1
+
+    cond do
+      synthetic?.(existing) and not synthetic?.(incoming) -> incoming
+      not synthetic?.(existing) and synthetic?.(incoming) -> existing
+      true -> incoming
+    end
   end
 
   defp mark_assistant(assistant, [], _status), do: assistant

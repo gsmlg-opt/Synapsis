@@ -105,6 +105,22 @@ defmodule Synapsis.Agent.ResponseFlusherTest do
       assert [%ToolResult{content: "result B"}] = results["call_B"]
     end
 
+    test "keeps a recorded result when a synthetic interruption note arrives later" do
+      session_id = new_session_id()
+      note = Synapsis.Provider.RequestHistory.interrupted_tool_result_text()
+
+      persist(session_id, [
+        {"assistant", [tool_use("call_A")]},
+        {"user", [tool_result("call_A", "result A")]},
+        {"user", [tool_result("call_A", note, true)]}
+      ])
+
+      assert {:ok, 0} = ResponseFlusher.ensure_tool_results(session_id, note, true)
+
+      assert [%ToolResult{content: "result A", is_error: false}] =
+               results_by_id(session_id)["call_A"]
+    end
+
     test "still backfills placeholders for genuinely unanswered tool uses" do
       session_id = new_session_id()
 

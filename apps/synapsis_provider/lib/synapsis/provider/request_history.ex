@@ -13,8 +13,22 @@ defmodule Synapsis.Provider.RequestHistory do
     :credential_version
   ]
 
+  @interrupted_tool_result "Tool call interrupted before a result was recorded; its outcome is unknown. Retry only if the operation is read-only or safe to repeat. If it may have had side effects, verify the current state first instead of repeating it."
+
+  @doc "Text used for a tool call that ended without a stored result."
+  def interrupted_tool_result_text, do: @interrupted_tool_result
+
+  @doc "True for the synthetic result inserted when a tool call has no stored result."
+  def synthetic_tool_result?(%{content: content}) when content == @interrupted_tool_result,
+    do: true
+
+  def synthetic_tool_result?(_result), do: false
+
   def project(messages, protocol, opts, validate_pairs?) do
-    messages = Enum.flat_map(messages, &project_message(&1, Atom.to_string(protocol), opts))
+    messages =
+      messages
+      |> Enum.flat_map(&project_message(&1, Atom.to_string(protocol), opts))
+      |> close_unanswered_tool_calls()
 
     if validate_pairs? do
       with :ok <- validate_tool_pairs(messages), do: {:ok, messages}
@@ -78,6 +92,41 @@ defmodule Synapsis.Provider.RequestHistory do
       {:error, _} = error ->
         error
     end
+  end
+
+  # A cancelled or interrupted call has no stored result. Responses rejects that
+  # request, so the missing output is filled before encoding. An orphan result
+  # is still rejected: inventing the call would hide a different history error.
+  defp close_unanswered_tool_calls(messages) do
+    answered =
+      MapSet.new(for %{role: :tool, tool_call_id: id} <- messages, is_binary(id), do: id)
+
+    Enum.flat_map(messages, fn
+      %{role: :assistant} = message ->
+        missing = message |> tool_call_ids() |> Enum.reject(&MapSet.member?(answered, &1))
+        [message | Enum.map(missing, &interrupted_tool_result/1)]
+
+      message ->
+        [message]
+    end)
+  end
+
+  defp tool_call_ids(%{content: content}) when is_list(content) do
+    Enum.flat_map(content, fn
+      %{type: :tool_call, tool_call: %{id: id}} when is_binary(id) -> [id]
+      _ -> []
+    end)
+  end
+
+  defp tool_call_ids(_message), do: []
+
+  defp interrupted_tool_result(id) do
+    %{
+      role: :tool,
+      tool_call_id: id,
+      status: :error,
+      content: [%{type: :text, text: @interrupted_tool_result}]
+    }
   end
 
   defp validate_message(%{role: :tool, tool_call_id: id}, {:ok, seen, pending}) do
