@@ -233,12 +233,12 @@ defmodule SynapsisWeb.AgentLive.SessionsSubagentsTest do
     set_projection(session, unknown, [])
     Phoenix.PubSub.broadcast(Synapsis.PubSub, "session:#{session.id}", {"subagents", unknown})
     assert has_element?(view, "#session-subagents", "Needs attention")
-    refute chat_snapshot(view).admission.canSubmit
+    assert chat_snapshot(view).admission.canSubmit
 
     {:ok, reconnected, _} = live(conn, route(session))
     assert has_element?(reconnected, "#session-subagents", "Recovery required")
     assert has_element?(reconnected, "#session-subagents-toggle[disabled]")
-    refute chat_snapshot(reconnected).admission.canSubmit
+    assert chat_snapshot(reconnected).admission.canSubmit
 
     set_projection(session, %{agents: [], error: :storage_unavailable}, [])
     {:ok, unavailable, _} = live(conn, route(session))

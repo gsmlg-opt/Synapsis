@@ -34,6 +34,14 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
       roster[:recovery_required] == true or not is_nil(roster[:error]) or
         get_in(roster, [:root, :status]) in [:unknown_outcome, "unknown_outcome"]
 
+    # A finished unknown-outcome turn waits for the next user message. It does
+    # not replay itself. A still-running recovery or a roster error stays closed.
+    input_blocked? =
+      not is_nil(roster[:error]) or
+        get_in(roster, [:root, :status]) in [:running, "running"] or
+        (roster[:recovery_required] == true and
+           get_in(roster, [:root, :status]) not in [:unknown_outcome, "unknown_outcome"])
+
     messages = if voice?, do: Map.get(voice, :messages, []), else: assigns.messages
 
     displayed =
@@ -101,7 +109,7 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
               do: voice_ready?,
               else:
                 assigns.session_status in ~w(idle error streaming tool_executing) and
-                  not recovery?
+                  not input_blocked?
             ),
         allowWhileStreaming: true,
         sendLabel: if(active? or voice[:busy] == true, do: "Queue", else: "Send"),

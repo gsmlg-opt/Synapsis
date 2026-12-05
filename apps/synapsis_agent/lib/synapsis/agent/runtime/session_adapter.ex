@@ -445,6 +445,8 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
   end
 
   def handle_cast({:prompt, context, content}, state) do
+    state = release_input_fence(state)
+
     if state.busy or state.closing or state.error do
       notify(state, {:runtime_roster, state.epoch, state.roster})
       notify(state, {:runtime_admission_failed, state.epoch, state.error || :runtime_busy})
@@ -975,6 +977,11 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     cond do
       state.closing ->
         {:noreply, cancelled_without_runtime(state)}
+
+      queued && state.error == :recovery_required ->
+        state = release_input_fence(%{state | queued_prompt: nil})
+        {context, content} = queued
+        handle_cast({:prompt, context, content}, state)
 
       queued && state.error ->
         notify(state, {:runtime_admission_failed, state.epoch, state.error})
@@ -2756,6 +2763,27 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
     %{state | closing: false, busy: false, pending: %{}, error: :closed}
   end
+
+  # The previous turn is left where it stopped. A new user message is the
+  # input recovery waits for; it does not replay the uncertain effects.
+  defp release_input_fence(%{error: :recovery_required} = state) do
+    roster =
+      state.roster
+      |> Map.put(:recovery_required, false)
+      |> Map.update(:root, nil, fn
+        %{status: status} = root when status in [:unknown_outcome, "unknown_outcome"] ->
+          Map.put(root, :status, :interrupted)
+
+        root ->
+          root
+      end)
+
+    state = persist_roster(%{state | error: nil, roster: roster})
+    notify(state, {:runtime_roster, state.epoch, state.roster})
+    state
+  end
+
+  defp release_input_fence(state), do: state
 
   defp persist_roster(state) do
     roster = Map.put(state.roster, :namespace, state.store.namespace)
