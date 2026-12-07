@@ -77,7 +77,7 @@ defmodule Synapsis.Voice.History do
     do: Synapsis.Runtime.Store.put_fact(session_id, type, key, data)
 
   def recovery(session_id) do
-    Map.new([:voice_playback, :voice_transcript], fn source ->
+    Map.new([:voice_playback, :voice_transcript, :live_task_result], fn source ->
       entries =
         case Synapsis.Runtime.Store.list_facts_by_identity(session_id, source) do
           {:ok, facts} -> facts

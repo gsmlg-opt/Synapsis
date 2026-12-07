@@ -10,6 +10,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
   alias Synapsis.Config.Store
   alias SynapsisWeb.AgentLive.ModelSettings
   alias Synapsis.Provider.Realtime.Catalog, as: RealtimeCatalog
+  alias Synapsis.Provider.OpenAILive
   alias DuskmoonPhoenix.Component.DataEntry.ReactForm
 
   @config_tabs ~w(overview model audio workspace tools skills prompt management)
@@ -27,10 +28,11 @@ defmodule SynapsisWeb.AgentLive.Agents do
   @portrait_types ~w(.png .jpg .jpeg .webp .gif)
   @portrait_max_bytes 1_048_576
   @standard_model_fields ~w(provider model provider_model_state reasoning_effort)
-  @voice_model_fields ~w(voice_provider voice_model)
+  @voice_model_fields ~w(voice_api voice_provider voice_model replacement_voice)
   @tools_fields ~w(permission_mode toolset_id toolset_ids)
   @voice_fields [
                   name: "agent-voice-name",
+                  voice_api: "agent-voice-api",
                   provider: "agent-voice-provider",
                   voice_model: "agent-voice-model"
                 ] ++ @audio_fields
@@ -49,7 +51,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
        toolsets: [],
        providers: [],
        model_catalog: [],
-       voice_providers: [],
+       voice_providers: %{},
        realtime_models: [],
        realtime_catalog_status: :not_loaded,
        voice_field_validation: %{},
@@ -250,7 +252,11 @@ defmodule SynapsisWeb.AgentLive.Agents do
   def handle_event(
         "refresh_realtime_models",
         _params,
-        %{assigns: %{agent: %AgentConfig{kind: kind, provider: provider}}} = socket
+        %{
+          assigns: %{
+            agent: %AgentConfig{kind: kind, voice_api: "backplane_realtime", provider: provider}
+          }
+        } = socket
       )
       when kind in [:voice, :host_voice] and is_binary(provider) and provider != "" do
     {:noreply,
@@ -376,6 +382,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
   @impl true
   def handle_async(:realtime_catalog, {:ok, {provider, result}}, socket) do
     if AgentConfig.voice?(socket.assigns.agent) and
+         socket.assigns.agent.voice_api == "backplane_realtime" and
          socket.assigns.agent.provider == provider do
       case result do
         {:ok, models} ->
@@ -551,7 +558,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
   attr :backplane_skill_sources, :list, required: true
   attr :providers, :list, required: true
   attr :model_catalog, :list, required: true
-  attr :voice_providers, :list, required: true
+  attr :voice_providers, :map, required: true
   attr :realtime_models, :list, required: true
   attr :realtime_catalog_status, :any, required: true
   attr :voice_field_validation, :map, required: true
@@ -624,7 +631,8 @@ defmodule SynapsisWeb.AgentLive.Agents do
       kind,
       if(kind in [:voice, :host_voice],
         do: {
-          voice_provider_options(assigns.voice_providers, assigns.agent.provider),
+          assigns.agent.voice_api,
+          voice_provider_options(assigns.voice_providers, assigns.agent),
           voice_delegate_options(assigns.agents, assigns.agent.voice_delegate)
         }
       )
@@ -764,7 +772,10 @@ defmodule SynapsisWeb.AgentLive.Agents do
           >
           </div>
           <.realtime_catalog
-            :if={AgentConfig.voice?(@agent) and @active_tab == "model"}
+            :if={
+              AgentConfig.voice?(@agent) and @agent.voice_api == "backplane_realtime" and
+                @active_tab == "model"
+            }
             models={@realtime_models}
             status={@realtime_catalog_status}
             provider={@agent.provider}
@@ -910,6 +921,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
               :if={AgentConfig.voice?(@agent) and render_tab?(@action, @active_tab, "model")}
               agent={@agent}
               active_tab={@active_tab}
+              editing={@action == :config}
               providers={@voice_providers}
             />
 
@@ -1483,15 +1495,22 @@ defmodule SynapsisWeb.AgentLive.Agents do
       <.overview_metric :if={@action == :config} label="Agent ID" value={@agent.id} mono />
 
       <div class="border-t border-outline-variant mt-6 pt-5">
-        <h4 class="font-semibold mb-4">Realtime conversation</h4>
+        <h4 class="font-semibold mb-4">
+          {if @agent.voice_api == "openai_live",
+            do: "Live conversation",
+            else: "Realtime conversation"}
+        </h4>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <.dm_select
             name="agent[voice]"
             label="Voice"
             value={@agent.voice}
-            options={Enum.map(AgentConfig.valid_voices(), &{&1, String.capitalize(&1)})}
+            options={
+              Enum.map(AgentConfig.valid_voices(@agent.voice_api), &{&1, String.capitalize(&1)})
+            }
           />
           <.dm_select
+            :if={@agent.voice_api != "openai_live"}
             name="agent[voice_turn_detection]"
             label="Turn detection"
             value={@agent.voice_turn_detection}
@@ -1513,9 +1532,14 @@ defmodule SynapsisWeb.AgentLive.Agents do
 
   attr :agent, :map, required: true
   attr :active_tab, :string, required: true
-  attr :providers, :list, required: true
+  attr :editing, :boolean, required: true
+  attr :providers, :map, required: true
 
   defp voice_model_settings(assigns) do
+    live? = assigns.agent.voice_api == "openai_live"
+    example = if live?, do: "gpt-live-1.1", else: "openai/gpt-realtime"
+    assigns = assign(assigns, live?: live?, model_example: example)
+
     ~H"""
     <section class={tab_panel_class(@active_tab, "model")} data-voice-model-settings>
       <h3 class="text-lg font-semibold mb-5">Model</h3>
@@ -1523,29 +1547,64 @@ defmodule SynapsisWeb.AgentLive.Agents do
         <legend class="font-semibold mb-4">Required settings</legend>
         <div>
           <.dm_select
+            id={voice_field_id(:voice_api)}
+            name="agent[voice_api]"
+            label="Voice API"
+            options={[{"backplane_realtime", "Backplane Realtime"}, {"openai_live", "OpenAI Live"}]}
+            value={@agent.voice_api}
+          />
+          <.native_field_error id={voice_field_id(:voice_api)} />
+        </div>
+        <div>
+          <.dm_select
             id={voice_field_id(:provider)}
             name="agent[voice_provider]"
-            label="Backplane connection"
-            options={voice_provider_options(@providers, @agent.provider)}
+            label={if @live?, do: "OpenAI connection", else: "Backplane connection"}
+            options={voice_provider_options(@providers, @agent)}
             value={@agent.provider || ""}
             aria-required="true"
           />
           <.native_field_error id={voice_field_id(:provider)} />
+          <p
+            :if={@live? and @providers["openai_live"] == []}
+            role="status"
+            class="mt-1 text-sm text-on-surface-variant"
+          >
+            No OpenAI connection with an API key is available.
+            <.dm_link navigate={~p"/settings/providers"} class="link">
+              Configure a connection in Providers
+            </.dm_link>
+          </p>
         </div>
         <div>
           <.dm_input
             id={voice_field_id(:voice_model)}
             name="agent[voice_model]"
             value={@agent.voice_model}
-            label="Realtime model"
-            placeholder="openai/gpt-realtime"
-            helper="Enter a full provider/model ID, such as openai/gpt-realtime."
-            list="agent-realtime-models"
+            label={if @live?, do: "Live model", else: "Realtime model"}
+            placeholder={@model_example}
+            helper={
+              if @live?,
+                do: "Enter the OpenAI model ID, such as #{@model_example}.",
+                else: "Enter a full provider/model ID, such as #{@model_example}."
+            }
+            list={unless @live?, do: "agent-realtime-models"}
             required
           />
           <.native_field_error id={voice_field_id(:voice_model)} />
         </div>
+        <.dm_select
+          :if={@editing and @agent.voice not in AgentConfig.valid_voices(@agent.voice_api)}
+          name="agent[replacement_voice]"
+          label={"Replace unavailable voice (#{@agent.voice})"}
+          options={Enum.map(AgentConfig.valid_voices(@agent.voice_api), &{&1, String.capitalize(&1)})}
+          value="marin"
+        />
       </fieldset>
+      <p :if={@live? and @agent.kind == :host_voice} class="mt-4 text-sm text-on-surface-variant">
+        OpenAI bills for the time this device is connected. Muting the microphone or closing
+        this page keeps the call active. Hang up to end the session and its duration charges.
+      </p>
     </section>
     """
   end
@@ -2037,6 +2096,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
           :assistant_profile,
           :provider,
           :model,
+          :voice_api,
           :voice_model,
           :voice,
           :voice_turn_detection,
@@ -2109,7 +2169,8 @@ defmodule SynapsisWeb.AgentLive.Agents do
     do: {:noreply, put_flash(socket, :error, save_error(reason))}
 
   defp create_agent(attrs, params, socket) do
-    with {:ok, attrs} <-
+    with :ok <- validate_live_provider(socket.assigns.agent, attrs),
+         {:ok, attrs} <-
            ModelSettings.put_config(
              attrs,
              params["model_options"],
@@ -2184,12 +2245,21 @@ defmodule SynapsisWeb.AgentLive.Agents do
   end
 
   defp save_config_tab("model", agent, %{"agent" => attrs} = params, socket) do
+    {replacement, attrs} = Map.pop(attrs, "replacement_voice")
+    api = Map.get(attrs, "voice_api", agent.voice_api)
+
+    attrs =
+      if replacement && api != agent.voice_api && agent.voice not in AgentConfig.valid_voices(api),
+        do: Map.put(attrs, "voice", replacement),
+        else: attrs
+
     attrs =
       attrs
       |> Map.put("kind", Atom.to_string(agent.kind))
       |> normalize_model_attrs()
 
-    with {:ok, attrs} <-
+    with :ok <- validate_live_provider(agent, attrs),
+         {:ok, attrs} <-
            ModelSettings.put_config(
              attrs,
              params["model_options"],
@@ -2234,6 +2304,33 @@ defmodule SynapsisWeb.AgentLive.Agents do
 
   defp save_config_tab(_tab, _agent, _params, _socket), do: {:error, :unsupported_action}
 
+  defp validate_live_provider(%AgentConfig{kind: kind} = agent, attrs)
+       when kind in [:voice, :host_voice] do
+    provider = Map.get(attrs, "provider", agent.provider)
+    api = Map.get(attrs, "voice_api", agent.voice_api)
+
+    if api == "openai_live" and provider not in [nil, ""] do
+      with {:ok, config} <- Providers.runtime_config(provider),
+           {:ok, _connection} <- OpenAILive.connection(config) do
+        :ok
+      else
+        _ ->
+          changeset = AgentConfig.changeset(agent, attrs)
+
+          {:error,
+           Ecto.Changeset.add_error(
+             changeset,
+             :provider,
+             "must be an available OpenAI connection with an API key"
+           )}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp validate_live_provider(_agent, _attrs), do: :ok
+
   defp put_backplane_skill_sources(config, %{"backplane_skill_source_ids" => ids}) do
     ids = ids |> List.wrap() |> Enum.reject(&(&1 == "")) |> Enum.uniq()
 
@@ -2271,7 +2368,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
     previous = socket.assigns.agent
 
     socket =
-      if agent.provider != previous.provider do
+      if agent.provider != previous.provider or agent.voice_api != previous.voice_api do
         socket
         |> cancel_async(:realtime_catalog)
         |> assign(realtime_models: [], realtime_catalog_status: :not_loaded)
@@ -2313,6 +2410,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
         assistant_profile: Map.get(attrs, "assistant_profile", agent.assistant_profile),
         provider: provider,
         model: model,
+        voice_api: Map.get(attrs, "voice_api", agent.voice_api),
         voice_model: Map.get(attrs, "voice_model", agent.voice_model),
         voice: Map.get(attrs, "voice", agent.voice),
         voice_turn_detection: Map.get(attrs, "voice_turn_detection", agent.voice_turn_detection),
@@ -2580,18 +2678,27 @@ defmodule SynapsisWeb.AgentLive.Agents do
   end
 
   defp voice_providers do
-    Synapsis.Provider.Registry.list()
-    |> Enum.filter(fn {_name, config} ->
-      config[:type] in ["openai", "openai_responses", "openai_compat"] and
-        match?({:ok, _}, RealtimeCatalog.connection(config))
-    end)
-    |> Enum.map(&elem(&1, 0))
-    |> Enum.sort()
+    providers = Enum.sort_by(Synapsis.Provider.Registry.list(), &elem(&1, 0))
+
+    backplane =
+      for {name, config} <- providers,
+          config[:type] in ["openai", "openai_responses", "openai_compat"],
+          not OpenAILive.official_endpoint?(config[:base_url]),
+          match?({:ok, _}, RealtimeCatalog.connection(config)),
+          do: name
+
+    live =
+      for {name, config} <- providers, match?({:ok, _}, OpenAILive.connection(config)), do: name
+
+    %{"backplane_realtime" => backplane, "openai_live" => live}
   end
 
-  defp voice_provider_options(providers, selected) do
+  defp voice_provider_options(available, agent) do
+    selected = agent.provider
+    providers = Map.get(available, agent.voice_api, [])
+
     names =
-      if selected in [nil, ""] or selected in providers,
+      if agent.voice_api == "openai_live" or selected in [nil, ""] or selected in providers,
         do: providers,
         else: [selected | providers]
 
@@ -2860,7 +2967,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
         Keyword.has_key?(changeset.errors, :name) ->
           assign(socket, active_config_tab: "overview")
 
-        Enum.any?([:provider, :voice_model], &Keyword.has_key?(changeset.errors, &1)) ->
+        Enum.any?([:voice_api, :provider, :voice_model], &Keyword.has_key?(changeset.errors, &1)) ->
           assign(socket, active_config_tab: "model")
 
         Enum.any?(
@@ -2890,15 +2997,28 @@ defmodule SynapsisWeb.AgentLive.Agents do
           into: %{} do
         error =
           case {field, errors[field]} do
-            {:provider, {_, [validation: :required]}} -> "Select a Backplane connection."
-            {:voice_model, {_, [validation: :required]}} -> "Enter a Realtime model."
-            _ -> List.first(Map.get(messages, field, []))
+            {:provider, {_, [validation: :required]}} ->
+              voice_provider_prompt(changeset)
+
+            {:voice_model, {_, [validation: :required]}} ->
+              if Ecto.Changeset.get_field(changeset, :voice_api) == "openai_live",
+                do: "Enter an OpenAI Live model.",
+                else: "Enter a Realtime model."
+
+            _ ->
+              List.first(Map.get(messages, field, []))
           end
 
         {id, error}
       end
 
     assign(socket, voice_field_validation: validation)
+  end
+
+  defp voice_provider_prompt(changeset) do
+    if Ecto.Changeset.get_field(changeset, :voice_api) == "openai_live",
+      do: "Select an OpenAI connection with an API key.",
+      else: "Select a Backplane connection."
   end
 
   defp save_error(%Ecto.Changeset{errors: errors} = changeset) do
@@ -2915,10 +3035,15 @@ defmodule SynapsisWeb.AgentLive.Agents do
         "Name #{elem(errors[:name], 0)}."
 
       voice? and errors[:provider] ->
-        "Select a Backplane connection."
+        voice_provider_prompt(changeset)
 
       voice? and errors[:voice_model] ->
-        "Enter a Realtime model in provider/model format, such as openai/gpt-realtime."
+        if Ecto.Changeset.get_field(changeset, :voice_api) == "openai_live",
+          do: "Enter an OpenAI Live model ID, such as gpt-live-1.1.",
+          else: "Enter a Realtime model in provider/model format, such as openai/gpt-realtime."
+
+      voice? and errors[:voice] ->
+        "Choose a voice supported by the selected voice API in Voice setup."
 
       true ->
         "Failed to save agent"

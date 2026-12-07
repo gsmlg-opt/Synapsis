@@ -4,10 +4,13 @@ defmodule Synapsis.Provider.Realtime.Connection do
   alias HTTP.WebSocket
   alias HTTP.WebSocket.Event.{Close, Error, Frame, Open}
 
-  def open(%{websocket_url: url, headers: headers}, model) do
+  def open(%{websocket_url: url} = connection, model) do
     uri = %{URI.parse(url) | query: URI.encode_query(%{"model" => model})}
+    open(%{connection | websocket_url: URI.to_string(uri)})
+  end
 
-    case WebSocket.new(URI.to_string(uri), [],
+  def open(%{websocket_url: url, headers: headers}) do
+    case WebSocket.new(url, [],
            headers: headers,
            mode: :proxy,
            http_version: :http1,

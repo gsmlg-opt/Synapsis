@@ -19,6 +19,7 @@ type Status = {
   playback?: { played_ms: number | null }
   muted?: boolean
   manual?: boolean
+  protocol?: string
   host?: string
   endpoint?: Endpoint
   endpoint_info?: {
@@ -81,6 +82,11 @@ function mount(root: HTMLElement) {
         : 'A previous turn in this Device Voice Agent conversation needs recovery before another call can start.',
       voice_runtime_check_timeout:
         'The session recovery check timed out. Start a call to try again.',
+      invalid_openai_live_provider: 'Choose an OpenAI provider at api.openai.com.',
+      missing_api_key: 'Set an API key on the selected OpenAI provider.',
+      live_setup_rejected: 'OpenAI Live rejected the session. Check the model, voice and provider access.',
+      live_command_rejected: 'OpenAI Live rejected a call control.',
+      live_finalization_unconfirmed: 'The call ended before OpenAI Live confirmed its final usage.',
       realtime_protocol_error: 'The Realtime service rejected a voice request.',
       invalid_function_call: 'The model returned an invalid tool call. You can ask again.',
       realtime_duplicate_call_id: 'The model repeated a tool call. You can ask again.',
@@ -113,6 +119,17 @@ function mount(root: HTMLElement) {
         'The voice operation timed out. Check the call state before retrying.',
       NotAllowedError: 'Microphone access was denied. Allow microphone access in your browser.',
       NotFoundError: 'No microphone is available on this browser device.'
+    }
+    if (latestStatus.protocol === 'openai_live') {
+      Object.assign(messages, {
+        realtime_unauthorized: 'OpenAI rejected the API key for this call.',
+        realtime_forbidden: 'The configured OpenAI project cannot access this Live model.',
+        realtime_model_rejected: 'OpenAI Live rejected the selected model.',
+        realtime_not_configured: 'OpenAI Live is unavailable for this connection.',
+        realtime_policy_rejected: 'OpenAI Live rejected this call.',
+        realtime_disconnected: 'The OpenAI Live connection ended.',
+        realtime_setup_timeout: 'OpenAI Live did not finish connecting in time.'
+      })
     }
     errorNotice.textContent = messages[reason] || reason.replace(/_/g, ' ')
     errorNotice.hidden = false

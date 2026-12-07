@@ -115,6 +115,7 @@ defmodule Synapsis.Agent.Resolver do
       icon: ac.icon || "robot-outline",
       description: ac.description || "",
       kind: ac.kind,
+      voice_api: ac.voice_api,
       voice_model: ac.voice_model,
       voice: ac.voice,
       voice_turn_detection: ac.voice_turn_detection,

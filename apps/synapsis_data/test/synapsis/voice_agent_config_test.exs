@@ -29,6 +29,48 @@ defmodule Synapsis.VoiceAgentConfigTest do
     assert Map.get(AgentConfigs.get(id), :kind) == :standard
   end
 
+  test "existing voice agents retain Backplane until their voice API and model are changed together" do
+    for kind <- ["voice", "host_voice"] do
+      id = Ecto.UUID.generate()
+
+      assert {:ok, _} =
+               Store.put(:agent, %{
+                 "id" => id,
+                 "name" => kind,
+                 "kind" => kind,
+                 "provider" => "backplane",
+                 "voice_model" => "openai/gpt-realtime"
+               })
+
+      agent = AgentConfigs.get(id)
+      assert agent.voice_api == "backplane_realtime"
+      assert {:error, changeset} = AgentConfigs.update(agent, %{voice_api: "openai_live"})
+      assert changeset.errors[:voice_model]
+
+      assert {:ok, _} =
+               AgentConfigs.update(agent, %{
+                 voice_api: "openai_live",
+                 provider: "openai",
+                 voice_model: "gpt-live-1.1",
+                 voice: "quartz"
+               })
+
+      assert :ok = Store.reload(:agent)
+      live_agent = AgentConfigs.get(id)
+
+      assert %{voice_api: "openai_live", voice_model: "gpt-live-1.1", voice: "quartz"} =
+               live_agent
+
+      assert {:error, changeset} =
+               AgentConfigs.update(live_agent, %{
+                 voice_api: "backplane_realtime",
+                 voice_model: "openai/gpt-realtime"
+               })
+
+      assert changeset.errors[:voice]
+    end
+  end
+
   test "legacy agent TOML discards the retired read-only setting" do
     id = Ecto.UUID.generate()
     path = Store.file_path(:agent)

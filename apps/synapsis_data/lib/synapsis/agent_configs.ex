@@ -323,6 +323,7 @@ defmodule Synapsis.AgentConfigs do
       "kind" => Atom.to_string(r.kind),
       "provider" => r.provider,
       "model" => r.model,
+      "voice_api" => if(AgentConfig.voice?(r), do: r.voice_api),
       "voice_model" => r.voice_model,
       "voice" => r.voice,
       "voice_turn_detection" => r.voice_turn_detection,

@@ -11,8 +11,10 @@ defmodule Synapsis.VoiceSession do
   alias Synapsis.Agent.Runtime.ProviderMessages
   alias Synapsis.Agent.Runtime.SessionAdapter
   alias Synapsis.Agent.Tools.MCPSources
+  alias Synapsis.Provider.OpenAILive
   alias Synapsis.Provider.Realtime.{Catalog, Connection, Protocol}
   alias Synapsis.Voice.{AudioEndpoint.Host, DeviceCallIntent, DeviceCallRestorer, History, Sync}
+  alias Synapsis.Voice.{LiveCall, LiveDelegation, LiveHistory}
   alias Synapsis.{AgentConfig, AgentConfigs, Part, Providers, Sessions}
 
   @registry Synapsis.Voice.Registry
@@ -210,6 +212,8 @@ defmodule Synapsis.VoiceSession do
          session: session,
          adapter: adapter,
          context: nil,
+         live: nil,
+         open_live_socket: Keyword.get(opts, :open_live_socket, &Connection.open/1),
          device_call: device_call,
          retry_timer: nil,
          retry_delay: 0,
@@ -308,6 +312,10 @@ defmodule Synapsis.VoiceSession do
 
   def handle_call({:start, opts}, {owner, _}, %{phase: phase, device_call: nil} = state)
       when phase in [:offline, :error] do
+    # An explicit new call takes a fresh snapshot. A device redial keeps the
+    # call's Agent instructions and reloads the selected connection credentials.
+    state = %{state | context: nil}
+
     with {:ok, options} <- saved_endpoint_options(state.session, opts) do
       case options.mode do
         "host" ->
@@ -331,6 +339,13 @@ defmodule Synapsis.VoiceSession do
   end
 
   def handle_call({:start, _}, _, state), do: {:reply, {:error, :media_lease_in_use}, state}
+
+  def handle_call(
+        {:submit_chat, content, images},
+        _from,
+        %{live: %LiveCall{}, phase: :listening} = state
+      ),
+      do: submit_live_chat(state, content, images)
 
   def handle_call({:submit_chat, content, images}, _, %{phase: phase} = state)
       when phase in [:listening, :responding] do
@@ -374,9 +389,16 @@ defmodule Synapsis.VoiceSession do
 
   defp connect(state, owner, options) do
     with {:ok, context, connection} <- prepare_context(state),
-         {:ok, socket} <- Connection.open(connection, context.agent.voice_model) do
+         {:ok, socket} <- open_connection(state, context.agent, connection) do
       generation = Ecto.UUID.generate()
       Process.send_after(self(), {:setup_timeout, generation}, @setup_timeout)
+
+      confirmed =
+        if context.agent[:voice_api] == "openai_live" do
+          Map.put(state.confirmed, :live_task_result, LiveHistory.task_results(state.session.id))
+        else
+          state.confirmed
+        end
 
       next = %{
         state
@@ -387,6 +409,8 @@ defmodule Synapsis.VoiceSession do
           connection_generation: generation,
           generation: Ecto.UUID.generate(),
           context: context,
+          confirmed: confirmed,
+          live: if(context.agent[:voice_api] == "openai_live", do: %LiveCall{}),
           options: options,
           socket: socket,
           socket_ref: Process.monitor(Connection.owner(socket)),
@@ -402,6 +426,11 @@ defmodule Synapsis.VoiceSession do
       {:ok, publish(next)}
     end
   end
+
+  defp open_connection(state, %{voice_api: "openai_live"}, connection),
+    do: state.open_live_socket.(connection)
+
+  defp open_connection(_, agent, connection), do: Connection.open(connection, agent.voice_model)
 
   defp connect_device(state, options) do
     case connect(state, nil, options) do
@@ -597,6 +626,12 @@ defmodule Synapsis.VoiceSession do
   end
 
   defp control(:stop, state), do: {:reply, :ok, hangup(state, nil)}
+
+  defp control(:stop_playback, %{live: %LiveCall{}} = state) do
+    next = put_in(state.live.suppress_audio, true)
+    {:reply, :ok, flush_endpoint(next, false)}
+  end
+
   defp control(:stop_playback, state), do: {:reply, :ok, interrupt(state, "stop_playback")}
 
   defp control({:mute, value}, %{device_call: intent} = state) when not is_nil(intent) do
@@ -606,7 +641,7 @@ defmodule Synapsis.VoiceSession do
 
         case state.endpoint_info && mute_endpoint(state.endpoint, value) do
           {:error, reason} -> {:reply, :ok, disconnect(state, reason)}
-          _ -> {:reply, :ok, publish(state)}
+          _ -> {:reply, :ok, state |> sync_live_mute() |> publish()}
         end
 
       {:error, reason} ->
@@ -617,12 +652,15 @@ defmodule Synapsis.VoiceSession do
   defp control({:mute, value}, state) do
     case mute_endpoint(state.endpoint, value) do
       :ok ->
-        {:reply, :ok, publish(%{state | muted: value})}
+        {:reply, :ok, %{state | muted: value} |> sync_live_mute() |> publish()}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
   end
+
+  defp control(:commit, %{live: %LiveCall{}} = state),
+    do: {:reply, {:error, :live_continuous_audio}, state}
 
   defp control(
          :commit,
@@ -677,7 +715,7 @@ defmodule Synapsis.VoiceSession do
     with {:ok, options} <- saved_endpoint_options(state.session, opts),
          {:ok, state} <- save_switch(state, opts) do
       next = interrupt(%{state | phase: :switching}, "audio_endpoint_changed")
-      wire(next, Protocol.clear())
+      unless next.live, do: wire(next, Protocol.clear())
 
       next =
         if next.flush do
@@ -818,6 +856,45 @@ defmodule Synapsis.VoiceSession do
     do: {:noreply, finalize_flush(state)}
 
   def handle_info(
+        {:live_close_timeout, generation},
+        %{connection_generation: generation, phase: :ending, live: %LiveCall{}} = state
+      ),
+      do: {:noreply, disconnect(state, :live_finalization_unconfirmed)}
+
+  def handle_info(
+        {:timeout, timer, {:live_append, generation, key}},
+        %{connection_generation: generation, live: %LiveCall{}} = state
+      ) do
+    case state.live.pending[key] do
+      %{timer: ^timer} -> {:noreply, finish_live_append(state, key, :live_append_unconfirmed)}
+      _ -> {:noreply, state}
+    end
+  end
+
+  def handle_info(
+        {:live_mute_timeout, generation, id},
+        %{connection_generation: generation, live: %{mute_event: {id, _}}, phase: phase} = state
+      )
+      when phase != :ending,
+      do: {:noreply, disconnect(state, :live_mute_unconfirmed)}
+
+  def handle_info(
+        {:live_delegate, generation, id, previous_offset, offset, retries},
+        %{connection_generation: generation, session_ready: true, live: %LiveCall{}, phase: phase} =
+          state
+      )
+      when phase != :ending,
+      do: {:noreply, delegate_live_audio(state, id, previous_offset, offset, retries)}
+
+  def handle_info(
+        {:live_delegation_result, generation, id, result},
+        %{connection_generation: generation, session_ready: true, live: %LiveCall{}, phase: phase} =
+          state
+      )
+      when phase != :ending,
+      do: {:noreply, return_live_result(state, id, result)}
+
+  def handle_info(
         {:hangup_timeout, generation},
         %{connection_generation: generation, phase: :ending} = state
       ),
@@ -825,6 +902,18 @@ defmodule Synapsis.VoiceSession do
 
   def handle_info({:DOWN, ref, :process, _, _}, %{controller_ref: ref} = state),
     do: {:noreply, hangup(state, :media_owner_lost)}
+
+  def handle_info(
+        {:DOWN, ref, :process, _, _},
+        %{socket_ref: ref, live: %{closed: true}, phase: :ending} = state
+      ),
+      do: {:noreply, close_when_settled(state)}
+
+  def handle_info(
+        {:DOWN, ref, :process, _, _},
+        %{socket_ref: ref, live: %LiveCall{}, phase: :ending} = state
+      ),
+      do: {:noreply, disconnect(state, :live_finalization_unconfirmed)}
 
   def handle_info({:DOWN, ref, :process, _, _}, %{socket_ref: ref} = state),
     do: {:noreply, disconnect(state, :realtime_disconnected)}
@@ -846,6 +935,16 @@ defmodule Synapsis.VoiceSession do
 
   def handle_info({:runtime_started, _, _run}, state),
     do: {:noreply, %{state | run_phase: :busy}}
+
+  def handle_info({:runtime_history, _, _, _}, %{live: %LiveCall{}} = state),
+    do: {:noreply, state}
+
+  def handle_info({:voice_turn_interrupted, _}, %{live: %LiveCall{}} = state),
+    do: {:noreply, %{state | run_phase: :waiting}}
+
+  def handle_info({:runtime_event, _, _, %{type: type}}, %{live: %LiveCall{}} = state)
+      when type in [:prompt_consumed, :response_completed],
+      do: {:noreply, state}
 
   def handle_info({:runtime_history, _, _, messages}, state),
     do: {:noreply, checkpoint(state, messages)}
@@ -947,19 +1046,27 @@ defmodule Synapsis.VoiceSession do
     next =
       case Connection.receive_event(message, socket) do
         :open ->
-          case wire(state, Protocol.session_update(state.context.agent)) do
+          case wire(state, setup_event(state)) do
+            :ok when not is_nil(state.live) -> put_in(state.live.start_sent, true)
             :ok -> state
             _ -> disconnect(state, :realtime_setup_failed)
           end
 
         {:event, event, receipt} ->
-          next = receive_realtime(state, event)
+          next = if state.live, do: live_event(state, event), else: receive_realtime(state, event)
           if next.socket, do: Connection.acknowledge(socket, receipt)
           next
 
         {:sent, ref} ->
           %{state | truncation_writes: MapSet.delete(state.truncation_writes, ref)}
           |> close_when_settled()
+
+        {:error, _reason}
+        when state.phase == :ending and not is_nil(state.live) and state.live.closed ->
+          close_when_settled(state)
+
+        {:error, _reason} when state.phase == :ending and not is_nil(state.live) ->
+          disconnect(state, :live_finalization_unconfirmed)
 
         {:error, reason} ->
           disconnect(state, reason)
@@ -986,9 +1093,10 @@ defmodule Synapsis.VoiceSession do
   defp prepare_context(%{run_phase: :failed}), do: {:error, :voice_runtime_requires_recovery}
 
   defp prepare_context(%{context: context}) when not is_nil(context) do
-    with {:ok, config} <- Providers.refresh_runtime_auth(context.provider_config),
-         {:ok, connection} <- Catalog.connection(config) do
-      {:ok, context, connection}
+    with {:ok, config} <- Providers.runtime_config(context.agent.provider),
+         {:ok, config} <- Providers.refresh_runtime_auth(config),
+         {:ok, connection} <- resolve_connection(context.agent, config) do
+      {:ok, %{context | provider_config: config}, connection}
     end
   end
 
@@ -998,23 +1106,26 @@ defmodule Synapsis.VoiceSession do
          {:ok, agent} <- MCPSources.refresh(agent),
          {:ok, config} <- Providers.runtime_config(agent.provider),
          {:ok, config} <- Providers.refresh_runtime_auth(config),
-         {:ok, connection} <- Catalog.connection(config),
+         {:ok, connection} <- resolve_connection(agent, config),
          {:ok, workspace} <-
            Synapsis.Session.Worker.Boot.ensure_workspace_path(agent.workspace_path) do
       agent = Map.put(agent, :model, agent.voice_model)
+
+      # Live fixes the frontend instructions at session.start. Realtime adds
+      # this workspace and identity in SessionAdapter during turn admission.
+      live? = agent[:voice_api] == "openai_live"
 
       prompt =
         ContextBuilder.build_system_prompt(:voice,
           agent_config: agent,
           agent_id: agent.name,
-          assistant_identity: false
+          assistant_identity: live?,
+          workspace_path: if(live?, do: workspace),
+          memory_context: session.config["memory_context"] != false,
+          bootstrap_context: session.config["interactive"] != false
         )
 
-      voice_instructions =
-        "You are speaking in a realtime audio call. Keep spoken turns concise. " <>
-          "For long work, use spawn_agent with the saved standard Agent name in agent_type, " <>
-          "fork_turns=none and a self-contained text task. Continue speaking while it works. " <>
-          "The default delegate is #{agent.voice_delegate || "unconfigured"}."
+      voice_instructions = voice_instructions(agent)
 
       {:ok,
        %{
@@ -1032,6 +1143,35 @@ defmodule Synapsis.VoiceSession do
       error -> error
     end
   end
+
+  defp resolve_connection(%{voice_api: "openai_live"}, config), do: OpenAILive.connection(config)
+  defp resolve_connection(_, config), do: Catalog.connection(config)
+
+  defp voice_instructions(%{voice_api: "openai_live", voice_delegate: delegate, tools: tools}) do
+    if is_binary(delegate) and delegate != "" and "spawn_agent" in tools do
+      "Keep spoken replies concise. Delegate tasks that require tools or external information to the client backend. Only report actions confirmed by that backend."
+    else
+      "Keep spoken replies concise. No task backend is configured. Explain when a request requires tools or external actions."
+    end
+  end
+
+  defp voice_instructions(agent) do
+    "You are speaking in a realtime audio call. Keep spoken turns concise. " <>
+      "For long work, use spawn_agent with the saved standard Agent name in agent_type, " <>
+      "fork_turns=none and a self-contained text task. Continue speaking while it works. " <>
+      "The default delegate is #{agent.voice_delegate || "unconfigured"}."
+  end
+
+  defp setup_event(%{live: %LiveCall{}, context: %{agent: agent} = context} = state) do
+    OpenAILive.start(
+      agent.voice_model,
+      agent.voice,
+      context.system_prompt,
+      LiveHistory.seed(state.chat_messages, state.confirmed)
+    )
+  end
+
+  defp setup_event(state), do: Protocol.session_update(state.context.agent)
 
   defp saved_endpoint_options(session, opts) when is_list(opts) do
     case AgentConfigs.get_by_name(session.agent) do
@@ -1129,10 +1269,347 @@ defmodule Synapsis.VoiceSession do
 
   defp ready(%{phase: :connecting, session_ready: true} = state) do
     phase = if state.attempt, do: :responding, else: :listening
-    %{state | phase: phase, retry_delay: 0} |> offer_input() |> publish()
+    %{state | phase: phase, retry_delay: 0} |> drain_live_audio() |> offer_input() |> publish()
   end
 
   defp ready(state), do: state
+
+  defp receive_live(%{session_ready: false, phase: :ending} = state, :started),
+    do: send_live_close(%{state | session_ready: true})
+
+  defp receive_live(%{session_ready: false, phase: :connecting} = state, :started) do
+    next = %{state | session_ready: true}
+    next = if state.muted, do: sync_live_mute(next), else: next
+    open_initial_endpoint(next)
+  end
+
+  defp receive_live(state, {:closed, reason, seconds}) do
+    next =
+      put_in(state.live.closed, true)
+      |> record_fact(:live_usage, state.connection_generation, %{
+        seconds: seconds || state.live.usage,
+        final: is_number(seconds),
+        reason: reason
+      })
+
+    if next.phase == :ending,
+      do: close_when_settled(next),
+      else: disconnect(next, :live_session_closed)
+  end
+
+  defp receive_live(state, {:usage, seconds}), do: put_in(state.live.usage, seconds)
+  defp receive_live(state, {:error, reason}), do: disconnect(state, reason)
+
+  defp receive_live(%{session_ready: false} = state, {:rejected, _, _}),
+    do: disconnect(state, :live_setup_rejected)
+
+  defp receive_live(%{live: %{mute_event: {id, _}}} = state, {:rejected, id, _}) do
+    # Local capture may already be muted. Close rather than falsely reporting
+    # an unmute accepted by both endpoints.
+    disconnect(state, :live_mute_rejected)
+  end
+
+  defp receive_live(state, {:rejected, id, _}),
+    do: settle_live_append(state, id, :live_command_rejected)
+
+  defp receive_live(state, {:appended, id}), do: settle_live_append(state, id, :ok)
+
+  defp receive_live(%{live: %{mute_event: {id, value}}} = state, {:muted, id, value}),
+    do: publish(put_in(state.live.mute_event, nil))
+
+  defp receive_live(%{session_ready: true, phase: :connecting} = state, {:pcm, pcm}) do
+    if state.live.pending_bytes + byte_size(pcm) <= @max_playback_bytes do
+      update_in(state.live, fn call ->
+        %{
+          call
+          | pending_audio: [pcm | call.pending_audio],
+            pending_bytes: call.pending_bytes + byte_size(pcm)
+        }
+      end)
+    else
+      disconnect(state, :audio_playback_backpressure)
+    end
+  end
+
+  defp receive_live(%{phase: :listening} = state, {:pcm, pcm}), do: play_live(state, pcm)
+
+  defp receive_live(
+         %{session_ready: true} = state,
+         {:transcript, role, text, start_ms, end_ms, event_id}
+       ) do
+    message =
+      LiveHistory.transcript(
+        state.session.id,
+        state.connection_generation,
+        role,
+        text,
+        start_ms,
+        end_ms,
+        event_id
+      )
+
+    if MapSet.member?(state.chat_ids, message.id) do
+      state
+    else
+      call = LiveCall.remember(state.live, role, text, start_ms, end_ms)
+      call = if role == :user, do: %{call | suppress_audio: false}, else: call
+
+      %{
+        state
+        | live: call,
+          chat_messages: state.chat_messages ++ [message],
+          chat_ids: MapSet.put(state.chat_ids, message.id),
+          unarchived: state.unarchived ++ [message]
+      }
+      |> archive_chat()
+      |> schedule_status()
+    end
+  end
+
+  defp receive_live(%{session_ready: true, phase: phase} = state, {:delegation, id, offset})
+       when phase != :ending do
+    cond do
+      Map.has_key?(state.live.delegations, id) ->
+        state
+
+      map_size(state.live.delegations) >= 512 ->
+        disconnect(state, :live_delegation_limit)
+
+      true ->
+        # The delegation contains no task text. Allow in-flight transcript
+        # fragments for the same timeline offset to reach the media owner.
+        previous = state.live.last_delegation_ms
+
+        Process.send_after(
+          self(),
+          {:live_delegate, state.connection_generation, id, previous, offset, 3},
+          200
+        )
+
+        next = put_in(state.live.last_delegation_ms, max(previous, offset))
+        put_in(next.live.delegations[id], :pending)
+    end
+  end
+
+  defp receive_live(state, _), do: state
+
+  defp live_event(state, event) do
+    case OpenAILive.event(event) do
+      {:transcript, role, text, first, last} ->
+        receive_live(state, {:transcript, role, text, first, last, event["event_id"]})
+
+      other ->
+        receive_live(state, other)
+    end
+  end
+
+  defp sync_live_mute(%{live: %LiveCall{}, session_ready: true} = state) do
+    id = Ecto.UUID.generate()
+
+    case wire(state, OpenAILive.mute(state.muted, id)) do
+      :ok ->
+        Process.send_after(self(), {:live_mute_timeout, state.connection_generation, id}, 5_000)
+        put_in(state.live.mute_event, {id, state.muted})
+
+      _ ->
+        disconnect(state, :live_mute_rejected)
+    end
+  end
+
+  defp sync_live_mute(state), do: state
+
+  defp drain_live_audio(%{live: %LiveCall{pending_audio: [_ | _] = audio}} = state) do
+    next = %{state | live: %{state.live | pending_audio: [], pending_bytes: 0}}
+
+    Enum.reduce(Enum.reverse(audio), next, fn pcm, acc ->
+      if acc.phase == :listening, do: play_live(acc, pcm), else: acc
+    end)
+  end
+
+  defp drain_live_audio(state), do: state
+
+  defp play_live(%{live: %{suppress_audio: true}} = state, _), do: state
+  defp play_live(%{flush: flush} = state, _) when not is_nil(flush), do: state
+
+  defp play_live(state, pcm) do
+    id = state.live.playback_id || Ecto.UUID.generate()
+
+    play(put_in(state.live.playback_id, id), pcm, %{
+      response_id: id,
+      item_id: id,
+      content_index: 0
+    })
+  end
+
+  defp submit_live_chat(state, content, images) when map_size(images) > 0 do
+    id = Ecto.UUID.generate()
+
+    with :ok <- submit_live_task(state, id, content, images) do
+      next = put_in(state.live.delegations[id], :local)
+      next = %{next | image_payloads: Map.merge(next.image_payloads, images)}
+      message = %{id: id, role: :user, content: content}
+      {:reply, :ok, next |> append_chat([message]) |> archive_chat() |> publish_chat()}
+    else
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  defp submit_live_chat(state, content, _) do
+    text = Enum.map_join(content, "", & &1.text)
+    id = Ecto.UUID.generate()
+
+    if byte_size(text) <= 6_000 do
+      chunks = LiveCall.commentary_chunks(text)
+      count = length(chunks)
+
+      events =
+        for {chunk, index} <- Enum.with_index(chunks, 1) do
+          prefix =
+            if index == count,
+              do: "Reply aloud to this typed message",
+              else: "Wait for the full typed message"
+
+          OpenAILive.thinking(
+            "#{prefix} (#{index}/#{count}): #{chunk}",
+            nil,
+            Ecto.UUID.generate()
+          )
+        end
+
+      case track_live_appends(state, {:typed, id}, text, events) do
+        {:ok, next} -> {:reply, :ok, put_in(next.live.suppress_audio, false)}
+        {:error, reason} -> {:reply, {:error, reason}, state}
+      end
+    else
+      {:reply, {:error, :live_text_too_long}, state}
+    end
+  end
+
+  # An accepted socket write only places the command on the wire. Live
+  # confirms context delivery separately, sometimes after audio playback.
+  defp track_live_appends(state, key, payload, events) do
+    cond do
+      map_size(state.live.pending) >= @max_waiting_inputs ->
+        {:error, :voice_input_queue_full}
+
+      not Enum.all?(events, &(wire(state, &1) == :ok)) ->
+        {:error, :live_append_unconfirmed}
+
+      true ->
+        timer =
+          :erlang.start_timer(30_000, self(), {:live_append, state.connection_generation, key})
+
+        group = %{ids: MapSet.new(events, & &1.event_id), payload: payload, timer: timer}
+        {:ok, put_in(state.live.pending[key], group)}
+    end
+  end
+
+  defp settle_live_append(state, id, outcome) do
+    case Enum.find(state.live.pending, fn {_, group} -> MapSet.member?(group.ids, id) end) do
+      nil ->
+        if outcome == :ok, do: state, else: publish(%{state | reason: outcome})
+
+      {key, group} ->
+        remaining = MapSet.delete(group.ids, id)
+
+        if outcome != :ok or MapSet.size(remaining) == 0 do
+          finish_live_append(state, key, outcome)
+        else
+          put_in(state.live.pending[key].ids, remaining)
+        end
+    end
+  end
+
+  defp finish_live_append(state, key, outcome) do
+    {group, next} = pop_in(state.live.pending[key])
+    Process.cancel_timer(group.timer)
+
+    case {key, outcome} do
+      {{:typed, id}, :ok} ->
+        next = update_in(next.live, &LiveCall.typed(&1, group.payload))
+        message = %{role: :user, id: id, content: group.payload}
+        next |> append_chat([message]) |> archive_chat() |> publish_chat()
+
+      {{:result, id}, :ok} ->
+        put_in(next.live.delegations[id], :delivered)
+
+      {{:result, id}, reason} ->
+        next = put_in(next.live.delegations[id], :unconfirmed)
+        publish(%{next | reason: reason})
+
+      {{:typed, _}, reason} ->
+        publish(%{next | reason: reason})
+    end
+  end
+
+  defp delegate_live_audio(state, id, previous, offset, retries) do
+    case LiveCall.take_request(state.live, previous, offset) do
+      {prompt, call} ->
+        next = %{state | live: call}
+
+        case submit_live_task(next, id, prompt, %{}) do
+          :ok -> next
+          {:error, _} = error -> return_live_result(next, id, error)
+        end
+
+      nil when retries > 0 ->
+        Process.send_after(
+          self(),
+          {:live_delegate, state.connection_generation, id, previous, offset, retries - 1},
+          350
+        )
+
+        state
+
+      nil ->
+        return_live_result(state, id, {:error, :live_request_without_transcript})
+    end
+  end
+
+  defp submit_live_task(state, id, content, images) do
+    LiveDelegation.submit(
+      Map.put(state.context, :live_adapter, state.adapter),
+      state.connection_generation,
+      id,
+      content,
+      images,
+      self()
+    )
+  end
+
+  defp return_live_result(state, id, result) do
+    case state.live.delegations[id] do
+      kind when kind in [:pending, :local] ->
+        delegation = if kind == :pending, do: id
+        next = put_in(state.live.delegations[id], :awaiting_ack)
+
+        {text, next} =
+          case result do
+            {:ok, text} when is_binary(text) ->
+              {text, next}
+
+            {:error, reason} ->
+              {"The delegated task did not complete. No result is available.",
+               %{next | reason: reason}}
+          end
+
+        events =
+          for chunk <- LiveCall.commentary_chunks(String.slice(text, 0, 4_000)) do
+            OpenAILive.commentary(chunk, delegation, Ecto.UUID.generate())
+          end
+
+        case track_live_appends(next, {:result, id}, nil, events) do
+          {:ok, updated} ->
+            publish(updated)
+
+          {:error, reason} ->
+            publish(%{put_in(next.live.delegations[id], :unconfirmed) | reason: reason})
+        end
+
+      _ ->
+        state
+    end
+  end
 
   defp receive_realtime(%{session_ready: false} = state, %{"type" => "session.updated"}),
     do: open_initial_endpoint(%{state | session_ready: true})
@@ -1564,7 +2041,8 @@ defmodule Synapsis.VoiceSession do
 
   defp collect(%{phase: phase, muted: false, socket: socket} = state, pcm)
        when not is_nil(socket) and phase in [:listening, :responding] do
-    if valid_capture?(pcm) and wire(state, Protocol.append(pcm)) == :ok do
+    if valid_capture?(pcm) and
+         wire(state, if(state.live, do: OpenAILive.audio(pcm), else: Protocol.append(pcm))) == :ok do
       %{state | capture_bytes: min(9_600, state.capture_bytes + byte_size(pcm))}
     else
       disconnect(state, :realtime_capture_failed)
@@ -1588,7 +2066,7 @@ defmodule Synapsis.VoiceSession do
         Map.merge(metadata, %{
           samples: 0,
           cursor: nil,
-          generated: false,
+          generated: not is_nil(state.live),
           order: state.playback_order
         })
       )
@@ -1668,6 +2146,10 @@ defmodule Synapsis.VoiceSession do
 
     archive_played(%{state | playback: playback})
   end
+
+  # A primary Live socket has no upstream response or audio-end event. Keep
+  # one continuous local playback cursor until its queue is flushed.
+  defp archive_played(%{live: %LiveCall{}} = state), do: state
 
   defp archive_played(state) do
     Enum.reduce(state.playback, state, fn {{item_id, index} = key, item}, acc ->
@@ -1749,7 +2231,7 @@ defmodule Synapsis.VoiceSession do
     state =
       Enum.reduce(state.playback, state, fn {{item_id, index}, item}, acc ->
         acc =
-          if acc.socket && not fully_played?(item) do
+          if acc.socket && is_nil(acc.live) && not fully_played?(item) do
             event =
               Protocol.truncate(%{
                 item_id: item_id,
@@ -1769,12 +2251,15 @@ defmodule Synapsis.VoiceSession do
       end)
 
     next = %{state | flush: nil, playback: %{}} |> schedule_status()
+    next = if next.live, do: put_in(next.live.playback_id, nil), else: next
 
     case action do
       {:switch, options} -> switch_endpoint(next, options)
       _ -> next |> dispatch_response() |> close_when_settled()
     end
   end
+
+  defp close_when_settled(%{phase: :ending, live: %LiveCall{closed: false}} = state), do: state
 
   defp close_when_settled(%{phase: :ending, attempt: nil, flush: nil} = state) do
     if MapSet.size(state.truncation_writes) == 0,
@@ -1785,6 +2270,15 @@ defmodule Synapsis.VoiceSession do
   defp close_when_settled(state), do: state
 
   defp hangup(%{phase: phase} = state, _) when phase in [:offline, :error, :ending], do: state
+
+  defp hangup(%{live: %LiveCall{start_sent: false}} = state, reason),
+    do: disconnect(state, reason)
+
+  defp hangup(%{live: %LiveCall{}} = state, reason) do
+    next = %{state | phase: :ending, reason: reason} |> flush_endpoint(true)
+    Process.send_after(self(), {:live_close_timeout, state.connection_generation}, 15_000)
+    if state.session_ready, do: send_live_close(next), else: publish(next)
+  end
 
   defp hangup(state, reason) do
     state = %{state | phase: :ending, reason: reason} |> interrupt("hangup")
@@ -1799,7 +2293,24 @@ defmodule Synapsis.VoiceSession do
     end
   end
 
+  defp send_live_close(state) do
+    case wire(state, OpenAILive.close()) do
+      :ok -> publish(state)
+      _ -> disconnect(state, :live_finalization_unconfirmed)
+    end
+  end
+
   defp disconnect(state, reason) do
+    state =
+      if state.live && state.connection_generation && not state.live.closed do
+        record_fact(state, :live_usage, state.connection_generation, %{
+          seconds: state.live.usage,
+          final: false
+        })
+      else
+        state
+      end
+
     state =
       Enum.reduce(state.playback, state, fn {{id, index}, item}, acc ->
         archive_playback(acc, id, index, item, not fully_played?(item))
@@ -1824,6 +2335,10 @@ defmodule Synapsis.VoiceSession do
         _ ->
           finish_attempt(state, %{type: :response_failed, error: "Voice runtime unavailable"})
       end
+
+    if state.live do
+      Enum.each(state.live.pending, fn {_, group} -> Process.cancel_timer(group.timer) end)
+    end
 
     close_endpoint(state.endpoint)
     close_socket(state)
@@ -1852,7 +2367,8 @@ defmodule Synapsis.VoiceSession do
         truncation_writes: MapSet.new(),
         capture_bytes: 0,
         connection_generation: nil,
-        generation: nil
+        generation: nil,
+        live: if(state.live, do: %LiveCall{})
     }
 
     if next.device_call, do: schedule_reconnect(next, reason), else: publish(next)
@@ -1886,6 +2402,7 @@ defmodule Synapsis.VoiceSession do
     %{state | attempt: nil, preparing_audio: nil, chat_reply: reply}
   end
 
+  defp emit(nil, _event), do: :ok
   defp emit(%{owner: nil}, _event), do: :ok
   defp emit(attempt, event), do: send(attempt.owner, {:voice_response, attempt.ref, event})
 
@@ -1955,7 +2472,7 @@ defmodule Synapsis.VoiceSession do
 
   defp record_fact(state, type, key, data) do
     state
-    |> put_in([:confirmed, type, key], data)
+    |> update_in([:confirmed, type], &Map.put(&1 || %{}, key, data))
     |> project_later({:fact, type, key, data})
     |> publish_chat()
   end
@@ -2004,10 +2521,13 @@ defmodule Synapsis.VoiceSession do
       endpoint: state.options,
       endpoint_info: state.endpoint_info,
       generation: state.generation,
-      manual: state.context && state.context.agent.voice_turn_detection == "manual",
+      protocol: if(state.live, do: "openai_live", else: "backplane_realtime"),
+      manual:
+        is_nil(state.live) && state.context &&
+          state.context.agent.voice_turn_detection == "manual",
       device_call: state.device_call != nil,
       muted: state.muted,
-      playback: playback_status(state.playback),
+      playback: playback_status(state),
       host: to_string(:net_adm.localhost()),
       tasks:
         Enum.map(state.roster.agents, fn agent ->
@@ -2018,11 +2538,14 @@ defmodule Synapsis.VoiceSession do
     }
   end
 
-  defp playback_status(playback) when map_size(playback) == 0, do: nil
+  defp playback_status(state) do
+    case Enum.min_by(state.playback, fn {_key, item} -> item.order end, fn -> nil end) do
+      nil ->
+        nil
 
-  defp playback_status(playback) do
-    {_key, position} = Enum.min_by(playback, fn {_key, item} -> item.order end)
-    %{played_ms: position.cursor}
+      {_key, position} ->
+        if is_nil(state.live) or not fully_played?(position), do: %{played_ms: position.cursor}
+    end
   end
 
   defp schedule_status(%{status_timer: true} = state), do: state

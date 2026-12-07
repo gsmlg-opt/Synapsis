@@ -42,11 +42,13 @@ defmodule Synapsis.VoiceSessionTest do
     tag = System.unique_integer([:positive])
     voice_provider = "voice-fixture-#{tag}"
     child_provider = "child-fixture-#{tag}"
+    live? = Map.get(context, :openai_live, false)
+    model = if live?, do: "gpt-live-1", else: "openai/gpt-realtime"
 
     Registry.register(voice_provider, %{
       type: "openai_responses",
       api_key: "test-realtime",
-      base_url: Gaoxy.Test.url(fixture)
+      base_url: if(live?, do: "https://api.openai.com/v1", else: Gaoxy.Test.url(fixture))
     })
 
     Registry.register(child_provider, %{
@@ -71,7 +73,8 @@ defmodule Synapsis.VoiceSessionTest do
         name: "voice-fixture-#{tag}",
         kind: :voice,
         provider: voice_provider,
-        voice_model: "openai/gpt-realtime",
+        voice_model: model,
+        voice_api: if(live?, do: "openai_live", else: "backplane_realtime"),
         browser_audio_input_volume: 70,
         browser_audio_output_volume: 145,
         tools: ["spawn_agent", "interrupt_agent"],
@@ -84,8 +87,22 @@ defmodule Synapsis.VoiceSessionTest do
     expect_connection(fixture, test)
     session_opts = Map.get(context, :session_options, %{config: %{"memory_context" => false}})
     {:ok, session} = Sessions.create(agent.name, session_opts)
-    assert session.model == "openai/gpt-realtime"
+    assert session.model == model
     assert Sessions.voice?(session)
+
+    if live? do
+      Gaoxy.Test.stub(fixture, "GET", "/v1/live/sessions", fn conn ->
+        send(
+          test,
+          {:live_upgrade, conn.query_string, Plug.Conn.get_req_header(conn, "authorization")}
+        )
+
+        WebSockAdapter.upgrade(conn, Wire, {test, conn.private.gaoxy_test}, timeout: 60_000)
+      end)
+
+      live_fixture_owner(session.id, fixture)
+    end
+
     refute_receive {:realtime_wire, _}, 50
     assert {:error, :voice_session_required} = Sessions.ensure_running(session.id)
 
@@ -98,6 +115,317 @@ defmodule Synapsis.VoiceSessionTest do
     end)
 
     %{id: session.id, fixture: fixture, child: child, agent: agent}
+  end
+
+  @tag :openai_live
+  test "Live owns the audio timeline, handles local playback and finalizes before redial", ctx do
+    %{socket: socket, generation: generation} = live_call(ctx.id)
+    frames = :binary.copy(<<10, 0>>, 480)
+    assert :ok = VoiceSession.capture(ctx.id, generation, 1, frames)
+
+    assert_receive {:client_event, %{"type" => "session.input_audio.append", "audio" => encoded}},
+                   @wait
+
+    assert Base.decode64!(encoded) == frames
+    assert {:error, :live_continuous_audio} = VoiceSession.commit(ctx.id)
+
+    for {role, text, eid} <- [
+          {"input", "Hello ", "c1"},
+          {"output", "Hi", "c2"},
+          {"input", "there", "c3"}
+        ] do
+      event(socket, %{
+        "type" => "session.#{role}_transcript.delta",
+        "delta" => text,
+        "event_id" => eid,
+        "start_ms" => 0,
+        "end_ms" => 100
+      })
+    end
+
+    wait_for(fn ->
+      assert ["Hello ", "Hi", "there"] ==
+               Enum.map(VoiceSession.chat_snapshot(ctx.id).messages, fn m ->
+                 hd(m.parts).content
+               end)
+    end)
+
+    refute_receive {:client_event, %{"type" => "response.create"}}, 50
+
+    audio = %{"type" => "session.output_audio.delta", "delta" => Base.encode64(frames)}
+    event(socket, audio)
+
+    assert_receive {:voice_pcm, ^generation, 1, %{response_id: local, item_id: item}, ^frames},
+                   @wait
+
+    assert {:ok, %{playback: %{played_ms: nil}}} = VoiceSession.status(ctx.id)
+    VoiceSession.playback_ack(ctx.id, generation, 1)
+    VoiceSession.cursor(ctx.id, generation, cursor(local, item, 20))
+    assert {:ok, %{playback: nil}} = VoiceSession.status(ctx.id)
+
+    event(socket, audio)
+    assert_receive {:voice_pcm, ^generation, 2, _, ^frames}, @wait
+    assert :ok = VoiceSession.stop_playback(ctx.id)
+    assert_receive {:voice_flush, ^generation, flush, false}, @wait
+    VoiceSession.flushed(ctx.id, generation, flush, cursor(local, item, 20))
+    event(socket, audio)
+    refute_receive {:voice_pcm, _, _, _, _}, 50
+    refute_receive {:client_event, %{"type" => "conversation.item.truncate"}}, 50
+
+    assert :ok = VoiceSession.mute(ctx.id, true)
+
+    assert_receive {:client_event,
+                    %{"type" => "session.input_audio.mute", "event_id" => mute_id}},
+                   @wait
+
+    event(socket, %{"type" => "session.input_audio.muted", "client_event_id" => mute_id})
+    assert :ok = VoiceSession.capture(ctx.id, generation, 2, frames)
+    refute_receive {:client_event, %{"type" => "session.input_audio.append"}}, 50
+    assert :ok = VoiceSession.submit(ctx.id, "Remember this exact value.", [])
+
+    assert_receive {:client_event,
+                    %{
+                      "type" => "session.thinking.append",
+                      "event_id" => text_id,
+                      "content" => message,
+                      "delegation_id" => nil
+                    }},
+                   @wait
+
+    assert message =~ "Remember this exact value."
+
+    refute Enum.any?(
+             VoiceSession.chat_snapshot(ctx.id).messages,
+             &(hd(&1.parts).content =~ "exact value")
+           )
+
+    event(socket, %{"type" => "session.thinking.appended", "client_event_id" => text_id})
+
+    rejected = String.duplicate("x", 600)
+    assert :ok = VoiceSession.submit(ctx.id, rejected, [])
+
+    assert_receive {:client_event, %{"type" => "session.thinking.append", "event_id" => part1}},
+                   @wait
+
+    assert_receive {:client_event, %{"type" => "session.thinking.append", "event_id" => part2}},
+                   @wait
+
+    event(socket, %{"type" => "session.thinking.appended", "client_event_id" => part1})
+
+    event(socket, %{
+      "type" => "error",
+      "error" => %{"client_event_id" => part2, "code" => "rejected"}
+    })
+
+    wait_for(fn ->
+      assert {:ok, %{reason: :live_command_rejected}} = VoiceSession.status(ctx.id)
+    end)
+
+    assert :ok = VoiceSession.submit(ctx.id, "Unconfirmed delivery", [])
+
+    assert_receive {:client_event, %{"type" => "session.thinking.append", "event_id" => missing}},
+                   @wait
+
+    [{owner, _}] = Elixir.Registry.lookup(Synapsis.Voice.Registry, ctx.id)
+    owner_state = :sys.get_state(owner)
+
+    {key, group} =
+      Enum.find(owner_state.live.pending, fn {_, group} -> MapSet.member?(group.ids, missing) end)
+
+    send(owner, {:timeout, group.timer, {:live_append, owner_state.connection_generation, key}})
+    assert {:ok, %{reason: :live_append_unconfirmed}} = VoiceSession.status(ctx.id)
+    event(socket, %{"type" => "session.thinking.appended", "client_event_id" => missing})
+
+    event(socket, %{"type" => "session.usage.updated", "usage" => %{"seconds" => 3.25}})
+    assert :ok = VoiceSession.stop(ctx.id)
+    assert_receive {:client_event, %{"type" => "session.close"}}, @wait
+    assert_receive {:voice_flush, ^generation, flush, true}, @wait
+    VoiceSession.flushed(ctx.id, generation, flush, nil)
+    assert {:ok, %{phase: :ending}} = VoiceSession.status(ctx.id)
+
+    event(socket, %{
+      "type" => "session.closed",
+      "reason" => "close_requested",
+      "usage" => %{"seconds" => 3.75}
+    })
+
+    wait_for(fn -> assert {:ok, %{phase: :offline}} = VoiceSession.status(ctx.id) end)
+
+    wait_for(fn ->
+      assert {:ok, [%{seconds: 3.75, final: true}]} =
+               Synapsis.Runtime.Store.list_facts(ctx.id, :live_usage)
+    end)
+
+    {:ok, _} = AgentConfigs.update(ctx.agent, %{voice: "marin"})
+    %{settings: settings} = live_call(ctx.id)
+    assert settings["audio"]["output"]["voice"] == "marin"
+    assert inspect(settings["input"]) =~ "Remember this exact value."
+    refute inspect(settings["input"]) =~ String.duplicate("x", 100)
+    refute inspect(settings["input"]) =~ "Unconfirmed delivery"
+    refute inspect(settings["input"]) =~ "Hi"
+  end
+
+  @tag :openai_live
+  test "Live delegates the request once to its configured standard agent and routes images to that backend",
+       ctx do
+    parent = self()
+
+    Gaoxy.Test.stub(ctx.fixture, "POST", "/v1/responses", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:live_child, JSON.decode!(body)})
+
+      ResponsesFixture.send_sse(conn, [
+        ResponsesFixture.text_delta("The work is complete."),
+        ResponsesFixture.completed()
+      ])
+    end)
+
+    %{socket: socket} = live_call(ctx.id)
+
+    user = %{
+      "type" => "session.input_transcript.delta",
+      "delta" => "Check my reservation.",
+      "start_ms" => 0,
+      "end_ms" => 100
+    }
+
+    event(socket, user)
+
+    delegation = %{
+      "type" => "session.delegation.created",
+      "offset_ms" => 100,
+      "delegation" => %{"target" => "client", "id" => "delegation_1"}
+    }
+
+    event(socket, delegation)
+    event(socket, delegation)
+    assert_receive {:live_child, request}, @wait
+    assert request["model"] == "ordinary-child-model"
+    assert inspect(request["input"]) =~ "Check my reservation."
+
+    assert_receive {:client_event,
+                    %{
+                      "type" => "session.commentary.append",
+                      "delegation_id" => "delegation_1",
+                      "event_id" => delivered,
+                      "content" => result
+                    }},
+                   @wait
+
+    assert result =~ "The work is complete."
+    event(socket, %{"type" => "session.commentary.appended", "client_event_id" => delivered})
+    refute_receive {:live_child, _}, 100
+    refute_receive {:client_event, %{"type" => "response.create"}}, 50
+
+    # A second delegation overlaps the same transcript and has no new request.
+    # Acknowledge the failure locally; never execute the previous instruction again.
+    event(socket, %{
+      delegation
+      | "offset_ms" => 110,
+        "delegation" => %{"target" => "client", "id" => "overlap"}
+    })
+
+    assert_receive {:client_event,
+                    %{
+                      "type" => "session.commentary.append",
+                      "delegation_id" => "overlap",
+                      "content" => failure
+                    }},
+                   @wait
+
+    assert failure =~ "did not complete"
+    refute_receive {:live_child, _}, 100
+
+    image = %Synapsis.Part.Image{media_type: "image/png", data: Base.encode64("live image")}
+    assert :ok = VoiceSession.submit(ctx.id, "Describe the image.", [image])
+    assert_receive {:live_child, vision}, @wait
+    assert inspect(vision["input"]) =~ "Describe the image."
+    assert inspect(vision["input"]) =~ image.data
+
+    assert_receive {:client_event,
+                    %{"type" => "session.commentary.append", "delegation_id" => nil}},
+                   @wait
+  end
+
+  @tag :openai_live
+  test "Device Voice Agent keeps its Live call intent across transport loss and refreshes credentials",
+       ctx do
+    host = create_host_agent(ctx.agent, "device-#{ctx.agent.name}")
+    {:ok, session} = Sessions.create(host.name)
+    live_fixture_owner(session.id, ctx.fixture)
+
+    on_exit(fn ->
+      VoiceSession.stop(session.id)
+      VoiceSession.delete(session.id)
+      Synapsis.Session.Store.delete_session(session.id)
+      AgentConfigs.delete(host)
+    end)
+
+    assert {:ok, %{device_call: true, protocol: "openai_live"}} = VoiceSession.start(session.id)
+    assert_receive {:live_upgrade, "", ["Bearer test-realtime"]}, @wait
+    assert_receive {:realtime_wire, upstream}, @wait
+    assert_receive {:client_event, %{"type" => "session.start"}}, @wait
+    # Break the upstream before session.started, so no physical host audio is opened.
+    assert :ok = VoiceSession.mute(session.id, true)
+    {:ok, config} = Registry.get(host.provider)
+    Registry.register(host.provider, %{config | api_key: "rotated-fixture"})
+    send(upstream, :sever)
+    assert_receive {:live_upgrade, "", ["Bearer rotated-fixture"]}, @wait
+    assert_receive {:realtime_wire, next}, @wait
+    assert next != upstream
+    assert_receive {:client_event, %{"type" => "session.start"}}, @wait
+    assert {:ok, %{device_call: true, muted: true}} = VoiceSession.status(session.id)
+    assert :ok = VoiceSession.stop(session.id)
+    event(next, %{"type" => "session.started", "session" => %{"id" => "late_device"}})
+    assert_receive {:client_event, %{"type" => "session.close"}}, @wait
+
+    event(next, %{
+      "type" => "session.closed",
+      "reason" => "close_requested",
+      "usage" => %{"seconds" => 0.1}
+    })
+
+    wait_for(fn ->
+      assert {:ok, %{device_call: false, phase: :offline}} = VoiceSession.status(session.id)
+    end)
+
+    refute_receive {:live_upgrade, _, _}, 200
+  end
+
+  defp live_fixture_owner(id, fixture) do
+    # Only replace the dial destination after the production resolver has
+    # verified the provider origin, credentials and exact official URL.
+    open = fn %{websocket_url: "wss://api.openai.com/v1/live/sessions"} = connection ->
+      url =
+        Gaoxy.Test.url(fixture)
+        |> URI.parse()
+        |> Map.merge(%{scheme: "ws", path: "/v1/live/sessions"})
+        |> URI.to_string()
+
+      Synapsis.Provider.Realtime.Connection.open(%{connection | websocket_url: url})
+    end
+
+    {:ok, _} =
+      DynamicSupervisor.start_child(
+        Synapsis.Voice.Supervisor,
+        {VoiceSession, session_id: id, open_live_socket: open}
+      )
+  end
+
+  defp live_call(id) do
+    assert {:ok, %{phase: :connecting, protocol: "openai_live", manual: false}} =
+             VoiceSession.start(id)
+
+    assert_receive {:live_upgrade, "", ["Bearer test-realtime"]}, @wait
+    assert_receive {:realtime_wire, socket}, @wait
+    assert_receive {:client_event, %{"type" => "session.start", "session" => settings}}, @wait
+    assert settings["model"] == "gpt-live-1"
+    assert settings["delegation"]["type"] == "client"
+    refute_receive {:voice_browser_open, _, _}, 15
+    event(socket, %{"type" => "session.started", "session" => %{"id" => "live_first"}})
+    assert_receive {:voice_browser_open, generation, _}, @wait
+    assert :ok = VoiceSession.browser_ready(id, generation, %{})
+    %{socket: socket, generation: generation, settings: settings}
   end
 
   defp create_host_agent(agent, name) do

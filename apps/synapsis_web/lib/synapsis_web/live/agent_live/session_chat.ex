@@ -60,6 +60,9 @@ defmodule SynapsisWeb.AgentLive.SessionChat do
       end)
       |> Enum.reject(&is_nil/1)
 
+    displayed =
+      if voice?, do: Synapsis.Voice.LiveHistory.group_captions(displayed), else: displayed
+
     results = settled_tool_results(displayed)
 
     live =

@@ -6,6 +6,127 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
   alias Synapsis.Provider.Registry
   alias Synapsis.Voice.History
 
+  test "OpenAI Live points to Providers when no API-key connection is available", %{conn: conn} do
+    live_providers =
+      Enum.filter(Registry.list(), fn {_name, config} ->
+        match?({:ok, _}, Synapsis.Provider.OpenAILive.connection(config))
+      end)
+
+    on_exit(fn ->
+      Enum.each(live_providers, fn {name, config} -> Registry.register(name, config) end)
+    end)
+
+    Enum.each(live_providers, fn {name, _} -> Registry.unregister(name) end)
+
+    {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/voice")
+    view |> element("button[phx-value-tab='model']", "Model") |> render_click()
+    react_form_change(view, "agent-config-form", %{"agent" => %{"voice_api" => "openai_live"}})
+
+    assert has_element?(
+             view,
+             "[data-voice-model-settings] [role='status']",
+             "No OpenAI connection with an API key"
+           )
+
+    assert has_element?(
+             view,
+             "[data-voice-model-settings] a[href='/settings/providers']",
+             "Configure a connection in Providers"
+           )
+  end
+
+  test "OpenAI Live uses an official API-key provider and native model for both voice endpoints",
+       %{conn: conn} do
+    {:ok, provider} =
+      Synapsis.Providers.create(%{
+        name: "live-openai",
+        type: "openai_responses",
+        base_url: "https://api.openai.com/v1",
+        api_key_encrypted: "test-live-key"
+      })
+
+    on_exit(fn ->
+      Synapsis.Providers.delete(provider.id)
+      Synapsis.Credentials.delete(provider.credential_id)
+    end)
+
+    for kind <- ["voice", "host_voice"] do
+      {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/#{kind}")
+      view |> element("button[phx-value-tab='model']", "Model") |> render_click()
+
+      refute has_element?(
+               view,
+               "select[name='agent[voice_provider]'] option[value='live-openai']"
+             )
+
+      react_form_change(view, "agent-config-form", %{
+        "agent" => %{"name" => "live-#{kind}", "voice_api" => "openai_live"}
+      })
+
+      assert has_element?(
+               view,
+               "select[name='agent[voice_provider]'] option[value='live-openai']"
+             )
+
+      refute has_element?(view, "select[name='agent[voice_provider]'] option[value='backplane']")
+      refute has_element?(view, "[phx-click='refresh_realtime_models']")
+      refute has_element?(view, "[name='agent[voice_turn_detection]']")
+      assert has_element?(view, "[name='agent[voice]'] option[value='quartz']")
+
+      assert has_element?(
+               view,
+               "[data-voice-model-settings] p",
+               "Hang up to end the session and its duration charges"
+             ) ==
+               (kind == "host_voice")
+
+      refute render(view) =~ "test-live-key"
+
+      assert react_form_submit(view, "agent-config-form", %{
+               "agent" => %{"voice_provider" => "backplane", "voice_model" => "gpt-live-1.1"}
+             }) =~ "Select an OpenAI connection with an API key"
+
+      assert AgentConfigs.get_by_name("live-#{kind}") == nil
+
+      react_form_submit(view, "agent-config-form", %{
+        "agent" => %{
+          "voice_provider" => provider.name,
+          "voice_model" => "gpt-live-1.1",
+          "voice" => "quartz"
+        }
+      })
+
+      agent = AgentConfigs.get_by_name("live-#{kind}")
+      assert %{voice_api: "openai_live", voice_model: "gpt-live-1.1", voice: "quartz"} = agent
+      cleanup_agent(agent)
+
+      {:ok, edit, _} = live(conn, ~p"/agent/agents/#{agent.id}/config/model")
+      assert has_element?(edit, "[name='agent[voice_api]'] option[value='openai_live'][selected]")
+      refute has_element?(edit, "[phx-click='refresh_realtime_models']")
+
+      react_form_submit(edit, "agent-config-form", %{
+        "agent" => %{"voice_model" => "gpt-live-custom"}
+      })
+
+      assert AgentConfigs.get(agent.id).voice_model == "gpt-live-custom"
+
+      react_form_change(edit, "agent-config-form", %{
+        "agent" => %{
+          "voice_api" => "backplane_realtime",
+          "voice_provider" => "backplane",
+          "voice_model" => "openai/gpt-realtime"
+        }
+      })
+
+      assert has_element?(edit, "select[name='agent[replacement_voice]'] option[value='cedar']")
+
+      react_form_submit(edit, "agent-config-form", %{"agent" => %{"replacement_voice" => "cedar"}})
+
+      assert %{voice_api: "backplane_realtime", voice: "cedar", provider: "backplane"} =
+               AgentConfigs.get(agent.id)
+    end
+  end
+
   test "voice creation validates required fields in Voice setup and Model", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/agent/agents/new/type/voice")
 

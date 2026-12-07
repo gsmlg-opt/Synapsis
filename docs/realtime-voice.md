@@ -6,13 +6,12 @@
 
 ## 配置与通话
 
-1. 在 **Voice setup** 填写名称，在 **Model** 选择 Backplane 连接和 Realtime 模型。字段错误显示在
-   对应字段下方。选择配置为 Backplane 根地址或根 `/v1` 的
+1. 在 **Voice setup** 填写名称，在 **Model** 选择语音 API、连接和模型。旧配置默认选择 **Backplane Realtime**。字段错误显示在对应字段下方。使用 Backplane Realtime 时，选择配置为 Backplane 根地址或根 `/v1` 的
    Provider 连接。语音使用这条连接的服务端
    bearer。从 **Refresh Realtime models** 读取独立目录，选择或输入包含 Provider
    限定名的模型，例如 `openai/gpt-realtime`。直通路由允许手工输入资格模型，实际准入
    由网关决定。命名端点地址和 OAuth 连接会返回配置错误。
-2. 在 **Voice setup** 选择声音和 VAD。在 **Audio** 选择该类型使用的麦克风和扬声器，
+2. 在 **Voice setup** 选择声音。使用 Backplane Realtime 时，还可选择 VAD 或手动提交。在 **Audio** 选择该类型使用的麦克风和扬声器，
    并拖动滑块设定各自音量。Host 音量应用到所选宿主设备，最高 150%。Web 音量调节页面内
    增益，最高 200%。选择 **Use default volume** 可恢复端点默认值。**Discover browser devices**
    请求麦克风权限以列出可用设备。浏览器设备 ID 受站点和浏览器权限约束。
@@ -28,14 +27,14 @@
    重新打开固定会话可静音、取消静音或挂断；静音仅关闭麦克风输入，仍可听到播报。
    保存和打开会话不会启用采集。Web 音频启动时会请求系统麦克风权限。
    会话聊天区可在通话中发送文字和 PNG、JPEG 或 WebP 图片，
-   并显示语音转写与播放状态。**Manual** 模式使用 **Send audio** 提交录音缓冲。
+   并显示语音转写与播放状态。Backplane Realtime 的 **Manual** 模式使用 **Send audio** 提交录音缓冲。
    麦克风按帧实时发送。网关确认一段语音后，聊天立即显示该段，转写到达后原地更新。连续说话时，
    新片段进入同一通话上下文，按当前话语回复；停止说话后不会逐段补答。文字和图片仍可排队。
-5. **Stop playback** 停止播报并按设备确认的进度截断。**Cancel task** 对应列表里的确切
+5. **Stop playback** 停止设备播报。使用 Backplane Realtime 时，Synapsis 还会按设备确认的进度截断上游语音。**Cancel task** 对应列表里的确切
    子任务运行。**Hang up** 释放媒体和上游连接。已经独立运行的子任务继续归档，结果在
    下一次有效响应边界由原生协作队列交给该会话。
 
-语音配置使用既有 `agents.toml`。包含 `kind`、`voice_model`、`voice`、
+语音配置使用既有 `agents.toml`。包含 `kind`、`voice_api`、`voice_model`、`voice`、
 `voice_turn_detection`、由类型确定的通话端点 `audio_mode`、以 `host_audio_` 和 `browser_audio_`
 开头的设备和音量字段，以及 `voice_delegate`。原有共用音频字段归入原来 `audio_mode`
 对应的设置。缺省 `kind` 的配置以普通 Agent 载入。模型、系统提示和工具以
@@ -44,6 +43,16 @@
 每套宿主配置最多有一个 `kind = "host_voice"`，停用后仍占用名额。固定会话沿用该 Agent 的 UUID，
 不能单独删除或复制。升级后已有 `kind = "voice"` 使用浏览器端点，原宿主设备设置予以保留。
 需要使用宿主设备时，可新建一个 Device Voice Agent。宿主通话统一进入该 Agent 的固定会话。
+
+## OpenAI Live
+
+在 **Settings → Providers** 配置使用服务端 API Key 的 OpenAI 连接，地址为 `https://api.openai.com/v1`。在普通 Voice Agent 或 Device Voice Agent 的 **Model** 页选择 **OpenAI Live** 和该连接，填写原生模型 ID，例如 `gpt-live-1.1`，再选择音色。保存后主动挂断并重新拨号即可切换；同一次通话的自动重连沿用该次配置。Device Voice Agent 继续使用原来的固定会话。
+
+Synapsis 服务端连接 OpenAI 的 `wss://api.openai.com/v1/live/sessions`。浏览器或 Linux 宿主提供单声道 24 kHz PCM16 采播。Live 持续监听并自行决定何时发声，说话期间也能听到用户；界面按设备播放进度显示播报状态。**Stop playback** 清理本地播放。聊天区按说话方展示带时间的转写。重新连接时从 Synapsis 恢复近期用户文字、可确认的语音历史及已完成的委派结果。Live 的输出字幕可以先于扬声器播放到达。
+
+如需执行工具，在 **Tools & delegation** 启用 `spawn_agent` 并选择已启用的普通 Agent。Synapsis 将 Live 的委派 ID 与当前通话、近期转写关联，使用目标 Agent 自己的模型和工具，沿用父级权限上限。聊天中提交的图片送往该目标 Agent 的模型，需要其支持图像输入。委派结果返回当前通话，旧连接中的委派不会因重拨而重复执行。
+
+OpenAI 按 Live 连接时长计费。宿主通话在页面关闭或麦克风静音时仍在线，选择 **Hang up** 结束连接。[Live 会话管理](https://developers.openai.com/api/docs/guides/live-conversations) · [计费说明](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live)
 
 ## 端点支持
 
@@ -63,7 +72,7 @@ Devenv 提供宿主 helper 的外部依赖。OTP 发布包包含 `synapsis_agent
 服务端持有设备；调用进程退出后仍然在线。用 `Synapsis.VoiceSession.devices(:host)` 枚举设备、`status(session_id)` 读状态、
 `mute(session_id, true | false)` 控制麦克风，`stop_playback(session_id)` 停播，`stop(session_id)` 挂断并取消自动重连。
 
-## 运行时边界
+## Backplane Realtime 运行时边界
 
 Synapsis 服务端持有长期 Realtime WebSocket 和音频控制器。VAD 自动出响应及自动中断关闭。
 **Server VAD** 使用 700 毫秒静音判定句尾，避免在句中短暂停顿时提交片段。

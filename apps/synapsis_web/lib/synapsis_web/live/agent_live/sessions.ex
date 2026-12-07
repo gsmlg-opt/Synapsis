@@ -1049,7 +1049,18 @@ defmodule SynapsisWeb.AgentLive.Sessions do
         {%{status: "error", message: "Use PNG, JPEG or WebP images"}, socket}
 
       {:error, :voice_message_too_large} ->
-        {%{status: "error", message: "Message and images are too large for Realtime"}, socket}
+        {%{status: "error", message: "Message and images are too large for the voice call"},
+         socket}
+
+      {:error, :voice_delegate_unavailable} ->
+        {%{
+           status: "error",
+           message: "To send an image, select a delegate Agent and enable spawn_agent."
+         }, socket}
+
+      {:error, :voice_delegate_busy} ->
+        {%{status: "error", message: "The delegate is busy. Try again when a task finishes."},
+         socket}
 
       {:error, :voice_input_queue_full} ->
         {%{status: "error", message: "The call's message queue is full"}, socket}

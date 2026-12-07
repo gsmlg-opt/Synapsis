@@ -17,6 +17,11 @@ defmodule Synapsis.AgentConfig do
   @valid_permission_modes ~w(yolo ask restrict)
   @valid_reasoning_efforts ~w(low medium high xhigh max)
   @valid_voices ~w(alloy ash ballad coral echo sage shimmer verse marin cedar)
+  @live_voices Enum.sort(@valid_voices ++ ~w(
+    beacon bossa brise calandria cinder compas delta destello flitz gleam halo harema hornero
+    juni luciernaga meridian nira noeul nuri pearl quartz ripple shida sillage stone tempo vesper willow
+  ))
+  @voice_apis ~w(backplane_realtime openai_live)
   @valid_turn_detection ~w(server_vad semantic_vad manual)
   @valid_audio_modes ~w(host browser)
   @audio_fields %{
@@ -51,6 +56,7 @@ defmodule Synapsis.AgentConfig do
     field(:kind, Ecto.Enum, values: [:standard, :voice, :host_voice], default: :standard)
     field(:provider, :string)
     field(:model, :string)
+    field(:voice_api, :string, default: "backplane_realtime")
     field(:voice_model, :string)
     field(:voice, :string, default: "marin")
     field(:voice_turn_detection, :string, default: "server_vad")
@@ -83,7 +89,7 @@ defmodule Synapsis.AgentConfig do
   end
 
   @required_fields ~w(name)a
-  @optional_fields ~w(id assistant_name assistant_profile portrait label icon description kind provider model voice_model voice voice_turn_detection
+  @optional_fields ~w(id assistant_name assistant_profile portrait label icon description kind provider model voice_api voice_model voice voice_turn_detection
                        audio_mode host_audio_input_device host_audio_output_device host_audio_input_volume host_audio_output_volume
                        browser_audio_input_device browser_audio_output_device browser_audio_input_volume browser_audio_output_volume
                        voice_delegate system_prompt tools tool_contract_version
@@ -144,7 +150,7 @@ defmodule Synapsis.AgentConfig do
     changeset =
       changeset
       |> validate_required([:kind])
-      |> validate_inclusion(:voice, @valid_voices)
+      |> validate_inclusion(:voice_api, @voice_apis)
       |> validate_inclusion(:voice_turn_detection, @valid_turn_detection)
       |> validate_inclusion(:audio_mode, @valid_audio_modes)
       |> validate_audio_profiles()
@@ -156,14 +162,42 @@ defmodule Synapsis.AgentConfig do
         :audio_mode,
         if(get_field(changeset, :kind) == :host_voice, do: "host", else: "browser")
       )
-      |> validate_required([:provider, :voice_model, :voice, :voice_turn_detection, :audio_mode])
+      |> validate_required([
+        :voice_api,
+        :provider,
+        :voice_model,
+        :voice,
+        :voice_turn_detection,
+        :audio_mode
+      ])
       |> validate_length(:voice_model, max: 256)
-      |> validate_format(:voice_model, ~r/\A[^\s\/]+\/[^\s]+\z/,
-        message: "must be a qualified Realtime provider/model"
-      )
+      |> validate_voice_selection()
     else
-      changeset
+      validate_inclusion(changeset, :voice, @valid_voices)
     end
+  end
+
+  defp validate_voice_selection(changeset) do
+    api = get_field(changeset, :voice_api)
+    voice = get_field(changeset, :voice)
+    model = get_field(changeset, :voice_model)
+
+    {pattern, message} =
+      if api == "openai_live" do
+        {~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/,
+         "must be an OpenAI Live model ID without a provider prefix"}
+      else
+        {~r/\A[^\s\/]+\/[^\s]+\z/, "must be a qualified Realtime provider/model"}
+      end
+
+    changeset =
+      if is_binary(voice) and voice not in valid_voices(api),
+        do: add_error(changeset, :voice, "is unavailable for the selected voice API"),
+        else: changeset
+
+    if is_binary(model) and not Regex.match?(pattern, model),
+      do: add_error(changeset, :voice_model, message),
+      else: changeset
   end
 
   defp validate_audio_profiles(changeset) do
@@ -223,6 +257,8 @@ defmodule Synapsis.AgentConfig do
   def valid_permission_modes, do: @valid_permission_modes
   def valid_reasoning_efforts, do: @valid_reasoning_efforts
   def valid_voices, do: @valid_voices
+  def valid_voices("openai_live"), do: @live_voices
+  def valid_voices(_), do: @valid_voices
   def valid_turn_detection, do: @valid_turn_detection
   def valid_audio_modes, do: @valid_audio_modes
 end

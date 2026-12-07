@@ -38,6 +38,8 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
   alias Synapsis.Agent.Tools.Web.{Fetch, Search}
 
+  alias Synapsis.Voice.LiveDelegation
+
   @collaboration ~w(spawn_agent send_message followup_task interrupt_agent list_agents wait_agent)
   @terminal [:run_completed, :run_failed, :run_cancelled]
   @settled [:completed, :errored, :interrupted, :closed, :shutdown]
@@ -109,6 +111,8 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
         roster: %{agents: [], admissions: []},
         initializing: true,
         queued_prompt: nil,
+        live_queue: :queue.new(),
+        live_tasks: %{},
         recovery_inventory: nil,
         busy: false,
         closing: false,
@@ -435,6 +439,33 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
   end
 
   @impl true
+  def handle_cast({:live_delegation, context, task}, state) do
+    name = "/root/" <> task.name
+
+    cond do
+      not state.voice or state.closing or state.error ->
+        LiveDelegation.reply(task.correlation, {:error, :voice_delegate_unavailable})
+        {:noreply, state}
+
+      Map.has_key?(state.live_tasks, name) or Enum.any?(state.roster.agents, &(&1.name == name)) ->
+        {:noreply, state}
+
+      map_size(state.live_tasks) >= state.limit ->
+        LiveDelegation.reply(task.correlation, {:error, :voice_delegate_busy})
+        {:noreply, state}
+
+      true ->
+        state = %{
+          state
+          | live_queue: :queue.in({context, task}, state.live_queue),
+            live_tasks: Map.put(state.live_tasks, name, task.correlation)
+        }
+
+        send(self(), :dispatch_live_delegation)
+        {:noreply, state}
+    end
+  end
+
   def handle_cast({:prompt, context, content}, %{initializing: true} = state) do
     if state.queued_prompt || state.closing do
       notify(state, {:runtime_admission_failed, state.epoch, :runtime_busy})
@@ -550,6 +581,28 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     end
   end
 
+  def handle_info(:dispatch_live_delegation, %{busy: false} = state) do
+    case :queue.out(state.live_queue) do
+      {{:value, {context, task}}, queue} ->
+        state = %{state | live_queue: queue}
+
+        if state.closing or state.error do
+          send(self(), :dispatch_live_delegation)
+
+          {:noreply,
+           live_result(state, "/root/" <> task.name, {:error, :voice_delegate_unavailable})}
+        else
+          context = context |> Map.put(:live_delegation, task) |> Map.put(:native_history, [])
+          handle_cast({:prompt, context, task.text}, state)
+        end
+
+      {:empty, _} ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(:dispatch_live_delegation, state), do: {:noreply, state}
+
   def handle_info({:agent_runtime, run_id, event}, state) do
     cond do
       run_id != state.run_id ->
@@ -656,7 +709,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
           |> cleanup_discovery(event.agent.run_id),
         else: state
 
-    {:noreply, state}
+    {:noreply, settle_live_child(state, event[:agent])}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) when ref == state.owner_ref,
@@ -1011,6 +1064,11 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     {:noreply, state}
   end
 
+  defp finish_job({:live_child_result, correlation}, result, state) do
+    LiveDelegation.reply(correlation, result)
+    {:noreply, state}
+  end
+
   defp finish_job(:prepare_inputs, {:ok, runtime}, state) do
     Enum.each([runtime.session, runtime.manager], &Process.link/1)
     if runtime.local_runtime, do: Process.link(runtime.local_runtime.server)
@@ -1220,6 +1278,13 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
        ),
        do: finish_job(:close, {:error, error}, state)
 
+  defp finish_job(:prepare, {:error, _}, %{context: %{live_delegation: task}} = state) do
+    send(self(), :dispatch_live_delegation)
+
+    {:noreply,
+     live_result(%{state | busy: false}, "/root/" <> task.name, {:error, :voice_delegate_failed})}
+  end
+
   defp finish_job(:prepare, {:error, error}, state) do
     if state.closing do
       {:noreply, cancelled_without_runtime(state)}
@@ -1258,7 +1323,21 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
     state = record_discovery_cleanup(state, Map.get(status, :discovery_cleanup, %{}))
     state = project_root(state, root_status)
-    notify(state, {:runtime_history, state.epoch, state.run_id, messages})
+
+    state =
+      case state.context[:live_delegation] do
+        %{name: task_name} ->
+          name = "/root/" <> task_name
+
+          if Enum.any?(state.runs, fn {_, run} -> run.identity[:name] == name end),
+            do: state,
+            else: live_result(state, name, {:error, :voice_delegate_failed})
+
+        _ ->
+          notify(state, {:runtime_history, state.epoch, state.run_id, messages})
+          state
+      end
+
     event = event |> Map.put(:messages, messages) |> Map.put(:cleanup, status[:cleanup])
     event = if status[:error], do: Map.put(event, :error, status.error), else: event
     state = %{state | root: nil}
@@ -1279,6 +1358,8 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
               | error: if(root_status == :errored, do: :closed, else: :cleanup_unconfirmed)
             },
             else: state
+
+        if not :queue.is_empty(state.live_queue), do: send(self(), :dispatch_live_delegation)
 
         {:noreply,
          %{
@@ -1554,6 +1635,10 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     identity = parent.child
 
     with {:ok, messages} <- fork_messages(state, request, parent, parent_context) do
+      # The image belongs to this delegation; descendants must get their own
+      # explicit input or use the native fork contract.
+      child_context = Map.delete(parent_context, :live_delegation)
+
       case reserve_child_session(state, identity, run_id, parent.authority) do
         {:ok, binding, state} ->
           result =
@@ -1587,7 +1672,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
                      Map.put(state.runs, run_id, %{
                        identity: identity,
                        store: state.store,
-                       context: parent_context
+                       context: child_context
                      })
                }}
 
@@ -1820,11 +1905,15 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
         provider_context
         |> Map.put(:tool_context_resolver, tool_context_resolver)
         |> Map.put(:voice_session, context[:voice_session])
+        |> Map.merge(LiveDelegation.provider_options(context, child?))
 
       provider =
-        if is_pid(context[:voice_session]) and not child?,
-          do: Synapsis.Voice.ProviderAdapter,
-          else: state.provider
+        cond do
+          child? -> state.provider
+          context[:live_delegation] -> LiveDelegation
+          is_pid(context[:voice_session]) -> Synapsis.Voice.ProviderAdapter
+          true -> state.provider
+        end
 
       host_context = %{
         mode_provenance: context.mode_provenance,
@@ -2542,6 +2631,12 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     end
   end
 
+  defp fork_messages(_state, _request, _parent, %{
+         cross_type_fork: true,
+         live_delegation: %{images: [_ | _] = images}
+       }),
+       do: {:ok, [%{role: :user, content: images}]}
+
   defp fork_messages(_state, _request, _parent, %{cross_type_fork: true}), do: {:ok, []}
 
   defp fork_messages(state, request, parent, _context) do
@@ -2906,6 +3001,35 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
   end
 
   defp stop(_, _), do: :ok
+
+  defp settle_live_child(state, %{status: status, name: name, run_id: run_id})
+       when status in @settled and is_map_key(state.live_tasks, name) do
+    {correlation, tasks} = Map.pop!(state.live_tasks, name)
+    state = %{state | live_tasks: tasks}
+
+    if status == :completed do
+      job(state, {:live_child_result, correlation}, fn ->
+        LiveDelegation.saved_result(state.session_id, state.store.namespace, run_id, name)
+      end)
+    else
+      LiveDelegation.reply(correlation, {:error, :voice_delegate_failed})
+      state
+    end
+  end
+
+  defp settle_live_child(state, _), do: state
+
+  defp live_result(state, name, result) do
+    case Map.pop(state.live_tasks, name) do
+      {nil, _} ->
+        state
+
+      {correlation, tasks} ->
+        LiveDelegation.reply(correlation, result)
+        %{state | live_tasks: tasks}
+    end
+  end
+
   defp notify(state, event), do: send(state.owner, event)
   defp failure(class, message), do: {:error, Error.new(class, message)}
 end
