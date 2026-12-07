@@ -50,15 +50,26 @@ defmodule Synapsis.Provider.ResponsesCustomMapperTest do
   end
 
   test "a function named raw_probe still uses JSON function arguments" do
-    message = %{
-      role: :assistant,
-      parts: [%Synapsis.Part.ToolUse{tool: "raw_probe", tool_use_id: "c", input: %{"x" => 1}}]
-    }
+    messages = [
+      %{
+        role: :assistant,
+        parts: [%Synapsis.Part.ToolUse{tool: "raw_probe", tool_use_id: "c", input: %{"x" => 1}}]
+      },
+      %{role: :user, parts: [%Synapsis.Part.ToolResult{tool_use_id: "c", content: "ok"}]}
+    ]
 
     assert {:ok, wire} =
-             MessageMapper.build_request(:openai_responses, [message], [], %{model: "probe"})
+             MessageMapper.build_request(:openai_responses, messages, [], %{model: "probe"})
 
-    assert [%{"type" => "function_call", "arguments" => "{\"x\":1}"}] = wire["input"]
+    assert [
+             %{
+               "type" => "function_call",
+               "name" => "raw_probe",
+               "call_id" => "c",
+               "arguments" => ~s({"x":1})
+             },
+             %{"type" => "function_call_output", "call_id" => "c", "output" => "ok"}
+           ] = wire["input"]
   end
 
   test "Responses uses OpenAI model discovery with bearer auth at root and v1 bases" do
