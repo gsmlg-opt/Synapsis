@@ -3,6 +3,18 @@ defmodule Synapsis.Provider.Transport.HTTPTest do
 
   alias Synapsis.Provider.Transport.HTTP, as: Transport
 
+  defmodule ScriptedAdapter do
+    @behaviour HTTP.Adapter
+
+    @impl true
+    def prepare(_request, script), do: {:ok, script}
+
+    @impl true
+    def execute(_request, script, _signal) do
+      Agent.get_and_update(script, fn [result | rest] -> {result, rest} end)
+    end
+  end
+
   setup do
     server = Gaoxy.Test.open()
     %{server: server, url: String.trim_trailing(Gaoxy.Test.url(server), "/")}
@@ -77,6 +89,26 @@ defmodule Synapsis.Provider.Transport.HTTPTest do
 
     assert {:ok, %{status: 503, body: "unavailable"}} =
              Transport.request(url <> "/create", method: :post, body: "{}", timeout: 1_000)
+  end
+
+  test "a confirmed pre-send close can recover without replaying a POST", %{url: url} do
+    failed =
+      {:error, %HTTP.RequestError{reason: :closed, phase: :connect, request_started: false}}
+
+    response = %HTTP.Response{status: 200}
+    assert ^response = scripted_post(url, [failed, response])
+  end
+
+  test "only retries a confirmed pre-send close once", %{url: url} do
+    failed =
+      {:error, %HTTP.RequestError{reason: :closed, phase: :connect, request_started: false}}
+
+    assert ^failed = scripted_post(url, [failed, failed])
+  end
+
+  test "does not retry a close with unknown delivery before any response", %{url: url} do
+    failed = {:error, %HTTP.RequestError{reason: :closed}}
+    assert ^failed = scripted_post(url, [failed])
   end
 
   test "one deadline bounds drip-fed body chunks", %{server: server, url: url} do
@@ -185,6 +217,25 @@ defmodule Synapsis.Provider.Transport.HTTPTest do
     end
 
     send(handler, :release)
+  end
+
+  defp scripted_post(url, results) do
+    script = start_supervised!({Agent, fn -> results end})
+
+    result =
+      Transport.with_response(
+        url,
+        [
+          method: :post,
+          timeout: 1_000,
+          adapter: {ScriptedAdapter, script},
+          retry_before_send: true
+        ],
+        fn response, _deadline -> response end
+      )
+
+    assert Agent.get(script, & &1) == []
+    result
   end
 
   defp read_request_headers(socket) do

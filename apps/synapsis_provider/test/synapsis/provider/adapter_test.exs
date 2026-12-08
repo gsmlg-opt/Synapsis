@@ -1297,7 +1297,40 @@ defmodule Synapsis.Provider.AdapterTest do
 
       assert {:ok, _ref} = Adapter.stream(request, config)
 
-      assert_receive({:provider_error, _reason}, 5000)
+      assert_receive {:provider_error, reason}, 5_000
+      assert reason =~ "provider refused the connection"
+    end
+
+    test "a closed connection after a text delta reports how to continue and emits the delta once" do
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, {_address, port}} = :inet.sockname(listener)
+      on_exit(fn -> :gen_tcp.close(listener) end)
+
+      config = %{type: "openai", base_url: "http://127.0.0.1:#{port}"}
+      assert {:ok, %{ref: ref}} = Adapter.stream(%{"model" => "fixture", "input" => []}, config)
+      {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+      assert {:ok, "POST " <> _request} = :gen_tcp.recv(socket, 0, 2_000)
+
+      chunk = ~s(data: {"type":"response.output_text.delta","delta":"partial"}\n\n)
+
+      :ok =
+        :gen_tcp.send(socket, [
+          "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+          Integer.to_string(byte_size(chunk), 16),
+          "\r\n",
+          chunk,
+          "\r\n"
+        ])
+
+      assert_receive {:provider_chunk, {:text_delta, "partial"}}, 2_000
+      :ok = :gen_tcp.close(socket)
+      assert_receive {:provider_error, reason}, 2_000
+      assert reason =~ "connection closed"
+      assert reason =~ "follow-up message"
+      assert_receive {:DOWN, ^ref, :process, _pid, :normal}
+      refute_received {:provider_chunk, {:text_delta, _}}
+      refute_received :provider_done
+      assert {:error, :timeout} = :gen_tcp.accept(listener, 0)
     end
   end
 

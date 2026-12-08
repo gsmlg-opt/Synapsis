@@ -237,7 +237,8 @@ defmodule Synapsis.Provider.Adapter do
             method: :post,
             headers: headers,
             body: Formata.JSON.encode!(body),
-            timeout: @stream_timeout_ms
+            timeout: @stream_timeout_ms,
+            retry_before_send: true
           ],
           fn response, deadline ->
             state = %{
@@ -290,7 +291,7 @@ defmodule Synapsis.Provider.Adapter do
           finish_stream_response(protocol, request, config, response, caller, tool_aliases)
 
         {:error, reason} ->
-          error = RuntimeError.exception(transport_error_message(reason))
+          error = RuntimeError.exception(stream_error_message(reason))
           emit_error_telemetry(session_id, request_id, error, start_time)
           send(caller, {:provider_error, Exception.message(error)})
       end
@@ -805,6 +806,17 @@ defmodule Synapsis.Provider.Adapter do
       }
     )
   end
+
+  defp stream_error_message(%HTTP.RequestError{reason: :econnrefused}),
+    do:
+      "The provider refused the connection. Check that the configured provider endpoint is available."
+
+  defp stream_error_message(%HTTP.RequestError{reason: reason})
+       when reason in [:closed, :econnreset],
+       do:
+         "The provider connection closed before the response completed. Send a follow-up message to continue from the saved conversation."
+
+  defp stream_error_message(reason), do: transport_error_message(reason)
 
   defp transport_error_message(%HTTP.RequestError{reason: reason}), do: inspect(reason)
   defp transport_error_message(%{__exception__: true} = error), do: Exception.message(error)

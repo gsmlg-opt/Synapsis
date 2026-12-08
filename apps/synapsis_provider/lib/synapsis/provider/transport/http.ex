@@ -45,36 +45,68 @@ defmodule Synapsis.Provider.Transport.HTTP do
   def with_response(url, opts, fun) do
     timeout = Keyword.fetch!(opts, :timeout)
     deadline = System.monotonic_time(:millisecond) + timeout
+    {retry_before_send?, opts} = Keyword.pop(opts, :retry_before_send, false)
 
     {watcher, watcher_ref, signal} = abort_watcher()
 
     try do
-      promise =
-        HTTP.fetch(
-          url,
-          Keyword.merge(opts,
-            stream_response: true,
-            redirect: :manual,
-            retry: false,
-            http2_unprocessed_retry: false,
-            connect_timeout: min(timeout, 30_000),
-            response_stream_idle_timeout: timeout,
-            response_stream_ack_timeout: timeout,
-            error_mode: :structured,
-            signal: signal
-          )
+      opts =
+        Keyword.merge(opts,
+          stream_response: true,
+          redirect: :manual,
+          retry: false,
+          http2_unprocessed_retry: false,
+          error_mode: :structured,
+          signal: signal
         )
+
+      fetch_response(url, opts, deadline, retry_before_send?, fun)
+    after
+      send(watcher, {watcher_ref, :done})
+    end
+  end
+
+  defp fetch_response(url, opts, deadline, retry_before_send?, fun) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      {:error, %HTTP.RequestError{reason: :timeout}}
+    else
+      opts =
+        Keyword.merge(opts,
+          timeout: remaining,
+          connect_timeout: min(remaining, 30_000),
+          response_stream_idle_timeout: remaining,
+          response_stream_ack_timeout: remaining
+        )
+
+      promise = HTTP.fetch(url, opts)
+      completion = HTTP.Promise.completion(promise)
 
       try do
         case HTTP.Promise.await(promise, :infinity) do
-          %HTTP.Response{} = response -> fun.(response, deadline)
-          {:error, _reason} = error -> error
+          %HTTP.Response{} = response ->
+            fun.(response, deadline)
+
+          {:error, %HTTP.RequestError{reason: reason} = error}
+          when retry_before_send? and reason in [:closed, :econnreset, :econnrefused] ->
+            # Receiving no headers does not prove that the provider never received the POST.
+            cleanup_timeout =
+              (deadline - System.monotonic_time(:millisecond)) |> max(0) |> min(1_000)
+
+            if HTTP.RequestError.pre_send?(error) and
+                 HTTP.RequestCompletion.await(completion, cleanup_timeout) == :ok do
+              fetch_response(url, opts, deadline, false, fun)
+            else
+              {:error, error}
+            end
+
+          {:error, _reason} = error ->
+            error
         end
       after
-        HTTP.RequestCompletion.abort_and_await(HTTP.Promise.completion(promise), 1_000)
+        HTTP.RequestCompletion.abort_and_await(completion, 1_000)
       end
-    after
-      send(watcher, {watcher_ref, :done})
     end
   end
 
