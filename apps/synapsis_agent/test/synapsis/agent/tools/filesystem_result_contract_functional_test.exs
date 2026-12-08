@@ -29,7 +29,6 @@ defmodule Synapsis.Agent.Tools.FilesystemResultContractFunctionalTest do
       },
       prepared_target_resolver: fn _, _, _ -> {:error, :not_prepared} end,
       execution_options: [
-        node_executable: System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE"),
         model_has_vision: true
       ]
     }

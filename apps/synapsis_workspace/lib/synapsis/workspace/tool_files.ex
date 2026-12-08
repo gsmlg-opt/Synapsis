@@ -72,9 +72,6 @@ defmodule Synapsis.Workspace.ToolFiles do
            Keyword.keyword?(opts) and
              Keyword.keys(opts) --
                [
-                 :node_executable,
-                 :helper_path,
-                 :observer_pid,
                  :deadline,
                  :prefix,
                  :max_bytes,

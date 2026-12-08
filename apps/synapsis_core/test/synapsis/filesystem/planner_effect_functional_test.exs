@@ -3,7 +3,7 @@ defmodule Synapsis.Filesystem.PlannerEffectFunctionalTest do
   @moduletag :functional
 
   alias Synapsis.Filesystem.Local
-  alias Synapsis.Filesystem.Planner.PortSession
+  alias Synapsis.Filesystem.Planner
 
   @moduletag :tmp_dir
 
@@ -15,23 +15,9 @@ defmodule Synapsis.Filesystem.PlannerEffectFunctionalTest do
            )
   @fixture_sha256 "a8336d1ff91930d238e08569fc1fb5ed23f6a542cf6dd90d9a758be1f6f604f0"
   @reference_commit "488631c18fae7cc541ba8fc8beff6cbb0438787b"
-  @runtime %{
-    "node" => "24.22.1",
-    "v8" => "13.6.233.17-node.58",
-    "unicode" => "17.0",
-    "icu" => "78.3",
-    "cldr" => "48.0",
-    "platform" => "linux",
-    "arch" => "x64"
-  }
   @ordinary_ids ~w(original-snapshot reversed-request unicode-utf16 identical-noop normalized-noop bom-crlf line-ending-style fuzzy-preserves-untouched write-create write-overwrite)
 
   setup_all do
-    # The caller supplies the qualified Node explicitly. Never resolve it from PATH
-    # or skip this contract when the test configuration is incomplete.
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
-    assert Path.type(node) == :absolute
-
     fixture_bytes = File.read!(@fixture)
     assert sha256(fixture_bytes) == @fixture_sha256
     fixture = Formata.JSON.decode!(fixture_bytes)
@@ -39,59 +25,12 @@ defmodule Synapsis.Filesystem.PlannerEffectFunctionalTest do
     assert Enum.map(fixture["cases"], & &1["id"]) == @ordinary_ids
 
     on_exit(fn -> assert File.read!(@fixture) == fixture_bytes end)
-    {:ok, node: node, fixture: fixture}
-  end
-
-  test "real packaged planner returns all ten exact source plans and retires its OS process", %{
-    node: node,
-    fixture: fixture
-  } do
-    for row <- fixture["cases"] do
-      assert {:ok, broker} =
-               PortSession.start_link(
-                 owner_pid: self(),
-                 caller_pid: self(),
-                 node_executable: node,
-                 helper_path:
-                   Path.join(:code.priv_dir(:synapsis_core), "filesystem_planner/stdio.mjs")
-               )
-
-      assert %{phase: :dormant, os_pid: nil} = PortSession.status(broker)
-
-      request = %{
-        "protocol" => 1,
-        "id" => "batch203:" <> row["id"],
-        "operation" => if(row["kind"] == "edit", do: "edit", else: "write_diff"),
-        "input" => row["input"]
-      }
-
-      expected = %{
-        "protocol" => 1,
-        "id" => request["id"],
-        "result" => row["result"],
-        "runtime" => @runtime,
-        "referenceCommit" => @reference_commit,
-        "diffVersion" => "9.0.0"
-      }
-
-      # A future absolute monotonic deadline bounds the ordinary call only.
-      deadline = System.monotonic_time(:millisecond) + 5_000
-      assert {:ok, actual} = PortSession.plan(broker, request, deadline)
-      assert actual == expected, row["id"]
-
-      status = PortSession.status(broker)
-      assert_completed(status)
-      monitor = Process.monitor(broker)
-      assert {:ok, ^status} = PortSession.close(broker)
-      assert_receive {:DOWN, ^monitor, :process, ^broker, :normal}, 1_000
-      refute Process.alive?(broker)
-    end
+    {:ok, fixture: fixture}
   end
 
   test "real file edits preserve source envelopes, original-snapshot semantics and persisted bytes",
        %{
          tmp_dir: root,
-         node: node,
          fixture: fixture
        } do
     for row <- fixture["cases"], row["kind"] == "edit" do
@@ -118,23 +57,18 @@ defmodule Synapsis.Filesystem.PlannerEffectFunctionalTest do
         end
 
       assert {:ok, actual} =
-               Local.edit_text(directory, "edit.txt", input["edits"],
-                 node_executable: node,
-                 observer_pid: self()
-               )
+               Local.edit_text(directory, "edit.txt", input["edits"])
 
       assert actual == expected, row["id"]
       expected_bytes = if plan["changed"], do: plan["content"], else: input["content"]
       assert File.read!(target) == expected_bytes, row["id"]
       assert File.stat!(target).type == :regular
-      assert_local_planner_retired()
     end
   end
 
   test "real file create and overwrite retain genuine complete receipts and byte-count messages",
        %{
          tmp_dir: root,
-         node: node,
          fixture: fixture
        } do
     for row <- fixture["cases"], row["kind"] == "write" do
@@ -153,23 +87,94 @@ defmodule Synapsis.Filesystem.PlannerEffectFunctionalTest do
       }
 
       assert {:ok, actual} =
-               Local.write_text(directory, "write.txt", input["content"],
-                 node_executable: node,
-                 observer_pid: self()
-               )
+               Local.write_text(directory, "write.txt", input["content"])
 
       assert actual == expected, row["id"]
       assert File.read!(target) == "new\n"
       assert File.stat!(target).type == :regular
-      assert_local_planner_retired()
     end
+  end
+
+  test "ambiguous, missing, overlapping and partial Unicode matches leave the original intact", %{
+    tmp_dir: root
+  } do
+    target = Path.join(root, "edit.txt")
+    source = "aaa oﬃce"
+    File.write!(target, source)
+
+    for spans <- [["aa"], ["missing"], ["aaa", "aa "], ["of"]] do
+      edits = Enum.map(spans, &%{"oldText" => &1, "newText" => "x"})
+      assert {:error, :conflict} = Local.edit_text(root, "edit.txt", edits)
+      assert File.read!(target) == source
+    end
+
+    assert {:error, :invalid_input} =
+             Local.edit_text(root, "edit.txt", [%{"oldText" => "", "newText" => "x"}])
+
+    assert File.read!(target) == source
+  end
+
+  test "fuzzy edits reject normalization that combines separate source graphemes", %{
+    tmp_dir: root
+  } do
+    target = Path.join(root, "edit.txt")
+    original = "ㄱㅏ\nﬃ"
+    File.write!(target, original)
+
+    for old <- ["가", "ffi"] do
+      assert {:error, :conflict} =
+               Local.edit_text(root, "edit.txt", [%{"oldText" => old, "newText" => "R"}])
+
+      assert File.read!(target) == original
+    end
+  end
+
+  test "a batch larger than the file budget leaves the original intact", %{tmp_dir: root} do
+    target = Path.join(root, "edit.txt")
+    File.write!(target, "abc")
+    replacement = String.duplicate("x", 6 * 1_024 * 1_024)
+    edits = Enum.map(["a", "b"], &%{"oldText" => &1, "newText" => replacement})
+    assert {:error, :file_limit} = Local.edit_text(root, "edit.txt", edits)
+    assert File.read!(target) == "abc"
+  end
+
+  test "a text write exceeding the line diff budget still persists", %{tmp_dir: root} do
+    old = String.duplicate("old\n", 12_000)
+    new = String.duplicate("new\n", 12_000)
+    target = Path.join(root, "write.txt")
+    File.write!(target, old)
+
+    assert {:ok, %{details: %{changed: true, created: false} = details}} =
+             Local.write_text(root, "write.txt", new)
+
+    refute Map.has_key?(details, :patch)
+    assert File.read!(target) == new
+  end
+
+  test "the patch quotes filenames, separates distant hunks and marks a missing final LF" do
+    before = Enum.map_join(1..20, "\n", &Integer.to_string/1)
+
+    after_text =
+      before |> String.replace_prefix("1", "one") |> String.replace_suffix("20", "twenty")
+
+    assert {:ok, %{"diff" => display, "firstChangedLine" => 1, "patch" => patch}} =
+             Planner.plan("write_diff", %{
+               "path" => "中.txt",
+               "beforeText" => before,
+               "content" => after_text
+             })
+
+    assert String.starts_with?(patch, ~S(--- "\344\270\255.txt"))
+    assert patch =~ "@@ -1,5 +1,5 @@"
+    assert patch =~ "@@ -16,5 +16,5 @@"
+    assert patch =~ "-20\n\\ No newline at end of file\n+twenty\n\\ No newline at end of file\n"
+    assert display =~ "\n    ...\n"
   end
 
   # W3 comes directly from write.ts's same-byte precheck and textResult, rather
   # than pretending a pure write-diff fixture observed a tool-level no-op.
   test "identical write returns the source no-op envelope and retains exact bytes", %{
-    tmp_dir: root,
-    node: node
+    tmp_dir: root
   } do
     target = Path.join(root, "write.txt")
     File.write!(target, "new\n")
@@ -185,10 +190,7 @@ defmodule Synapsis.Filesystem.PlannerEffectFunctionalTest do
     }
 
     assert {:ok, ^expected} =
-             Local.write_text(root, "write.txt", "new\n",
-               node_executable: node,
-               observer_pid: self()
-             )
+             Local.write_text(root, "write.txt", "new\n")
 
     assert File.read!(target) == "new\n"
     assert File.stat!(target).type == :regular
@@ -224,30 +226,6 @@ defmodule Synapsis.Filesystem.PlannerEffectFunctionalTest do
   defp receipt(%{"diff" => diff, "patch" => patch, "firstChangedLine" => first} = receipt) do
     assert map_size(receipt) == 3
     %{diff: diff, patch: patch, firstChangedLine: first}
-  end
-
-  defp assert_completed(status) do
-    assert %{
-             phase: :settled,
-             outcome: :completed,
-             cleanup_confirmed: true,
-             exit_status: 0,
-             port_released: true,
-             os_pid: os_pid,
-             port: port
-           } = status
-
-    assert is_integer(os_pid) and os_pid > 0
-    assert is_port(port)
-    assert Port.info(port) == nil
-    refute File.exists?("/proc/#{os_pid}")
-  end
-
-  defp assert_local_planner_retired do
-    assert_receive {:filesystem_planner, broker, status}, 1_000
-    assert is_pid(broker)
-    assert_completed(status)
-    refute Process.alive?(broker)
   end
 
   defp sha256(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)

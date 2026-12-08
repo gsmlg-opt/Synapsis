@@ -26,23 +26,15 @@ defmodule Synapsis.Session.NativeDefaultCatalogFunctionalTest do
     synapsis::automations_remove synapsis::automations_manage synapsis::automations_wake
   )
   @coding ~w(synapsis::read synapsis::write synapsis::edit synapsis::ls apply_patch exec_command write_stdin)
-  @node "/tmp/synapsis-openclaw-capture-runtime/node_modules/node/bin/node"
   @read_pages Path.expand("../../fixtures/openclaw/488631c/read-pages.json", __DIR__)
 
   setup %{tmp_dir: root} do
-    previous_node = Application.fetch_env(:synapsis_agent, :filesystem_node)
     previous_workspace = System.get_env("SYNAPSIS_WORKSPACE_ROOT")
     workspace = Path.join(root, "captured-workspace")
     File.mkdir_p!(workspace)
-    Application.put_env(:synapsis_agent, :filesystem_node, @node)
     System.put_env("SYNAPSIS_WORKSPACE_ROOT", workspace)
 
     on_exit(fn ->
-      case previous_node do
-        {:ok, value} -> Application.put_env(:synapsis_agent, :filesystem_node, value)
-        :error -> Application.delete_env(:synapsis_agent, :filesystem_node)
-      end
-
       if previous_workspace,
         do: System.put_env("SYNAPSIS_WORKSPACE_ROOT", previous_workspace),
         else: System.delete_env("SYNAPSIS_WORKSPACE_ROOT")

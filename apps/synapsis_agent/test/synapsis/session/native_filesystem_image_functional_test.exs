@@ -26,14 +26,6 @@ defmodule Synapsis.Session.NativeFilesystemImageFunctionalTest do
   """
 
   setup %{tmp_dir: root} do
-    previous_node = Application.fetch_env(:synapsis_agent, :filesystem_node)
-
-    Application.put_env(
-      :synapsis_agent,
-      :filesystem_node,
-      System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
-    )
-
     harness =
       SessionHarness.setup_session!(
         tmp_dir: root,
@@ -52,11 +44,6 @@ defmodule Synapsis.Session.NativeFilesystemImageFunctionalTest do
     on_exit(fn ->
       SessionHarness.cleanup!(harness)
       Synapsis.Providers.delete(provider.id)
-
-      case previous_node do
-        {:ok, value} -> Application.put_env(:synapsis_agent, :filesystem_node, value)
-        :error -> Application.delete_env(:synapsis_agent, :filesystem_node)
-      end
     end)
 
     bytes = original_png()
@@ -93,8 +80,7 @@ defmodule Synapsis.Session.NativeFilesystemImageFunctionalTest do
       assert descriptor.backend_context.execution_options[:model_has_vision] == true
       refute Keyword.has_key?(descriptor.backend_context.execution_options, :auto_resize_images)
 
-      assert descriptor.backend_context.execution_options[:node_executable] ==
-               System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
+      refute Keyword.has_key?(descriptor.backend_context.execution_options, :node_executable)
 
       assert {:ok, issued} = Filesystem.descriptors(descriptor.backend_context)
       assert descriptor in issued

@@ -3,48 +3,55 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
   @moduletag :functional
 
   alias Synapsis.Filesystem.{Local, ReadContent}
-  alias Synapsis.Filesystem.Planner.PortSession
 
   @moduletag :tmp_dir
-  @reference_commit "488631c18fae7cc541ba8fc8beff6cbb0438787b"
-  @runtime %{
-    "node" => "24.22.1",
-    "v8" => "13.6.233.17-node.58",
-    "unicode" => "17.0",
-    "icu" => "78.3",
-    "cldr" => "48.0",
-    "platform" => "linux",
-    "arch" => "x64"
-  }
   @png "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
   @pdf_advice "Read did not return file contents because it detected a binary document [application/pdf]. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file."
 
   # Frozen ordinary source vectors; no production function constructs an oracle.
   # Default local UTF16 decoding: windows-encoding.ts:177-214. Output text and
   # image/document details: pinned read.ts:75-87,470-510,542-546,604-612.
-  setup_all do
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
-    assert Path.type(node) == :absolute
-    {:ok, node: node}
-  end
-
-  test "real local decoder handles UTF16 BOMs replacement and source-byte empty notices", ctx do
+  test "real local decoder handles UTF16 BOMs replacement and source-byte empty notices" do
     rows = [
       {<<255, 254, 104, 0, 105, 0, 10, 0>>, "hi\n"},
       {<<254, 255, 0, 104, 0, 105, 0, 10>>, "hi\n"},
       {<<99, 97, 102, 233, 10>>, "caf\uFFFD\n"},
       {"\uFEFFhello\r\nworld\r", "hello\nworld\r"},
+      {<<255, 254, 0, 216, 65, 0, 255>>, "�A�"},
+      {<<226, 130, 65>>, "�A"},
       {<<255, 254>>, "File contains no readable text (2 bytes)."}
     ]
 
     for {bytes, text} <- rows do
       expected = text_result(text)
-      assert {:ok, ^expected} = ReadContent.prepare(bytes, %{}, options(ctx))
-      assert_retired()
+      assert {:ok, ^expected} = ReadContent.prepare(bytes, %{}, [])
     end
   end
 
-  test "pages decoded text once with exact continuation UTF16 cursor and verbatim prefix", ctx do
+  test "Windows local decoding prioritizes BOM and valid UTF8 before the configured codepage" do
+    windows = {:win32, :nt}
+
+    assert {:ok, "中文"} =
+             ReadContent.decode_text(<<0xD6, 0xD0, 0xCE, 0xC4>>, :local, windows, "GBK")
+
+    assert {:ok, "日本"} =
+             ReadContent.decode_text(<<0x93, 0xFA, 0x96, 0x7B>>, :local, windows, "Shift_JIS")
+
+    assert {:ok, "€"} = ReadContent.decode_text(<<0x80>>, :local, windows, "windows-1252")
+
+    assert {:ok, "文"} =
+             ReadContent.decode_text(<<0xFF, 0xFE, 0x87, 0x65>>, :local, windows, "GBK")
+
+    assert {:ok, "✓"} = ReadContent.decode_text("\uFEFF✓", :local, windows, "GBK")
+    assert {:ok, "�"} = ReadContent.decode_text(<<0xFF>>, :local, windows, "unknown-label")
+
+    assert {:error, :windows_encoding_unresolved} =
+             ReadContent.decode_text(<<0xFF>>, :local, windows, nil)
+
+    assert {:ok, "�"} = ReadContent.decode_text(<<0x80>>, :utf8, windows, "windows-1252")
+  end
+
+  test "pages decoded text once with exact continuation UTF16 cursor and verbatim prefix" do
     expected = %{
       content: [
         %{
@@ -75,10 +82,8 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
              ReadContent.prepare(
                "\uFEFFone\r\ntwo\r\nthree\r\n",
                %{"offset" => 2, "limit" => 1},
-               options(ctx, prefix: "Resolved.\n")
+               prefix: "Resolved.\n"
              )
-
-    assert_retired()
 
     expected_cursor = %{
       content: [%{type: "text", text: "Frame:中B\n尾\n"}],
@@ -89,10 +94,9 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
              ReadContent.prepare(
                "A😀中B\n尾\n",
                %{"cursor" => 3},
-               options(ctx, prefix: "Frame:", decode_mode: :utf8)
+               prefix: "Frame:",
+               decode_mode: :utf8
              )
-
-    assert_retired()
   end
 
   test "Local captures real immutable bytes and present optional files without changing source files",
@@ -108,9 +112,8 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
       original = File.stat!(target)
 
       assert {:ok, ^expected} =
-               Local.read_file(ctx.tmp_dir, name, %{"optional" => true}, options(ctx))
+               Local.read_file(ctx.tmp_dir, name, %{"optional" => true}, [])
 
-      assert_retired()
       assert File.read!(target) == bytes
 
       assert Map.take(File.stat!(target), [:inode, :mtime, :ctime, :size]) ==
@@ -118,7 +121,7 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
     end
   end
 
-  test "image and byte-detected document framing becomes complete source details", ctx do
+  test "image and byte-detected document framing becomes complete source details" do
     image_text = "Image frame.\nRead image file [image/png]"
     expected_image = image_result(@png, image_text)
 
@@ -126,10 +129,9 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
              ReadContent.prepare(
                Base.decode64!(@png),
                %{},
-               options(ctx, prefix: "Image frame.\n", auto_resize_images: false)
+               prefix: "Image frame.\n",
+               auto_resize_images: false
              )
-
-    assert_retired()
 
     omitted =
       text_result(
@@ -140,76 +142,131 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
              ReadContent.prepare(
                Base.decode64!(@png),
                %{},
-               options(ctx, prefix: "Image frame.\n", model_has_vision: false)
+               prefix: "Image frame.\n",
+               model_has_vision: false
              )
 
-    assert_retired()
     expected_pdf = text_result("Document frame:" <> @pdf_advice)
 
     assert {:ok, ^expected_pdf} =
              ReadContent.prepare(
                "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF",
                %{},
-               options(ctx, prefix: "Document frame:")
+               prefix: "Document frame:"
              )
-
-    assert_retired()
   end
 
-  test "real read transport returns the full pinned envelope before normal OS and broker retirement",
-       ctx do
-    assert {:ok, broker} =
-             PortSession.start_link(
-               owner_pid: self(),
-               caller_pid: self(),
-               node_executable: ctx.node,
-               helper_path: Path.join(:code.priv_dir(:synapsis_core), "filesystem_read/stdio.mjs")
-             )
+  test "BMP is converted even without resize, large opaque images scale within the inline limits" do
+    alias Vix.Vips.Image
 
-    assert %{phase: :dormant, os_pid: nil} = PortSession.status(broker)
-    monitor = Process.monitor(broker)
+    bmp =
+      Base.decode64!(
+        "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA=="
+      )
 
-    # Harness cleanup belongs to this test alone; passing calls close normally.
-    on_exit(fn ->
-      if Process.alive?(broker), do: PortSession.close(broker)
-    end)
+    assert {:ok, %{content: [note, png]}} =
+             ReadContent.prepare(bmp, %{}, auto_resize_images: false)
 
-    request = %{
-      "protocol" => 1,
-      "id" => "batch208:ordinary-read",
-      "operation" => "read_content",
-      "input" => %{
-        "bytes" => Base.encode64("\uFEFFhello\r\nworld\r"),
-        "autoResizeImages" => true,
-        "decodeMode" => "local"
-      }
-    }
+    assert note.text =~ "[Image converted from image/bmp to image/png.]"
+    assert png.mimeType == "image/png"
+    assert {:ok, bitmap} = png.data |> Base.decode64!() |> Image.new_from_buffer()
+    assert {Image.width(bitmap), Image.height(bitmap)} == {1, 1}
 
-    expected = %{
-      "protocol" => 1,
-      "id" => "batch208:ordinary-read",
-      "referenceCommit" => @reference_commit,
-      "codecVersions" => %{
-        "rastermill" => "0.4.0",
-        "photon" => "0.3.4",
-        "fileType" => "22.1.1"
-      },
-      "runtime" => @runtime,
-      "result" => %{"kind" => "text", "text" => "\uFEFFhello\r\nworld\r"}
-    }
-
-    deadline = System.monotonic_time(:millisecond) + 5_000
-    assert {:ok, ^expected} = PortSession.plan(broker, request, deadline)
-    status = PortSession.status(broker)
-    assert_completed(status)
-    assert {:ok, ^status} = PortSession.close(broker)
-    assert_receive {:DOWN, ^monitor, :process, ^broker, :normal}, 1_000
-    refute Process.alive?(broker)
+    {:ok, source} = Image.build_image(3000, 1500, [40, 60, 80])
+    {:ok, original} = Image.write_to_buffer(source, ".png")
+    assert {:ok, %{content: [note, jpeg]}} = ReadContent.prepare(original, %{}, [])
+    assert note.text =~ "original 3000x1500, displayed at 2000x1000"
+    assert jpeg.mimeType == "image/jpeg"
+    assert byte_size(jpeg.data) <= 4_718_592
+    assert {:ok, small} = jpeg.data |> Base.decode64!() |> Image.new_from_buffer()
+    assert {Image.width(small), Image.height(small)} == {2000, 1000}
   end
 
-  defp options(ctx, extra \\ []) do
-    Keyword.merge([node_executable: ctx.node, observer_pid: self()], extra)
+  test "reduces noisy transparent images until their PNG attachment fits the Base64 budget" do
+    alias Vix.Vips.Image
+    # A fixed AES counter stream makes all four channels high entropy.
+    pixels =
+      :crypto.crypto_one_time(
+        :aes_128_ctr,
+        <<0::128>>,
+        <<0::128>>,
+        :binary.copy(<<0>>, 1100 * 850 * 4),
+        true
+      )
+
+    {:ok, rgba} = Image.new_from_binary(pixels, 1100, 850, 4, :VIPS_FORMAT_UCHAR)
+    {:ok, source} = Image.write_to_buffer(rgba, ".png", compression: 0)
+    assert byte_size(source) > 3_538_944
+
+    assert {:ok, %{content: [_, %{mimeType: "image/png", data: data}]}} =
+             ReadContent.prepare(source, %{}, [])
+
+    assert byte_size(data) <= 4_718_592
+    {:ok, resized} = data |> Base.decode64!() |> Image.new_from_buffer()
+    assert Image.width(resized) < 1100
+    assert Image.has_alpha?(resized)
   end
+
+  test "retains inline GIF and WebP bytes, including when the name has no extension" do
+    images = [
+      {"image/gif", "R0lGODlhAQABAIABAP///wAAACwAAAAAAQABAAACAkQBADs="},
+      {"image/webp", "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="}
+    ]
+
+    for {mime, data} <- images do
+      assert {:ok, %{content: [_, %{type: "image", mimeType: ^mime, data: ^data}]}} =
+               ReadContent.prepare(Base.decode64!(data), %{}, [])
+    end
+  end
+
+  test "identifies an Office document from its compressed manifest" do
+    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    xml =
+      ~s(<Types><Override PartName="/word/document.xml" ContentType="#{mime}.main+xml"/></Types>)
+
+    {:ok, {_, zip}} =
+      :zip.create(
+        ~c"example.zip",
+        [{~c"[Content_Types].xml", xml}, {~c"word/document.xml", "<document/>"}],
+        [:memory]
+      )
+
+    assert {:ok, %{content: [%{type: "text", text: text}]}} = ReadContent.prepare(zip, %{}, [])
+    assert text =~ "binary document [#{mime}]"
+  end
+
+  test "damaged images omit the attachment and expired deadlines reject work" do
+    assert {:ok, %{content: [%{type: "text", text: note}]}} =
+             ReadContent.prepare(<<255, 216, 255>>, %{}, [])
+
+    assert note =~ "Image omitted"
+
+    assert {:error, :invalid_deadline} =
+             ReadContent.prepare("file", %{}, deadline: System.monotonic_time(:millisecond) - 1)
+  end
+
+  test "disabling resize preserves a complete 30-megapixel PNG within the capture byte limit" do
+    # Grayscale, one bit per pixel, one filter byte per scanline.
+    scanlines = :binary.copy(<<0>>, 751 * 5000)
+
+    over_pixel_limit =
+      <<137, 80, 78, 71, 13, 10, 26, 10>> <>
+        png_chunk("IHDR", <<6000::32, 5000::32, 1, 0, 0, 0, 0>>) <>
+        png_chunk("IDAT", :zlib.compress(scanlines)) <> png_chunk("IEND", <<>>)
+
+    assert {:ok, %{content: [%{type: "text", text: note}]}} =
+             ReadContent.prepare(over_pixel_limit, %{}, [])
+
+    assert note =~ "Image omitted"
+    original = Base.encode64(over_pixel_limit)
+
+    assert {:ok, %{content: [_, %{mimeType: "image/png", data: ^original}]}} =
+             ReadContent.prepare(over_pixel_limit, %{}, auto_resize_images: false)
+  end
+
+  defp png_chunk(type, bytes),
+    do: <<byte_size(bytes)::32, type::binary, bytes::binary, :erlang.crc32([type, bytes])::32>>
 
   defp text_result(text),
     do: %{content: [%{type: "text", text: text}], details: %{kind: "text", content: text}}
@@ -219,27 +276,4 @@ defmodule Synapsis.Filesystem.ReadContentFunctionalTest do
       content: [%{type: "text", text: text}, %{type: "image", data: data, mimeType: "image/png"}],
       details: %{kind: "image", content: text, mimeType: "image/png"}
     }
-
-  defp assert_retired do
-    assert_receive {:filesystem_planner, broker, status}, 1_000
-    assert_completed(status)
-    refute Process.alive?(broker)
-  end
-
-  defp assert_completed(status) do
-    assert %{
-             phase: :settled,
-             outcome: :completed,
-             cleanup_confirmed: true,
-             exit_status: 0,
-             port_released: true,
-             os_pid: os_pid,
-             port: port
-           } = status
-
-    assert is_integer(os_pid) and os_pid > 0
-    assert is_port(port)
-    assert Port.info(port) == nil
-    refute File.exists?("/proc/#{os_pid}")
-  end
 end

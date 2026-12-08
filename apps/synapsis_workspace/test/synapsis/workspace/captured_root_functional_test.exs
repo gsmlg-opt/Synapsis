@@ -19,8 +19,6 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
     for directory <- [captured, ambient], do: File.mkdir_p!(directory)
     previous = System.get_env("SYNAPSIS_WORKSPACE_ROOT")
     System.put_env("SYNAPSIS_WORKSPACE_ROOT", ambient)
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
-    assert Path.type(node) == :absolute
 
     on_exit(fn ->
       if previous,
@@ -28,7 +26,7 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
         else: System.delete_env("SYNAPSIS_WORKSPACE_ROOT")
     end)
 
-    %{captured: captured, ambient: ambient, node: node, identity: %{role: :global}}
+    %{captured: captured, ambient: ambient, identity: %{role: :global}}
   end
 
   test "physical source read pages actual captured bytes under an existing ambient root", ctx do
@@ -40,7 +38,7 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
     assert ToolFiles.read_file(
              ctx.identity,
              %{"path" => "/shared/read.txt", "offset" => 2, "limit" => 1, "optional" => true},
-             options(ctx),
+             [],
              ctx.captured
            ) ==
              {:ok,
@@ -48,8 +46,6 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
                 content: [%{type: "text", text: "captured second\n"}],
                 details: %{kind: "text", content: "captured second\n"}
               }}
-
-    assert_retired()
 
     assert File.read!(physical(ctx.captured, "/shared/read.txt")) ==
              "captured first\ncaptured second\n"
@@ -85,11 +81,10 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
              ToolFiles.write_text(
                ctx.identity,
                %{"path" => "/shared/write.txt", "content" => "written\n"},
-               options(ctx, display_path: "@synapsis/shared/write.txt"),
+               [display_path: "@synapsis/shared/write.txt"],
                ctx.captured
              )
 
-    assert_retired()
     assert File.read!(physical(ctx.captured, "/shared/write.txt")) == "written\n"
 
     assert {:ok, %{version: 2, content_body: "written\n"}} =
@@ -127,11 +122,10 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
                  "path" => "/shared/edit.txt",
                  "edits" => [%{"oldText" => "second", "newText" => "updated"}]
                },
-               options(ctx, display_path: "@synapsis/shared/edit.txt"),
+               [display_path: "@synapsis/shared/edit.txt"],
                ctx.captured
              )
 
-    assert_retired()
     assert File.read!(physical(ctx.captured, "/shared/edit.txt")) == "first\nupdated\n"
 
     assert {:ok, %{version: 2, content_body: "first\nupdated\n"}} =
@@ -223,7 +217,7 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
     ambient_metadata = sidecar(ctx.ambient, logical)
     identity = %{role: :session, agent_id: "agent-a", session_id: session}
 
-    assert ToolFiles.read_file(identity, %{"path" => logical}, options(ctx), ctx.captured) ==
+    assert ToolFiles.read_file(identity, %{"path" => logical}, [], ctx.captured) ==
              {:ok,
               %{
                 content: [%{type: "text", text: "- [ ] captured task"}],
@@ -235,7 +229,6 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
     assert File.read!(physical(ctx.ambient, logical)) == "ambient physical body\n"
     assert sidecar(ctx.captured, logical) == captured_metadata
     assert sidecar(ctx.ambient, logical) == ambient_metadata
-    refute_receive {:filesystem_planner, _, _}, 0
   end
 
   defp put(root, logical, bytes) do
@@ -248,27 +241,5 @@ defmodule Synapsis.Workspace.CapturedRootFunctionalTest do
     encoded = logical |> String.trim_leading("/") |> String.replace("/", "__")
     path = Path.join(root, ".synapsis/meta/#{encoded}.json")
     {File.read!(path), Map.take(File.stat!(path), [:inode, :mtime, :ctime, :size])}
-  end
-
-  defp options(ctx, extra \\ []),
-    do: Keyword.merge([node_executable: ctx.node, observer_pid: self()], extra)
-
-  defp assert_retired do
-    assert_receive {:filesystem_planner, broker, status}, 1_000
-
-    assert %{
-             phase: :settled,
-             outcome: :completed,
-             cleanup_confirmed: true,
-             exit_status: 0,
-             port_released: true,
-             os_pid: os_pid,
-             port: port
-           } = status
-
-    assert is_integer(os_pid) and os_pid > 0
-    assert Port.info(port) == nil
-    refute Process.alive?(broker)
-    refute File.exists?("/proc/#{os_pid}")
   end
 end

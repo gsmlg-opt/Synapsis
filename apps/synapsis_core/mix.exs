@@ -40,6 +40,9 @@ defmodule SynapsisCore.MixProject do
       {:telemetry_poller, "~> 1.0"},
       {:tzdata, "~> 1.2.2"},
       {:file_system, "~> 1.0"},
+      {:encoding_rs, "~> 0.5.0"},
+      {:vix, "~> 0.44.1"},
+      {:rasterling, "~> 0.1.0"},
       {:gaoxy_test, "~> 0.16.6", only: :test},
       {:formata, "~> 0.4"},
       {:http_fetch, "~> 1.0.0-rc.20"}

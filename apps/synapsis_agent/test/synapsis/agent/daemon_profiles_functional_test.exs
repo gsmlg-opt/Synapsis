@@ -15,23 +15,15 @@ defmodule Synapsis.Agent.DaemonProfilesFunctionalTest do
     synapsis::write synapsis::edit apply_patch)
   @coding @workspace ++ ~w(exec_command write_stdin spawn_agent send_message followup_task
     interrupt_agent list_agents wait_agent)
-  @node "/tmp/synapsis-openclaw-capture-runtime/node_modules/node/bin/node"
   @read_pages Path.expand("../../fixtures/openclaw/488631c/read-pages.json", __DIR__)
 
   setup %{tmp_dir: root} do
-    old_node = Application.fetch_env(:synapsis_agent, :filesystem_node)
     old_workspace = System.get_env("SYNAPSIS_WORKSPACE_ROOT")
     workspace = Path.join(root, "captured-workspace")
     File.mkdir_p!(workspace)
-    Application.put_env(:synapsis_agent, :filesystem_node, @node)
     System.put_env("SYNAPSIS_WORKSPACE_ROOT", workspace)
 
     on_exit(fn ->
-      case old_node do
-        {:ok, value} -> Application.put_env(:synapsis_agent, :filesystem_node, value)
-        :error -> Application.delete_env(:synapsis_agent, :filesystem_node)
-      end
-
       if old_workspace,
         do: System.put_env("SYNAPSIS_WORKSPACE_ROOT", old_workspace),
         else: System.delete_env("SYNAPSIS_WORKSPACE_ROOT")

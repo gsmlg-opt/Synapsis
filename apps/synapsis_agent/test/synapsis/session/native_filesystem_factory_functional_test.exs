@@ -17,12 +17,11 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
   ]
 
   setup %{tmp_dir: root} do
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
     previous_node = Application.fetch_env(:synapsis_agent, :filesystem_node)
     previous_workspace = System.get_env("SYNAPSIS_WORKSPACE_ROOT")
     workspace = Path.join(root, "captured-workspace")
     File.mkdir_p!(workspace)
-    Application.put_env(:synapsis_agent, :filesystem_node, node)
+    Application.delete_env(:synapsis_agent, :filesystem_node)
     System.put_env("SYNAPSIS_WORKSPACE_ROOT", workspace)
 
     on_exit(fn ->
@@ -36,7 +35,29 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
         else: System.delete_env("SYNAPSIS_WORKSPACE_ROOT")
     end)
 
-    %{workspace_root: workspace, filesystem_node: node}
+    %{workspace_root: workspace}
+  end
+
+  test "a greeting with the default main tool selection reaches the provider without a filesystem Node setting",
+       %{tmp_dir: root} do
+    harness = setup_harness(root, Synapsis.AgentConfigs.default_attrs("main").tools)
+    owner = self()
+
+    Gaoxy.Test.stub(harness.provider.fixture, "POST", "/v1/responses", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      tools = Formata.JSON.decode!(body)["tools"]
+      send(owner, {:offered_tools, Enum.map(tools, &ToolName.decode(&1["name"]))})
+      answer(conn)
+    end)
+
+    SessionHarness.subscribe!(harness.session.id)
+    SessionHarness.ensure_running!(harness.session.id)
+    assert :ok = Worker.switch_model(harness.session.id, harness.provider.name, "gpt-4o")
+    assert :ok = Worker.send_message(harness.session.id, "你好啊")
+    assert_receive {:offered_tools, tools}, 5_000
+    assert @names -- tools == []
+    assert_receive {:run_event, %{type: "session.completed"}}, 10_000
+    assert tool_parts(harness.session.id) == []
   end
 
   for namespace <- [:local, :workspace] do
@@ -108,7 +129,7 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
                }
 
         assert is_function(context.prepared_target_resolver, 3)
-        assert context.execution_options[:node_executable] == ctx.filesystem_node
+        refute Keyword.has_key?(context.execution_options, :node_executable)
         assert context.execution_options[:model_has_vision] == true
       end
 
@@ -167,12 +188,15 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
     end
   end
 
-  defp setup_harness(root) do
+  defp setup_harness(root, selected_tools \\ @names) do
     harness =
       SessionHarness.setup_session!(
         tmp_dir: root,
         install_provider?: false,
-        session_config: %{"subagents" => false, "memory_context" => false}
+        session_config: %{
+          "subagents" => "spawn_agent" in selected_tools,
+          "memory_context" => false
+        }
       )
 
     on_exit(fn ->
@@ -184,7 +208,7 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
       end
     end)
 
-    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: @names})
+    assert {:ok, _} = Synapsis.AgentConfigs.update(harness.agent_config, %{tools: selected_tools})
 
     assert {:ok, _} =
              Synapsis.Providers.create(%{

@@ -15,7 +15,6 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
   # Literal source receipts: OpenClaw 488631c18fae7cc541ba8fc8beff6cbb0438787b,
   # edit-plans.json SHA256 a8336d1ff91930d238e08569fc1fb5ed23f6a542cf6dd90d9a758be1f6f604f0.
   # Logical labels below are independently fixed, never read from UUT results.
-  # Source planner integration uses the actual packaged helper and qualified Node.
   defmodule GateSender do
     @behaviour Phoenix.PubSub.Sender
     @impl true
@@ -92,8 +91,7 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
     assert {:ok, ^expected_write} =
              ToolFiles.write_text(
                ctx.identity,
-               %{"path" => path, "content" => "new\n"},
-               planner()
+               %{"path" => path, "content" => "new\n"}
              )
 
     assert_receive {:workspace_changed, %{path: ^path, action: :updated, resource_id: id}}
@@ -129,15 +127,13 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
     assert {:ok, ^expected_write_noop} =
              ToolFiles.write_text(
                ctx.identity,
-               %{"path" => path, "content" => "new\n"},
-               planner()
+               %{"path" => path, "content" => "new\n"}
              )
 
     assert {:ok, ^expected_edit_noop} =
              ToolFiles.edit_text(
                ctx.identity,
-               %{"path" => path, "edits" => [%{"oldText" => "new", "newText" => "new"}]},
-               planner()
+               %{"path" => path, "edits" => [%{"oldText" => "new", "newText" => "new"}]}
              )
 
     expected_normalized_noop = %{
@@ -153,8 +149,7 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
     assert {:ok, ^expected_normalized_noop} =
              ToolFiles.edit_text(
                ctx.identity,
-               %{"path" => path, "edits" => [%{"oldText" => "new\r\n", "newText" => "new\n"}]},
-               planner()
+               %{"path" => path, "edits" => [%{"oldText" => "new\r\n", "newText" => "new\n"}]}
              )
 
     assert File.read!(sidecar) == bytes
@@ -185,8 +180,7 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
     assert {:ok, ^expected} =
              ToolFiles.write_text(
                ctx.identity,
-               %{"path" => path, "content" => "new\n"},
-               planner()
+               %{"path" => path, "content" => "new\n"}
              )
 
     assert_receive {:workspace_changed, %{path: ^path, action: :created, resource_id: id}}
@@ -228,7 +222,7 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
       ]
     }
 
-    assert {:ok, ^expected} = ToolFiles.edit_text(ctx.identity, args, planner())
+    assert {:ok, ^expected} = ToolFiles.edit_text(ctx.identity, args)
     assert_receive {:workspace_changed, %{path: ^path, action: :updated, resource_id: id}}
     assert id == before.id
 
@@ -266,8 +260,7 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
                %{
                  "path" => styled_path,
                  "edits" => [%{"oldText" => "alpha\nbeta\n", "newText" => "A\nB\nC\n"}]
-               },
-               planner()
+               }
              )
 
     assert_receive {:workspace_changed, %{path: ^styled_path, action: :updated}}
@@ -486,7 +479,7 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
 
     writer =
       Task.async(fn ->
-        ToolFiles.write_text(ctx.identity, %{"path" => path, "content" => "new\n"}, planner())
+        ToolFiles.write_text(ctx.identity, %{"path" => path, "content" => "new\n"})
       end)
 
     assert_receive {:publication_held, publisher, ^path}, 1_000
@@ -534,8 +527,6 @@ defmodule Synapsis.Workspace.FilesystemScopeFunctionalTest do
     assert_receive {:DOWN, ^monitor, :process, ^publisher, :normal}, 1_000
     assert {:ok, %{id: ^id, version: 1, content_body: "new\n"}} = Task.await(reader)
   end
-
-  defp planner, do: [node_executable: System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")]
 
   defp physical(root, path), do: Path.join(root, String.trim_leading(path, "/"))
 

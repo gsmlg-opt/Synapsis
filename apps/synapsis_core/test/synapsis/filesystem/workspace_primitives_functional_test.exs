@@ -11,8 +11,6 @@ defmodule Synapsis.Filesystem.WorkspacePrimitivesFunctionalTest do
   # edit-plans.json SHA256 a8336d1ff91930d238e08569fc1fb5ed23f6a542cf6dd90d9a758be1f6f604f0.
   # Wildcards follow Elixir Path.Wildcard's default dot-name filtering.
   # Entry exclusions do not alter independent read_patterns (sidecar snapshots).
-  # Qualified helper/runtime scope is documented in packages/tool-host/README-filesystem.md;
-  # existing planner_effect_functional_test.exs owns detailed Port retirement checks.
 
   test "binary operations and checks retain the original worker lease and deadline", %{
     tmp_dir: root
@@ -90,7 +88,6 @@ defmodule Synapsis.Filesystem.WorkspacePrimitivesFunctionalTest do
   test "logical display labels preserve complete source create overwrite and no-op envelopes", %{
     tmp_dir: root
   } do
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
     path = "/shared/write.txt"
     File.mkdir_p!(Path.join(root, "shared"))
     File.write!(Path.join(root, "shared/overwrite.txt"), "old\n")
@@ -102,7 +99,7 @@ defmodule Synapsis.Filesystem.WorkspacePrimitivesFunctionalTest do
                ["shared/write.txt", "shared/overwrite.txt"],
                [deadline: deadline],
                fn scope ->
-                 opts = scope ++ [node_executable: node, display_path: path]
+                 opts = scope ++ [display_path: path]
 
                  assert {:ok,
                          %{
@@ -178,14 +175,13 @@ defmodule Synapsis.Filesystem.WorkspacePrimitivesFunctionalTest do
   test "logical edit labels retain original-snapshot receipt and normalized no-op bytes", %{
     tmp_dir: root
   } do
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
     File.mkdir_p!(Path.join(root, "shared"))
     File.write!(Path.join(root, "shared/edit.txt"), "alpha\nbeta\ngamma\n")
     File.write!(Path.join(root, "shared/noop.txt"), "alpha\r\nkeep\r\n")
 
     assert :complete =
              Local.with_paths(root, ["shared/edit.txt", "shared/noop.txt"], [], fn scope ->
-               opts = scope ++ [node_executable: node, display_path: "/shared/edit.txt"]
+               opts = scope ++ [display_path: "/shared/edit.txt"]
 
                assert {:ok,
                        %{

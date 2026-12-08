@@ -16,8 +16,6 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
   setup %{tmp_dir: root} do
     previous = System.get_env("SYNAPSIS_WORKSPACE_ROOT")
     System.put_env("SYNAPSIS_WORKSPACE_ROOT", root)
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
-    assert Path.type(node) == :absolute
 
     on_exit(fn ->
       if previous,
@@ -27,7 +25,7 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
 
     :ok = Phoenix.PubSub.subscribe(Synapsis.PubSub, "workspace:global")
     :ok = Phoenix.PubSub.subscribe(Synapsis.PubSub, "workspace:agent:agent-a")
-    {:ok, root: root, node: node}
+    {:ok, root: root}
   end
 
   test "FileDocuments and WorkspaceDocuments read actual neutral-name UTF16 bytes without metadata IO",
@@ -40,7 +38,7 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
     bytes = <<254, 255, 0, 104, 0, 105, 0, 10>>
     File.write!(physical(ctx.root, path), bytes)
     metadata = snapshot(metadata_path(ctx.root, path))
-    opts = options(ctx)
+    opts = []
     expected = {:ok, text_result("hi\n")}
 
     {results, calls} =
@@ -52,8 +50,6 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
       end)
 
     assert results == [expected, expected]
-    assert_retired()
-    assert_retired()
     assert_no_metadata_io(calls, ctx.root)
     assert File.read!(physical(ctx.root, path)) == bytes
     assert snapshot(metadata_path(ctx.root, path)) == metadata
@@ -70,7 +66,7 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
     bytes = Base.decode64!(@png)
     File.write!(physical(ctx.root, path), bytes)
     metadata = snapshot(metadata_path(ctx.root, path))
-    opts = options(ctx, prefix: "Resolved picture.\n")
+    opts = [prefix: "Resolved picture.\n"]
     text = "Resolved picture.\nRead image file [image/png]"
     expected = {:ok, image_result(text)}
 
@@ -83,8 +79,6 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
       end)
 
     assert results == [expected, expected]
-    assert_retired()
-    assert_retired()
     assert_no_metadata_io(calls, ctx.root)
     assert File.read!(physical(ctx.root, path)) == bytes
     assert snapshot(metadata_path(ctx.root, path)) == metadata
@@ -129,7 +123,7 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
     bytes = Base.decode64!(@png)
     File.write!(physical(ctx.root, path), bytes)
     metadata = snapshot(metadata_path(ctx.root, path))
-    opts = options(ctx, prefix: "Projection:")
+    opts = [prefix: "Projection:"]
     identity = %{role: :session, agent_id: "agent-a", session_id: session}
 
     {actual, calls} =
@@ -162,12 +156,8 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
     assert Store.get_value(session, "todos", []) == todos
     assert File.read!(physical(ctx.root, path)) == bytes
     assert snapshot(metadata_path(ctx.root, path)) == metadata
-    refute_receive {:filesystem_planner, _, _}, 0
     refute_receive {:workspace_changed, _}, 0
   end
-
-  defp options(ctx, extra \\ []),
-    do: Keyword.merge([node_executable: ctx.node, observer_pid: self()], extra)
 
   defp text_result(text),
     do: %{content: [%{type: "text", text: text}], details: %{kind: "text", content: text}}
@@ -187,25 +177,6 @@ defmodule Synapsis.Workspace.ReadFileFunctionalTest do
 
   defp snapshot(path),
     do: {File.read!(path), Map.take(File.stat!(path), [:inode, :mtime, :ctime, :size])}
-
-  defp assert_retired do
-    assert_receive {:filesystem_planner, broker, status}, 1_000
-
-    assert %{
-             phase: :settled,
-             outcome: :completed,
-             cleanup_confirmed: true,
-             exit_status: 0,
-             port_released: true,
-             os_pid: os_pid,
-             port: port
-           } = status
-
-    assert is_integer(os_pid) and os_pid > 0
-    assert Port.info(port) == nil
-    refute Process.alive?(broker)
-    refute File.exists?("/proc/#{os_pid}")
-  end
 
   defp trace_file_calls(callback) do
     functions = [

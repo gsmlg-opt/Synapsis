@@ -102,9 +102,17 @@ defmodule Synapsis.Filesystem.PrepareTargetFunctionalTest do
        "[Resolved filename: naïve.txt -> nai\u0308ve.txt.]\n"}
     ]
 
+    # An exact lookup wins on volumes that accept NFC and NFD as the same name.
+    normalization_insensitive? = File.exists?(Path.join(ctx.cwd, "unicode/cafe\u0301.txt"))
+
     {results, calls} =
       trace_payload_calls(fn ->
         for {platform, input, selected, prefix} <- cases do
+          {selected, prefix} =
+            if normalization_insensitive? and String.equivalent?(input, selected),
+              do: {input, ""},
+              else: {selected, prefix}
+
           expected = target(ctx.root, input, "project/" <> input, "project/" <> selected, prefix)
 
           assert {:ok, ^expected} =
@@ -198,14 +206,14 @@ defmodule Synapsis.Filesystem.PrepareTargetFunctionalTest do
       {Local, :read_binary, :_},
       {Local, :directory_snapshot, :_},
       {Synapsis.Filesystem.ReadContent, :_, :_},
-      {Synapsis.Filesystem.Planner.PortSession, :_, :_}
+      {Synapsis.Filesystem.Planner, :_, :_}
     ]
 
     for module <- [
           File,
           Local,
           Synapsis.Filesystem.ReadContent,
-          Synapsis.Filesystem.Planner.PortSession
+          Synapsis.Filesystem.Planner
         ],
         do: Code.ensure_loaded!(module)
 

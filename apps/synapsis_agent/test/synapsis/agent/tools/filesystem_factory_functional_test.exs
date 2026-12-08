@@ -9,7 +9,6 @@ defmodule Synapsis.Agent.Tools.FilesystemFactoryFunctionalTest do
   @moduletag :tmp_dir
   @names ~w(synapsis::read synapsis::write synapsis::edit synapsis::ls)
   @factory Path.expand("../../../fixtures/openclaw/488631c/filesystem-factories.json", __DIR__)
-  @node "/tmp/synapsis-openclaw-capture-runtime/node_modules/node/bin/node"
   @ls_description "List directory entries in binary filename order, including dotfiles and links. Names are JSON-quoted; / marks actual directories. Pass the returned after cursor with the same path to continue."
 
   test "factory publishes exactly the four pinned source input contracts", %{tmp_dir: root} do
@@ -134,7 +133,7 @@ defmodule Synapsis.Agent.Tools.FilesystemFactoryFunctionalTest do
         workspace_root: Path.join(root, "workspace")
       },
       prepared_target_resolver: fn _, _, _ -> {:ok, :unused_in_factory_test} end,
-      execution_options: [node_executable: @node, model_has_vision: true]
+      execution_options: [model_has_vision: true]
     }
   end
 

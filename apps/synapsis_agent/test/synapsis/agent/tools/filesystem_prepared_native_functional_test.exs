@@ -10,7 +10,6 @@ defmodule Synapsis.Agent.Tools.FilesystemPreparedNativeFunctionalTest do
 
   @moduletag :tmp_dir
   @names ~w(synapsis::read synapsis::write synapsis::edit synapsis::ls)
-  @node "/tmp/synapsis-openclaw-capture-runtime/node_modules/node/bin/node"
   @fixtures Path.expand("../../../fixtures/openclaw/488631c", __DIR__)
 
   # The real filesystem factory and seeded host state exercise real Policy and
@@ -479,7 +478,6 @@ defmodule Synapsis.Agent.Tools.FilesystemPreparedNativeFunctionalTest do
       },
       prepared_target_resolver: callbacks.fetch,
       execution_options: [
-        node_executable: @node,
         model_budget: nil,
         model_has_vision: true,
         auto_resize_images: true

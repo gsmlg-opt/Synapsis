@@ -2080,10 +2080,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
   defp filesystem_context(context, selection, resolver) do
     if Enum.any?(selection, &(&1 in @filesystem_names)) do
-      options = [
-        node_executable: Application.get_env(:synapsis_agent, :filesystem_node),
-        model_budget: filesystem_model_budget(context.agent[:model_context_window])
-      ]
+      options = [model_budget: filesystem_model_budget(context.agent[:model_context_window])]
 
       options =
         case Synapsis.Provider.ModelRegistry.get(context.agent[:model] || context.session.model) do

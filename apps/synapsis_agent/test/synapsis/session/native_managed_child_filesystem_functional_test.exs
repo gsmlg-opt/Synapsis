@@ -14,7 +14,6 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
   @filesystem ~w(synapsis::read synapsis::write synapsis::edit synapsis::ls)
   @collaboration ~w(spawn_agent wait_agent followup_task)
   @names @filesystem ++ @collaboration
-  @node "/tmp/synapsis-openclaw-capture-runtime/node_modules/node/bin/node"
   @read_pages Path.expand("../../fixtures/openclaw/488631c/read-pages.json", __DIR__)
   @child_name "/root/filesystem_child"
   @initial "managed filesystem initial task marker"
@@ -39,20 +38,6 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
     {"follow-child", "followup_task", %{"target" => @child_name, "message" => @followup}},
     {"wait-second", "wait_agent", %{"timeout_ms" => 10_000}}
   ]
-
-  setup do
-    previous = Application.fetch_env(:synapsis_agent, :filesystem_node)
-    Application.put_env(:synapsis_agent, :filesystem_node, @node)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, value} -> Application.put_env(:synapsis_agent, :filesystem_node, value)
-        :error -> Application.delete_env(:synapsis_agent, :filesystem_node)
-      end
-    end)
-
-    :ok
-  end
 
   # Only ordinary local success is qualified. HTTP gates expose production-built
   # scopes before normal terminal cleanup; they do not replace Policy or Store.
@@ -351,7 +336,7 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
 
       assert context.path_environment.cwd == root
       assert context.prepared_target_resolver == scope.callbacks.fetch
-      assert context.execution_options[:node_executable] == @node
+      refute Keyword.has_key?(context.execution_options, :node_executable)
       assert context.execution_options[:model_has_vision] == true
     end
 

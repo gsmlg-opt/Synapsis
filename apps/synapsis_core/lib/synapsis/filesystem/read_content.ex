@@ -1,197 +1,102 @@
 defmodule Synapsis.Filesystem.ReadContent do
-  @moduledoc """
-  Prepares an immutable byte snapshot through the packaged source read helper.
+  @moduledoc "Decodes an immutable file snapshot and renders a model read result."
 
-  Local owns capture and releases its path lease first. This owner never opens a
-  target path. The existing PortSession owns the helper process; text is decoded
-  there and normalized/paged exactly once by TextRead after normal retirement.
-  Windows system-encoding resolution and native-only codec fallback remain
-  prerequisites for full model-tool cutover.
-  """
-
-  alias Synapsis.Filesystem.Planner.PortSession
-  alias Synapsis.Filesystem.TextRead
+  alias Synapsis.Filesystem.{Local, ReadDocument, ReadImage, TextRead}
 
   @timeout 5_000
+  @max_file 10 * 1_024 * 1_024
   @safe_integer 9_007_199_254_740_991
-  @options [
-    :node_executable,
-    :helper_path,
-    :observer_pid,
-    :deadline,
-    :prefix,
-    :max_bytes,
-    :model_budget,
-    :model_has_vision,
-    :auto_resize_images,
-    :decode_mode,
-    :windows_encoding
-  ]
 
-  @doc "Returns source content/details after actual helper and broker retirement."
   def prepare(bytes, args, opts) do
     with true <- is_binary(bytes) and valid_args?(args) and valid_options?(opts),
-         deadline = Keyword.get(opts, :deadline, now() + @timeout),
-         :ok <- valid_deadline(deadline),
-         {:ok, broker} <- PortSession.start_link(broker_options(opts)) do
-      monitor = Process.monitor(broker)
-      # Caller/owner monitors remain in PortSession. A failed broker must not
-      # turn its link into a caller crash before this owner can inspect cleanup.
-      Process.unlink(broker)
-
-      try do
-        request = %{
-          "protocol" => 1,
-          "id" => "read:" <> Integer.to_string(System.unique_integer([:positive, :monotonic])),
-          "operation" => "read_content",
-          "input" => helper_input(bytes, opts)
-        }
-
-        prepared = broker_call(fn -> PortSession.plan(broker, request, deadline) end)
-        retired = retire(broker, monitor, deadline)
-
-        with {:ok, envelope} <- prepared,
-             :ok <- retired,
-             :ok <- current(deadline),
-             {:ok, result} <- render(envelope["result"], bytes, args, opts),
-             :ok <- current(deadline) do
-          {:ok, result}
-        end
-      after
-        Process.demonitor(monitor, [:flush])
-      end
+         true <- byte_size(bytes) <= @max_file || {:error, :file_limit},
+         now = System.monotonic_time(:millisecond),
+         deadline = Keyword.get(opts, :deadline, now + @timeout),
+         true <- (deadline - now) in 1..@timeout || {:error, :invalid_deadline} do
+      Local.render_read_snapshot(deadline, fn -> render(bytes, args, opts, deadline) end)
     else
       false -> {:error, :invalid_input}
       error -> error
     end
   end
 
-  defp broker_options(opts) do
-    options = [
-      node_executable: Keyword.fetch!(opts, :node_executable),
-      helper_path:
-        Keyword.get_lazy(opts, :helper_path, fn ->
-          Path.join(:code.priv_dir(:synapsis_core), "filesystem_read/stdio.mjs")
-        end),
-      owner_pid: self(),
-      caller_pid: self()
-    ]
+  defp render(bytes, args, opts, deadline) do
+    cond do
+      mime = ReadImage.mime(bytes) ->
+        ReadImage.render(bytes, mime, opts, deadline)
 
-    if Keyword.has_key?(opts, :observer_pid),
-      do: Keyword.put(options, :observer_pid, Keyword.fetch!(opts, :observer_pid)),
-      else: options
-  end
+      mime = ReadDocument.mime(bytes) ->
+        text =
+          Keyword.get(opts, :prefix, "") <>
+            "Read did not return file contents because it detected a binary document [#{mime}]. " <>
+            "Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file."
 
-  defp helper_input(bytes, opts) do
-    input = %{
-      "bytes" => Base.encode64(bytes),
-      "autoResizeImages" => Keyword.get(opts, :auto_resize_images, true),
-      "decodeMode" =>
-        if(Keyword.get(opts, :decode_mode, :local) == :local, do: "local", else: "utf8")
-    }
+        {:ok, %{content: [%{type: "text", text: text}], details: %{kind: "text", content: text}}}
 
-    Enum.reduce(
-      [{:model_has_vision, "modelHasVision"}, {:windows_encoding, "windowsEncoding"}],
-      input,
-      fn {option, field}, result ->
-        case Keyword.fetch(opts, option) do
-          {:ok, value} -> Map.put(result, field, value)
-          :error -> result
-        end
-      end
-    )
-  end
+      true ->
+        page_options =
+          opts
+          |> Keyword.take([:prefix, :max_bytes, :model_budget])
+          |> Keyword.put(:source_bytes, byte_size(bytes))
 
-  defp retire(broker, monitor, deadline) do
-    status = broker_call(fn -> PortSession.status(broker) end)
-    closed = broker_call(fn -> PortSession.close(broker) end)
-
-    with {:ok, ^status} <- closed do
-      receive do
-        {:DOWN, ^monitor, :process, ^broker, :normal} ->
-          if completed?(status), do: :ok, else: {:error, :planner_failed}
-
-        {:DOWN, ^monitor, :process, ^broker, _} ->
-          {:error, :planner_failed}
-      after
-        remaining(deadline) -> {:error, :timeout}
-      end
-    else
-      _ -> {:error, :planner_failed}
+        with {:ok, text} <-
+               decode_text(
+                 bytes,
+                 Keyword.get(opts, :decode_mode, :local),
+                 :os.type(),
+                 opts[:windows_encoding]
+               ),
+             do: TextRead.page(text, args, page_options)
     end
   end
 
-  defp completed?(%{
-         phase: :settled,
-         outcome: :completed,
-         cleanup_confirmed: true,
-         exit_status: 0,
-         port_released: true,
-         port: port
-       })
-       when is_port(port),
-       do: Port.info(port) == nil
+  @doc false
+  def decode_text(<<0xFF, 0xFE, _::binary>> = bytes, :local, _, _),
+    do: EncodingRs.decode(bytes, "utf-16le", bom: :strip, max_input_size: @max_file)
 
-  defp completed?(_), do: false
+  def decode_text(<<0xFE, 0xFF, _::binary>> = bytes, :local, _, _),
+    do: EncodingRs.decode(bytes, "utf-16be", bom: :strip, max_input_size: @max_file)
 
-  defp broker_call(callback) do
-    callback.()
-  catch
-    :exit, _ -> {:error, :planner_failed}
+  def decode_text(bytes, :local, {:win32, _}, encoding) do
+    case EncodingRs.decode(bytes, "utf-8",
+           bom: :strip,
+           on_error: :error,
+           max_input_size: @max_file
+         ) do
+      {:error, :malformed_input} when is_nil(encoding) ->
+        {:error, :windows_encoding_unresolved}
+
+      {:error, :malformed_input} ->
+        case EncodingRs.decode(bytes, encoding, bom: :strip, max_input_size: @max_file) do
+          {:error, :unknown_encoding} -> {:ok, String.replace_invalid(bytes)}
+          result -> result
+        end
+
+      result ->
+        result
+    end
   end
 
-  defp render(%{"kind" => "text", "text" => text}, bytes, args, opts) do
-    page_options =
-      opts
-      |> Keyword.take([:prefix, :max_bytes, :model_budget])
-      |> Keyword.put(:source_bytes, byte_size(bytes))
-
-    TextRead.page(text, args, page_options)
-  end
-
-  defp render(%{"kind" => "result", "result" => result}, _bytes, _args, opts) do
-    prefix = Keyword.get(opts, :prefix, "")
-    [first | rest] = result["content"]
-    text = prefix <> first["text"]
-
-    content =
-      [%{type: "text", text: text}] ++
-        Enum.map(rest, fn image ->
-          %{type: "image", data: image["data"], mimeType: image["mimeType"]}
-        end)
-
-    details = %{kind: result["details"]["kind"], content: text}
-
-    details =
-      case result["details"] do
-        %{"mimeType" => mime} -> Map.put(details, :mimeType, mime)
-        _ -> details
-      end
-
-    {:ok, %{content: content, details: details}}
-  end
+  def decode_text(bytes, _, _, _), do: {:ok, String.replace_invalid(bytes)}
 
   defp valid_args?(args) do
     is_map(args) and not is_struct(args) and Map.keys(args) -- ~w(offset cursor limit) == [] and
       Enum.all?(args, fn
-        {"offset", n} -> is_integer(n) and n >= 1 and n <= @safe_integer
-        {"cursor", n} -> is_integer(n) and n >= 0 and n <= @safe_integer
+        {"offset", n} -> is_integer(n) and n in 1..@safe_integer
+        {"cursor", n} -> is_integer(n) and n in 0..@safe_integer
         {"limit", n} -> is_number(n)
       end)
   end
 
-  defp valid_options?(opts) do
-    Keyword.keyword?(opts) and Keyword.keys(opts) -- @options == [] and
-      absolute?(Keyword.get(opts, :node_executable)) and Enum.all?(opts, &valid_option?/1)
+  @doc false
+  def valid_options?(opts) do
+    Keyword.keyword?(opts) and Enum.uniq_by(opts, &elem(&1, 0)) == opts and
+      Enum.all?(opts, &valid_option?/1)
   end
 
-  defp valid_option?({name, path}) when name in [:node_executable, :helper_path],
-    do: absolute?(path)
-
-  defp valid_option?({:observer_pid, pid}), do: is_pid(pid)
   defp valid_option?({:deadline, deadline}), do: is_integer(deadline)
   defp valid_option?({:prefix, prefix}), do: is_binary(prefix) and String.valid?(prefix)
-  defp valid_option?({:max_bytes, n}), do: is_integer(n) and n > 0 and n <= @safe_integer
+  defp valid_option?({:max_bytes, n}), do: is_integer(n) and n in 1..@safe_integer
   defp valid_option?({:model_budget, nil}), do: true
 
   defp valid_option?({:model_budget, %{maxChars: chars, maxContextChars: context} = budget}),
@@ -207,21 +112,7 @@ defmodule Synapsis.Filesystem.ReadContent do
   defp valid_option?({:windows_encoding, encoding}),
     do:
       is_binary(encoding) and String.valid?(encoding) and String.trim(encoding) != "" and
-        not String.contains?(encoding, "\0")
+        not String.contains?(encoding, <<0>>)
 
   defp valid_option?(_), do: false
-
-  defp absolute?(path),
-    do:
-      is_binary(path) and String.valid?(path) and byte_size(path) in 1..4_096 and
-        Path.type(path) == :absolute and not String.contains?(path, "\0")
-
-  defp valid_deadline(deadline) do
-    remaining = remaining(deadline)
-    if remaining > 0 and remaining <= @timeout, do: :ok, else: {:error, :invalid_deadline}
-  end
-
-  defp current(deadline), do: if(now() < deadline, do: :ok, else: {:error, :timeout})
-  defp remaining(deadline), do: max(0, deadline - now())
-  defp now, do: System.monotonic_time(:millisecond)
 end

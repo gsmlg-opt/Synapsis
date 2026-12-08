@@ -359,9 +359,10 @@ defmodule Synapsis.Filesystem.LocalTest do
   end
 
   test "oversized multi-edit results are rejected before any content changes", %{tmp_dir: root} do
-    directory = Path.join(List.duplicate(String.duplicate("d", 199), 7))
-
+    # This POSIX filename occupies 224 bytes on disk and six times that in JSON.
+    directory = String.duplicate(<<1>>, 224)
     paths = for index <- 1..200, do: Path.join(directory, "file-#{index}.txt")
+    assert byte_size(Formata.JSON.encode!(paths)) > 262_144
     for path <- paths, do: put(root, path, "x")
 
     edits = Enum.map(paths, &%{"path" => &1, "old_string" => "x", "new_string" => "y"})

@@ -192,7 +192,6 @@ defmodule Synapsis.Filesystem.AccessFunctionalTest do
   end
 
   test "real source planner edit and write consume the existing scoped lease", %{tmp_dir: root} do
-    node = System.fetch_env!("SYNAPSIS_FILESYSTEM_NODE")
     File.write!(Path.join(root, "edit.txt"), "alpha\nbeta\n")
     deadline = deadline()
 
@@ -200,18 +199,17 @@ defmodule Synapsis.Filesystem.AccessFunctionalTest do
              Local.with_paths(root, ["edit.txt", "write.txt"], [deadline: deadline], fn scope ->
                worker = self()
                lease = Keyword.fetch!(scope, :lease)
-               opts = Keyword.put(scope, :node_executable, node)
 
                assert {:ok, %{details: %{changed: true}}} =
                         Local.edit_text(
                           root,
                           "edit.txt",
                           [%{"oldText" => "beta", "newText" => "gamma"}],
-                          opts
+                          scope
                         )
 
                assert {:ok, %{details: %{changed: true, created: true}}} =
-                        Local.write_text(root, "write.txt", "saved\n", opts)
+                        Local.write_text(root, "write.txt", "saved\n", scope)
 
                assert {:ok, %{worker_pid: ^worker, deadline: ^deadline}} =
                         Access.check(lease, [

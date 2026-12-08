@@ -18,13 +18,10 @@ defmodule Synapsis.Filesystem.Local do
   the caller receives an unknown cleanup outcome. The same guardian retains
   ownership and monitors until actual child exits; that return is not release.
 
-  `edit_text/4` and `write_text/4` apply ordinary source-planned file effects and
-  return source text envelopes after planner retirement and persisted readback.
-  Physical-path admission is shared by participating callers on this BEAM node.
-  Workspace owns integrated content/metadata persistence and publication through
-  the explicit scope chain. Model-tool migration remains pending; these APIs do
-  not introduce a second model tool surface. Direct `list_directory/4` pages use
-  source ls semantics rather than the retained legacy list limits.
+  `edit_text/4` and `write_text/4` plan changes against the captured contents and
+  return receipts after reading back the persisted bytes. Project and Workspace
+  operations share path admission on this BEAM node. Workspace owns metadata
+  persistence and publication. The agent's `ls` tool uses `list_directory/4`.
   """
 
   alias Backplane.AgentRuntime.Codex.PathGuard
@@ -33,7 +30,7 @@ defmodule Synapsis.Filesystem.Local do
   alias Synapsis.Filesystem.ReadContent
   alias Synapsis.Filesystem.SnapshotMatcher
   alias Synapsis.Filesystem.StateFile
-  alias Synapsis.Filesystem.Planner.PortSession
+  alias Synapsis.Filesystem.Planner
 
   @actions ~w(file_read file_write file_edit multi_edit file_delete file_move list_dir grep glob)a
   @max_file 10 * 1_024 * 1_024
@@ -521,10 +518,15 @@ defmodule Synapsis.Filesystem.Local do
     end
   end
 
+  @doc false
+  def render_read_snapshot(deadline, render) when is_function(render, 0),
+    do: bounded([deadline: deadline], render)
+
   @doc "Captures guarded bytes, retires capture, then prepares a source read result."
   def read_file(root, path, args, opts \\ []) do
     with true <-
-           valid_value?("path", path) and read_file_args?(args) and read_file_options?(opts),
+           valid_value?("path", path) and read_file_args?(args) and
+             ReadContent.valid_options?(opts),
          {:ok, deadline} <- read_file_deadline(opts) do
       # This standalone capture deliberately accepts no caller lease. Normal
       # read_binary return follows actual worker/guardian retirement, releasing
@@ -567,54 +569,6 @@ defmodule Synapsis.Filesystem.Local do
         {"optional", optional} -> is_boolean(optional)
       end)
   end
-
-  defp read_file_options?(opts) do
-    Keyword.keyword?(opts) and
-      Keyword.keys(opts) --
-        [
-          :node_executable,
-          :helper_path,
-          :observer_pid,
-          :deadline,
-          :prefix,
-          :max_bytes,
-          :model_budget,
-          :model_has_vision,
-          :auto_resize_images,
-          :decode_mode,
-          :windows_encoding
-        ] == [] and trusted_absolute?(Keyword.get(opts, :node_executable)) and
-      Enum.all?(opts, &read_file_option?/1)
-  end
-
-  defp read_file_option?({name, path}) when name in [:node_executable, :helper_path],
-    do: trusted_absolute?(path)
-
-  defp read_file_option?({:observer_pid, pid}), do: is_pid(pid)
-  defp read_file_option?({:deadline, deadline}), do: is_integer(deadline)
-  defp read_file_option?({:prefix, prefix}), do: is_binary(prefix) and String.valid?(prefix)
-
-  defp read_file_option?({:max_bytes, n}),
-    do: is_integer(n) and n > 0 and n <= 9_007_199_254_740_991
-
-  defp read_file_option?({:model_budget, nil}), do: true
-
-  defp read_file_option?({:model_budget, %{maxChars: chars, maxContextChars: context} = budget}),
-    do:
-      not is_struct(budget) and map_size(budget) == 2 and is_number(chars) and
-        is_number(context) and chars >= 0 and context >= 0
-
-  defp read_file_option?({name, value}) when name in [:model_has_vision, :auto_resize_images],
-    do: is_boolean(value)
-
-  defp read_file_option?({:decode_mode, mode}), do: mode in [:local, :utf8]
-
-  defp read_file_option?({:windows_encoding, encoding}),
-    do:
-      is_binary(encoding) and String.valid?(encoding) and String.trim(encoding) != "" and
-        not String.contains?(encoding, "\0")
-
-  defp read_file_option?(_), do: false
 
   defp read_file_deadline(opts) do
     now = System.monotonic_time(:millisecond)
@@ -741,7 +695,7 @@ defmodule Synapsis.Filesystem.Local do
 
   @doc "Applies one original-snapshot source edit plan to a guarded UTF-8 file."
   def edit_text(root, path, edits, opts \\ []) do
-    with :ok <- planner_options_valid(opts),
+    with :ok <- mutation_options_valid(opts),
          true <- valid_value?("path", path) and source_edits?(edits) do
       display_path = Keyword.get(opts, :display_path, path)
 
@@ -749,11 +703,11 @@ defmodule Synapsis.Filesystem.Local do
         root,
         [path],
         opts,
-        fn context ->
+        fn _context ->
           with {:ok, absolute, relative} <- resolve(root, path),
                {:ok, content, ^relative} <- read(root, path),
                {:ok, plan} <-
-                 source_plan(context, opts, "edit", %{
+                 source_plan("edit", %{
                    "path" => display_path,
                    "content" => content,
                    "edits" => edits
@@ -785,7 +739,7 @@ defmodule Synapsis.Filesystem.Local do
 
   @doc "Writes UTF-8 bytes with source no-op/diff semantics and guarded persisted readback."
   def write_text(root, path, content, opts \\ []) do
-    with :ok <- planner_options_valid(opts),
+    with :ok <- mutation_options_valid(opts),
          true <- valid_value?("path", path) and valid_value?("content", content),
          true <- byte_size(content) <= @max_file do
       display_path = Keyword.get(opts, :display_path, path)
@@ -794,7 +748,7 @@ defmodule Synapsis.Filesystem.Local do
         root,
         [path],
         opts,
-        fn context ->
+        fn _context ->
           with {:ok, absolute, _relative} <- resolve(root, path),
                {:ok, previous} <- existing_binary(root, path) do
             if previous == content and byte_size(content) <= @write_diff_max_bytes do
@@ -806,7 +760,7 @@ defmodule Synapsis.Filesystem.Local do
 
               with :ok <- result_budget(result), do: {:ok, result}
             else
-              with {:ok, receipt} <- write_receipt(context, opts, display_path, content, previous) do
+              with {:ok, receipt} <- write_receipt(display_path, content, previous) do
                 result =
                   text_result(
                     "Successfully wrote #{byte_size(content)} bytes to #{display_path}",
@@ -831,15 +785,8 @@ defmodule Synapsis.Filesystem.Local do
     end
   end
 
-  defp planner_options_valid(opts) do
-    if Keyword.keyword?(opts) and
-         Keyword.keys(opts) --
-           [:node_executable, :helper_path, :observer_pid, :deadline, :lease, :display_path] ==
-           [] and
-         trusted_absolute?(Keyword.get(opts, :node_executable)) and
-         (not Keyword.has_key?(opts, :helper_path) or
-            trusted_absolute?(Keyword.get(opts, :helper_path))) and
-         (not Keyword.has_key?(opts, :observer_pid) or is_pid(Keyword.get(opts, :observer_pid))) and
+  defp mutation_options_valid(opts) do
+    if Keyword.keyword?(opts) and Keyword.keys(opts) -- [:deadline, :lease, :display_path] == [] and
          (not Keyword.has_key?(opts, :display_path) or
             valid_value?("path", Keyword.get(opts, :display_path))),
        do: :ok,
@@ -890,11 +837,11 @@ defmodule Synapsis.Filesystem.Local do
     )
   end
 
-  defp write_receipt(_context, _opts, _path, content, _previous)
+  defp write_receipt(_path, content, _previous)
        when byte_size(content) > @write_diff_max_bytes,
        do: {:ok, %{}}
 
-  defp write_receipt(context, opts, path, content, previous) do
+  defp write_receipt(path, content, previous) do
     input = %{"path" => path, "content" => content, "created" => is_nil(previous)}
 
     input =
@@ -903,92 +850,16 @@ defmodule Synapsis.Filesystem.Local do
          do: Map.put(input, "beforeText", previous),
          else: input
 
-    with {:ok, receipt} <- source_plan(context, opts, "write_diff", input),
+    with {:ok, receipt} <- source_plan("write_diff", input),
          do: {:ok, source_receipt(receipt)}
   end
 
-  defp source_plan(context, opts, operation, input) do
-    helper =
-      Keyword.get_lazy(opts, :helper_path, fn ->
-        Path.join(:code.priv_dir(:synapsis_core), "filesystem_planner/stdio.mjs")
-      end)
-
-    broker_opts = [
-      node_executable: Keyword.fetch!(opts, :node_executable),
-      helper_path: helper,
-      owner_pid: context.guardian,
-      caller_pid: self(),
-      notification: {context.guardian, context.ref}
-    ]
-
-    broker_opts =
-      if Keyword.has_key?(opts, :observer_pid),
-        do: Keyword.put(broker_opts, :observer_pid, Keyword.fetch!(opts, :observer_pid)),
-        else: broker_opts
-
+  defp source_plan(operation, input) do
     with :ok <- operation_current(),
-         {:ok, broker} <- PortSession.start_link(broker_opts) do
-      monitor = Process.monitor(broker)
-      ack_ref = make_ref()
-      send(context.guardian, {context.ref, :planner_register, self(), broker, ack_ref})
-
-      planned =
-        receive do
-          {:planner_registered, ^ack_ref} ->
-            request = %{
-              "protocol" => 1,
-              "id" =>
-                "local:" <> Integer.to_string(System.unique_integer([:positive, :monotonic])),
-              "operation" => operation,
-              "input" => input
-            }
-
-            PortSession.plan(broker, request, context.deadline)
-        after
-          remaining(context.deadline) -> {:error, :timeout}
-        end
-
-      # A result frame cannot authorize a write until the actual Port is closed
-      # and the broker has normally retired. The guardian independently observes
-      # settlement and DOWN for every registered broker.
-      retired = retire_planner(broker, monitor, context.deadline)
-
-      with {:ok, envelope} <- planned,
-           :ok <- retired,
-           :ok <- operation_current() do
-        {:ok, envelope["result"]}
-      end
-    end
+         {:ok, plan} <- Planner.plan(operation, input),
+         :ok <- operation_current(),
+         do: {:ok, plan}
   end
-
-  defp retire_planner(broker, monitor, deadline) do
-    status = PortSession.status(broker)
-
-    with {:ok, ^status} <- PortSession.close(broker) do
-      receive do
-        {:DOWN, ^monitor, :process, ^broker, :normal} ->
-          if planner_completed?(status), do: :ok, else: {:error, :planner_failed}
-
-        {:DOWN, ^monitor, :process, ^broker, _} ->
-          {:error, :planner_failed}
-      after
-        remaining(deadline) -> {:error, :timeout}
-      end
-    end
-  end
-
-  defp planner_completed?(%{
-         phase: :settled,
-         outcome: :completed,
-         cleanup_confirmed: true,
-         exit_status: 0,
-         port_released: true,
-         port: port
-       })
-       when is_port(port),
-       do: Port.info(port) == nil
-
-  defp planner_completed?(_), do: false
 
   @doc "Searches full guarded file content without exposing an unbounded reader."
   def search_file(root, path, pattern, opts \\ []) do
@@ -2093,7 +1964,7 @@ defmodule Synapsis.Filesystem.Local do
 
   defp scope_context(lease, opts) do
     # Access validates the opaque lease and actual sender before process-local
-    # context can supply planner/progress channels. It never authorizes a bypass.
+    # context can supply the mutation progress channel. It never authorizes a bypass.
     with {:ok, %{owner_pid: guardian, worker_pid: worker, deadline: deadline}} <-
            Access.check(lease, []),
          true <- worker == self() and Keyword.get(opts, :deadline) == deadline,
@@ -2677,7 +2548,6 @@ defmodule Synapsis.Filesystem.Local do
         result: nil,
         result_received: false,
         mutation: mutation,
-        brokers: %{},
         worker_down: false,
         worker_reason: nil,
         access_server: access_server,
@@ -2693,7 +2563,9 @@ defmodule Synapsis.Filesystem.Local do
           # Returning unknown does not retire or transfer this operation. Keep
           # the existing guardian alive with its links/monitors until all actual
           # exits arrive, even when file IO delays the worker's pending kill.
-          await_forced_retirement(worker, monitor, owner_monitor, result_ref, pending)
+          receive do
+            {:DOWN, ^monitor, :process, ^worker, _} -> :ok
+          end
 
         :owner_gone ->
           :ok
@@ -2713,17 +2585,6 @@ defmodule Synapsis.Filesystem.Local do
 
       :pending ->
         receive do
-          {^ref, :planner_register, ^worker, broker, ack_ref} when is_pid(broker) ->
-            # Register and monitor before ACK permits the dormant broker to open
-            # an OS process. Only this worker and this operation ref are admitted.
-            state = register_planner(state, broker)
-            send(worker, {:planner_registered, ack_ref})
-            await(worker, monitor, owner_monitor, ref, deadline, state)
-
-          {^ref, :planner_settled, broker, status} ->
-            state = planner_settled(state, broker, status)
-            await(worker, monitor, owner_monitor, ref, deadline, state)
-
           {^ref, :completed_file, file} ->
             state = %{state | mutation: completed_file(state.mutation, file)}
             await(worker, monitor, owner_monitor, ref, deadline, state)
@@ -2757,10 +2618,6 @@ defmodule Synapsis.Filesystem.Local do
             # this generation's work; recovery requires an explicit service restart.
             cleanup(worker, monitor, owner_monitor, ref, deadline, state, :unavailable)
 
-          {:DOWN, broker_monitor, :process, broker, reason} ->
-            state = planner_down(state, broker, broker_monitor, reason)
-            await(worker, monitor, owner_monitor, ref, deadline, state)
-
           {:EXIT, ^worker, _} ->
             await(worker, monitor, owner_monitor, ref, deadline, state)
         after
@@ -2770,45 +2627,8 @@ defmodule Synapsis.Filesystem.Local do
     end
   end
 
-  defp register_planner(state, broker) do
-    if Map.has_key?(state.brokers, broker) do
-      state
-    else
-      entry = %{monitor: Process.monitor(broker), status: nil, down: false, reason: nil}
-      %{state | brokers: Map.put(state.brokers, broker, entry)}
-    end
-  end
-
-  defp planner_settled(state, broker, status) do
-    case Map.fetch(state.brokers, broker) do
-      {:ok, entry} ->
-        %{state | brokers: Map.put(state.brokers, broker, %{entry | status: status})}
-
-      :error ->
-        state
-    end
-  end
-
-  defp planner_down(state, broker, monitor, reason) do
-    case Map.fetch(state.brokers, broker) do
-      {:ok, %{monitor: ^monitor} = entry} ->
-        %{state | brokers: Map.put(state.brokers, broker, %{entry | down: true, reason: reason})}
-
-      _ ->
-        state
-    end
-  end
-
-  defp retired?(state),
-    do: state.worker_down and Enum.all?(state.brokers, fn {_pid, entry} -> entry.down end)
-
   defp finished(state) do
-    if retired?(state) do
-      clean =
-        Enum.all?(state.brokers, fn {_pid, entry} ->
-          entry.reason == :normal and planner_completed?(entry.status)
-        end)
-
+    if state.worker_down do
       result =
         cond do
           is_pid(state.access_server) and not Process.alive?(state.access_server) ->
@@ -2817,7 +2637,7 @@ defmodule Synapsis.Filesystem.Local do
             # result from a generation whose admission authority has disappeared.
             interrupted(:unavailable, state.mutation)
 
-          clean and state.worker_reason == :normal and state.result_received ->
+          state.worker_reason == :normal and state.result_received ->
             state.result
 
           true ->
@@ -2837,20 +2657,10 @@ defmodule Synapsis.Filesystem.Local do
   end
 
   defp cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason) do
-    if retired?(state) do
+    if state.worker_down do
       cleanup_result(reason, state.mutation)
     else
       receive do
-        {^ref, :planner_register, ^worker, broker, _ack_ref} when is_pid(broker) ->
-          # Registration may already be queued when the worker is stopped. Track
-          # its broker too; caller loss makes the broker cancel and retire.
-          state = register_planner(state, broker)
-          cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason)
-
-        {^ref, :planner_settled, broker, status} ->
-          state = planner_settled(state, broker, status)
-          cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason)
-
         {^ref, :completed_file, file} ->
           state = %{state | mutation: completed_file(state.mutation, file)}
           cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason)
@@ -2869,76 +2679,13 @@ defmodule Synapsis.Filesystem.Local do
         {:DOWN, ^owner_monitor, :process, _, _} ->
           cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, :owner_gone)
 
-        {:DOWN, broker_monitor, :process, broker, broker_reason} ->
-          state = planner_down(state, broker, broker_monitor, broker_reason)
-          cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason)
-
         {:EXIT, ^worker, _} ->
           cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason)
       after
         remaining(deadline) ->
-          # The broker normally retires itself after finite observed cleanup.
-          # At the shared grace boundary request kill for remaining children and
-          # return explicit unknown cleanup to the caller. Actual DOWN may be
-          # delayed by IO; the existing guardian retains ownership asynchronously.
-          unless state.worker_down, do: Process.exit(worker, :kill)
-
-          Enum.each(state.brokers, fn {broker, entry} ->
-            unless entry.down, do: Process.exit(broker, :kill)
-          end)
-
+          # The kill can be delayed in file IO. The guardian still owns the lease
+          # and waits for the real worker exit after reporting unknown cleanup.
           {:cleanup_pending, state, reason}
-      end
-    end
-  end
-
-  defp await_forced_retirement(worker, monitor, owner_monitor, ref, state) do
-    if retired?(state) do
-      :ok
-    else
-      receive do
-        {^ref, :planner_register, ^worker, broker, _ack_ref} when is_pid(broker) ->
-          # A registration sent before the worker's kill can still be queued.
-          # Monitor before stopping this dormant broker and never ACK new work.
-          state = register_planner(state, broker)
-          Process.exit(broker, :kill)
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {:DOWN, ^monitor, :process, ^worker, worker_reason} ->
-          state = %{state | worker_down: true, worker_reason: worker_reason}
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {:DOWN, ^owner_monitor, :process, _, _} ->
-          # Caller loss does not release children whose exits remain unobserved.
-          unless state.worker_down, do: Process.exit(worker, :kill)
-
-          Enum.each(state.brokers, fn {broker, entry} ->
-            unless entry.down, do: Process.exit(broker, :kill)
-          end)
-
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {:DOWN, broker_monitor, :process, broker, broker_reason} ->
-          state = planner_down(state, broker, broker_monitor, broker_reason)
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {^ref, :completed_file, file} ->
-          state = %{state | mutation: completed_file(state.mutation, file)}
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {^ref, :mutation_admitted, mutation, initial?} ->
-          state = %{state | mutation: admitted_mutation(state.mutation, mutation, initial?)}
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {^ref, :planner_settled, broker, status} ->
-          state = planner_settled(state, broker, status)
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {^ref, _late_result} ->
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
-
-        {:EXIT, ^worker, _} ->
-          await_forced_retirement(worker, monitor, owner_monitor, ref, state)
       end
     end
   end

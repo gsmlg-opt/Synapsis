@@ -450,9 +450,7 @@ defmodule Synapsis.Agent.Tools.Filesystem do
           Keyword.put(context.execution_options, :prefix, record.source_prefix)
 
         action when action in [:write, :edit] ->
-          context.execution_options
-          |> Keyword.take([:node_executable])
-          |> Keyword.put(:display_path, record.source_path)
+          [display_path: record.source_path]
 
         :ls ->
           Keyword.take(context.execution_options, [:model_budget])
@@ -531,13 +529,9 @@ defmodule Synapsis.Agent.Tools.Filesystem do
   defp execution_options?(options) do
     Keyword.keyword?(options) and
       length(Keyword.keys(options)) == length(Enum.uniq(Keyword.keys(options))) and
-      Keyword.keys(options) --
-        [:node_executable, :model_budget, :model_has_vision, :auto_resize_images] == [] and
-      absolute_path?(Keyword.get(options, :node_executable)) and
       Enum.all?(options, &execution_option?/1)
   end
 
-  defp execution_option?({:node_executable, path}), do: absolute_path?(path)
   defp execution_option?({:model_budget, nil}), do: true
 
   defp execution_option?({:model_budget, %{maxChars: chars, maxContextChars: context} = budget}),

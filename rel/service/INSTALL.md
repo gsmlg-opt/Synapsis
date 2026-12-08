@@ -35,11 +35,11 @@ official Node also uses the C++ and GCC runtime libraries. On NixOS, expose
 all of these libraries through `nix-ld` or an equivalent explicit library
 path before starting the release.
 
-The release packages its filesystem Node executable and complete upstream
-license under `releases/<version>/filesystem-node/`. Its `env.sh` selects that
-version's absolute executable path after extraction, including when the release
-directory moves. No Node installation or PATH lookup is needed for these file
-helpers. An explicitly configured `SYNAPSIS_FILESYSTEM_NODE` takes precedence.
+The agent's `read`, `write`, `edit` and `ls` tools run in Elixir. Other
+features, including session history and web fetch, use the Node executable
+packaged under `releases/<version>/filesystem-node/` with its upstream license.
+The release selects that executable relative to its installation directory.
+An explicitly configured `SYNAPSIS_FILESYSTEM_NODE` takes precedence.
 This runtime does not supply every browser, media codec or platform dependency.
 
 For source builds, set `SYNAPSIS_FILESYSTEM_RUNTIME_ROOT` to the root of the

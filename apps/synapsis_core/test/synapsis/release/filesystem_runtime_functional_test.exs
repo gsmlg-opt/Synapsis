@@ -2,18 +2,10 @@ defmodule Synapsis.Release.FilesystemRuntimeFunctionalTest do
   use ExUnit.Case, async: false
   @moduletag :functional
 
-  alias Synapsis.Filesystem.Planner.PortSession
-
   @moduletag :tmp_dir
   @repository Path.expand("../../../../..", __DIR__)
-  @fixture Path.join(
-             @repository,
-             "apps/synapsis_agent/test/fixtures/openclaw/488631c/edit-plans.json"
-           )
-  @fixture_sha256 "a8336d1ff91930d238e08569fc1fb5ed23f6a542cf6dd90d9a758be1f6f604f0"
   @node_sha256 "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb"
   @license_sha256 "5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace"
-  @reference_commit "488631c18fae7cc541ba8fc8beff6cbb0438787b"
   @runtime %{
     "node" => "24.22.1",
     "v8" => "13.6.233.17-node.58",
@@ -23,7 +15,6 @@ defmodule Synapsis.Release.FilesystemRuntimeFunctionalTest do
     "platform" => "linux",
     "arch" => "x64"
   }
-  @ordinary_ids ~w(original-snapshot reversed-request unicode-utf16 identical-noop normalized-noop bom-crlf line-ending-style fuzzy-preserves-untouched write-create write-overwrite)
 
   setup_all do
     Code.require_file(Path.join(@repository, "rel/filesystem_runtime.exs"))
@@ -32,14 +23,7 @@ defmodule Synapsis.Release.FilesystemRuntimeFunctionalTest do
     assert sha256(File.read!(Path.join(source, "bin/node"))) == @node_sha256
     assert sha256(File.read!(Path.join(source, "LICENSE"))) == @license_sha256
 
-    bytes = File.read!(@fixture)
-    assert sha256(bytes) == @fixture_sha256
-    fixture = Formata.JSON.decode!(bytes)
-    assert fixture["reference"]["commit"] == @reference_commit
-    assert Enum.map(fixture["cases"], & &1["id"]) == @ordinary_ids
-
-    on_exit(fn -> assert File.read!(@fixture) == bytes end)
-    {:ok, source: source, fixture: fixture}
+    {:ok, source: source}
   end
 
   setup %{tmp_dir: root} do
@@ -108,62 +92,6 @@ defmodule Synapsis.Release.FilesystemRuntimeFunctionalTest do
     output = collect(port, [], System.monotonic_time(:millisecond) + 5_000)
     assert Formata.JSON.decode!(output) == Map.put(@runtime, "execPath", ctx.node)
     assert Port.info(port) == nil
-  end
-
-  test "relocated real runtime executes all ten fixed source plans and normally retires", ctx do
-    for row <- ctx.fixture["cases"] do
-      assert {:ok, broker} =
-               PortSession.start_link(
-                 owner_pid: self(),
-                 caller_pid: self(),
-                 node_executable: ctx.node,
-                 helper_path:
-                   Path.join(:code.priv_dir(:synapsis_core), "filesystem_planner/stdio.mjs")
-               )
-
-      assert %{phase: :dormant, os_pid: nil} = PortSession.status(broker)
-
-      request = %{
-        "protocol" => 1,
-        "id" => "batch225:" <> row["id"],
-        "operation" => if(row["kind"] == "edit", do: "edit", else: "write_diff"),
-        "input" => row["input"]
-      }
-
-      expected = %{
-        "protocol" => 1,
-        "id" => request["id"],
-        "result" => row["result"],
-        "runtime" => @runtime,
-        "referenceCommit" => @reference_commit,
-        "diffVersion" => "9.0.0"
-      }
-
-      deadline = System.monotonic_time(:millisecond) + 5_000
-      assert {:ok, actual} = PortSession.plan(broker, request, deadline)
-      assert actual == expected, row["id"]
-
-      status = PortSession.status(broker)
-
-      assert %{
-               phase: :settled,
-               outcome: :completed,
-               cleanup_confirmed: true,
-               exit_status: 0,
-               port_released: true,
-               os_pid: os_pid,
-               port: port
-             } = status
-
-      assert is_integer(os_pid) and os_pid > 0
-      assert is_port(port)
-      assert Port.info(port) == nil
-      refute File.exists?("/proc/#{os_pid}")
-      monitor = Process.monitor(broker)
-      assert {:ok, ^status} = PortSession.close(broker)
-      assert_receive {:DOWN, ^monitor, :process, ^broker, :normal}, 1_000
-      refute Process.alive?(broker)
-    end
   end
 
   defp collect(port, chunks, deadline) do
