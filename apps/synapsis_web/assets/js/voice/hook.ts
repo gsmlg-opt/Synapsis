@@ -84,7 +84,8 @@ function mount(root: HTMLElement) {
         'The session recovery check timed out. Start a call to try again.',
       invalid_openai_live_provider: 'Choose an OpenAI provider at api.openai.com.',
       missing_api_key: 'Set an API key on the selected OpenAI provider.',
-      live_setup_rejected: 'OpenAI Live rejected the session. Check the model, voice and provider access.',
+      live_setup_rejected:
+        'OpenAI Live rejected the session. Check the model, voice and provider access.',
       live_command_rejected: 'OpenAI Live rejected a call control.',
       live_finalization_unconfirmed: 'The call ended before OpenAI Live confirmed its final usage.',
       realtime_protocol_error: 'The Realtime service rejected a voice request.',

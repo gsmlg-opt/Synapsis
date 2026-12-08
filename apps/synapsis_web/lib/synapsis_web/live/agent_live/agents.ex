@@ -2249,9 +2249,10 @@ defmodule SynapsisWeb.AgentLive.Agents do
     api = Map.get(attrs, "voice_api", agent.voice_api)
 
     attrs =
-      if replacement && api != agent.voice_api && agent.voice not in AgentConfig.valid_voices(api),
-        do: Map.put(attrs, "voice", replacement),
-        else: attrs
+      if replacement && api != agent.voice_api &&
+           agent.voice not in AgentConfig.valid_voices(api),
+         do: Map.put(attrs, "voice", replacement),
+         else: attrs
 
     attrs =
       attrs
