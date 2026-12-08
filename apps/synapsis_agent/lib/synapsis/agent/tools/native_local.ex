@@ -46,6 +46,7 @@ defmodule Synapsis.Agent.Tools.NativeLocal do
           case Command.new(%{
                  adapter: LocalCommand,
                  server: server,
+                 # TODO(upstream): gsmlg-opt/backplane#203 — inherit host env for full-access commands.
                  allowed_environment: %{},
                  job_limit: 16,
                  output_limit: 262_144,
