@@ -599,7 +599,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
     scope = Map.take(identity, [:run_id, :incarnation, :catalog_revision])
 
     with {:ok, agent} <- domain_agent(context, names),
-         {:ok, files} <- filesystem_descriptors(context, scope, names, agent),
+         {:ok, files} <- filesystem_descriptors(context, scope, names, agent, raw),
          {:ok, semantic} <- semantic_descriptors(context, scope, names, agent),
          {:ok, questions} <- question_descriptors(context, scope, names, raw),
          {:ok, session} <- session_descriptors(context, scope, names),
@@ -807,11 +807,11 @@ defmodule Synapsis.Agent.Tools.Profiles do
       else: {:ok, []}
   end
 
-  defp filesystem_descriptors(context, scope, names, agent) do
+  defp filesystem_descriptors(context, scope, names, agent, permission) do
     if Enum.any?(names, &(&1 in @filesystem)) do
       Filesystem.descriptors(
         Map.merge(scope, %{
-          root: context[:project_path],
+          root: filesystem_root(context, permission),
           workspace: %{role: :session, agent_id: agent.name, session_id: context.session.id},
           path_environment: get_in(context, [:tool_filesystem, :path_environment]),
           prepared_target_resolver:
@@ -823,6 +823,22 @@ defmodule Synapsis.Agent.Tools.Profiles do
       {:ok, []}
     end
   end
+
+  defp filesystem_root(
+         %{tool_primary?: true, project_path: project},
+         %{
+           allow_read: :allow,
+           allow_write: :allow,
+           allow_execute: :allow,
+           allow_destructive: :allow,
+           tool_overrides: overrides
+         }
+       )
+       when is_binary(project) and map_size(overrides) == 0 do
+    project |> Path.split() |> List.first()
+  end
+
+  defp filesystem_root(context, _permission), do: context[:project_path]
 
   defp semantic_descriptors(context, scope, names, agent) do
     if Enum.any?(names, &(&1 in @semantic)) do

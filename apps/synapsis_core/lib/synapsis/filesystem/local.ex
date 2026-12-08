@@ -149,6 +149,7 @@ defmodule Synapsis.Filesystem.Local do
           with {:ok, lease} <-
                  Access.reserve(context.guardian, context.deadline, context.access_server),
                {:ok, canonical_root, _} <- resolve(root, root) do
+            project_alias = project_alias(root, path_environment.cwd)
             probes = literal_target_probes(source_path, path_environment.cwd)
             sources = if probes == [], do: [source_path], else: [source_path, "./" <> source_path]
 
@@ -165,13 +166,20 @@ defmodule Synapsis.Filesystem.Local do
 
                    [absolute | variants]
                  end))
-              |> Enum.map(&preparation_key(root, canonical_root, &1))
+              |> Enum.map(
+                &preparation_key(root, canonical_root, physical_project_path(&1, project_alias))
+              )
               |> Enum.uniq()
               |> Enum.sort()
 
             with :ok <- Access.acquire(lease, keys) do
               context =
-                Map.merge(context, %{lease: lease, root: root, canonical_root: canonical_root})
+                Map.merge(context, %{
+                  lease: lease,
+                  root: root,
+                  canonical_root: canonical_root,
+                  project_alias: project_alias
+                })
 
               Process.put({__MODULE__, :scope}, context)
 
@@ -208,6 +216,24 @@ defmodule Synapsis.Filesystem.Local do
   end
 
   defp preparation_environment?(_), do: false
+
+  # PathGuard canonicalizes a trusted project root. Keep that identity when a
+  # host-wide session uses the project as its cwd and authorizes from "/".
+  defp project_alias("/", cwd) do
+    case PathGuard.authorize(cwd, cwd) do
+      {:ok, physical} when physical != cwd -> {cwd, physical}
+      _ -> nil
+    end
+  end
+
+  defp project_alias(_root, _cwd), do: nil
+
+  defp physical_project_path(path, {path, physical}), do: physical
+
+  defp physical_project_path(path, {project, physical}),
+    do: String.replace_prefix(path, project <> "/", String.trim_trailing(physical, "/") <> "/")
+
+  defp physical_project_path(path, nil), do: path
 
   defp preparation_key(root, canonical_root, absolute) do
     absolute = Path.expand(absolute)
@@ -340,6 +366,7 @@ defmodule Synapsis.Filesystem.Local do
   end
 
   defp preparation_resolve(root, path, context) do
+    path = physical_project_path(path, context.project_alias)
     key = preparation_key(context.root, context.canonical_root, path)
 
     with :ok <- check_targets(context, [%{absolute: key}]),

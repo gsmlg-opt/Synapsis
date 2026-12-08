@@ -17,7 +17,7 @@ Storage follows [ADR-006](../decisions/ADR-006-in-process-sessions-and-concord-s
 
 1. **Broadcast live, snapshot after.** PubSub deltas come from process state; durable snapshots follow at the turn boundary. On crash recovery, rehydrate from the last turn and wait for input — never auto-rerun.
 2. **Use UUIDs for IDs.**
-3. **Resolve tool paths against the project root** and reject traversal.
+3. **Validate paths against the tool's host-provided scope** and reject traversal. For the primary session's full-access file tools, resolve relative paths from the project directory and allow absolute host paths. Restricted sessions and managed children use the project root.
 4. **Implement `terminate/2` in processes that hold resources.**
 5. **Use structured logging:** `Logger.info("session_started", session_id: id)`.
 6. **Test provider HTTP with `Gaoxy.Test`.** Never hit real APIs in tests.

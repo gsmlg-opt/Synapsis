@@ -4,6 +4,7 @@ defmodule Synapsis.Agent.Tools.FilesystemFactoryFunctionalTest do
 
   alias Backplane.AgentRuntime.ToolCatalog
   alias Synapsis.Agent.Tools.{DisplayCatalog, Filesystem, Profiles}
+  alias Synapsis.Filesystem.Local
   alias Synapsis.Session.Store
 
   @moduletag :tmp_dir
@@ -52,24 +53,20 @@ defmodule Synapsis.Agent.Tools.FilesystemFactoryFunctionalTest do
     end
   end
 
-  test "Profiles keeps the captured filesystem context for the exact selected subset", %{
+  test "Profiles grants host paths only to the full-access primary session", %{
     tmp_dir: root
   } do
     Store.ensure_started()
     session_id = Ecto.UUID.generate()
     on_exit(fn -> Store.delete_session(session_id) end)
 
-    assert :ok =
-             Store.put_value(session_id, "permission", %Synapsis.SessionPermission{
-               session_id: session_id,
-               tool_contract_version: 1,
-               allow_read: :allow,
-               allow_write: :allow,
-               allow_execute: :allow,
-               allow_destructive: :allow
-             })
-
-    captured = trusted_context(root)
+    project = Path.join(root, "project")
+    home = Path.join(root, "home")
+    File.mkdir!(project)
+    File.mkdir!(home)
+    home_file = Path.join(home, "document")
+    File.write!(home_file, "outside the project")
+    captured = put_in(trusted_context(project), [:path_environment, :os_home], home)
     selected = ~w(synapsis::edit synapsis::read)
 
     identity = %{
@@ -95,7 +92,7 @@ defmodule Synapsis.Agent.Tools.FilesystemFactoryFunctionalTest do
     context = %{
       session: %{id: session_id, config: %{"subagents" => false}},
       agent: agent,
-      project_path: root,
+      project_path: project,
       tool_filesystem:
         Map.take(captured, [:path_environment, :prepared_target_resolver, :execution_options])
     }
@@ -108,14 +105,41 @@ defmodule Synapsis.Agent.Tools.FilesystemFactoryFunctionalTest do
       tool_revisions: Map.new(selected, &{&1, 1})
     }
 
-    assert {:ok, %{bundle: bundle}} = Profiles.build(context, identity, [], ceiling)
-    assert Enum.sort(Map.keys(bundle.registry.tools)) == Enum.sort(selected)
+    full_access = %Synapsis.SessionPermission{session_id: session_id, tool_contract_version: 1}
 
-    for name <- selected do
-      descriptor = bundle.registry.tools[name]
-      assert descriptor.backend == Filesystem
-      assert descriptor.schema == source_metadata(name)["parameters"]
-      assert descriptor.backend_context === %{captured | workspace: workspace}
+    for {primary?, permission, expected_root} <- [
+          {true, full_access, "/"},
+          {false, full_access, project},
+          {true, %{full_access | allow_destructive: :deny}, project},
+          {true, %{full_access | tool_overrides: %{"synapsis::edit" => "deny"}}, project}
+        ] do
+      assert :ok = Store.put_value(session_id, "permission", permission)
+
+      assert {:ok, %{bundle: bundle}} =
+               Profiles.build(Map.put(context, :tool_primary?, primary?), identity, [], ceiling)
+
+      assert Enum.sort(Map.keys(bundle.registry.tools)) == Enum.sort(selected)
+
+      for name <- selected do
+        descriptor = bundle.registry.tools[name]
+        assert descriptor.backend == Filesystem
+        assert descriptor.schema == source_metadata(name)["parameters"]
+
+        assert descriptor.backend_context === %{
+                 captured
+                 | workspace: workspace,
+                   root: expected_root
+               }
+      end
+
+      access = bundle.registry.tools["synapsis::read"].backend_context
+      result = Local.prepare_target(access.root, "~/document", :read, access.path_environment)
+
+      if expected_root == "/" do
+        assert {:ok, %{absolute_path: ^home_file}} = result
+      else
+        assert {:error, :unsafe_path} = result
+      end
     end
   end
 

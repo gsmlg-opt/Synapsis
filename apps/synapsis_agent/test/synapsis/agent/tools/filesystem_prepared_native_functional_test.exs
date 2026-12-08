@@ -272,6 +272,40 @@ defmodule Synapsis.Agent.Tools.FilesystemPreparedNativeFunctionalTest do
     finish(fixture, provider)
   end
 
+  test "full access reads relative and absolute paths through the trusted project alias", %{
+    tmp_dir: root
+  } do
+    project = Path.join(root, "project")
+    project_alias = Path.join(root, "project-alias")
+    File.mkdir!(project)
+    File.ln_s!(project, project_alias)
+    absolute = Path.join(project, "note.txt")
+    File.write!(absolute, "project content\n")
+    fixture = open_fixture(project_alias, filesystem_root: "/")
+
+    relative = %{"path" => "note.txt"}
+    aliased = %{"path" => Path.join(project_alias, "note.txt")}
+
+    begin_calls(fixture, [
+      {"relative", "synapsis::read", relative},
+      {"aliased", "synapsis::read", aliased}
+    ])
+
+    first = admit(fixture, "synapsis::read", relative, relative)
+    second = admit(fixture, "synapsis::read", aliased, aliased)
+    {request, provider} = next_request()
+    target = {:local, absolute, Path.relative_to(absolute, "/")}
+
+    for {id, invocation, args} <- [{"relative", first, relative}, {"aliased", second, aliased}] do
+      assert result(request, id) == text_result("project content\n")
+      record = assert_record(fixture, invocation, target, args)
+      assert record.public_path == args["path"]
+      assert record.requested_absolute == aliased["path"]
+    end
+
+    finish(fixture, provider)
+  end
+
   test "successful basename fallback stays pinned when exact spelling appears after preparation",
        %{tmp_dir: root} do
     selected = Path.join(root, "Sam’s.txt")
@@ -465,7 +499,7 @@ defmodule Synapsis.Agent.Tools.FilesystemPreparedNativeFunctionalTest do
     }
 
     context = %{
-      root: root,
+      root: Keyword.get(opts, :filesystem_root, root),
       run_id: identity.run_id,
       incarnation: 1,
       catalog_revision: 1,

@@ -60,13 +60,15 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
     assert tool_parts(harness.session.id) == []
   end
 
-  for namespace <- [:local, :workspace] do
+  for namespace <- [:local, :external, :workspace] do
     @namespace namespace
 
     test "#{namespace} canonical filesystem success crosses Worker, provider, Parts and Concord",
          ctx do
-      harness = setup_harness(ctx.tmp_dir)
-      {physical, public} = target_directory(@namespace, ctx, harness)
+      project_root = Path.join(ctx.tmp_dir, "agent-workspace")
+      File.mkdir_p!(project_root)
+      harness = setup_harness(project_root)
+      {physical, public} = target_directory(@namespace, ctx, harness, project_root)
       seed(physical)
       calls = calls(public)
       expected = expected_results(public)
@@ -110,7 +112,7 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
         context = descriptor.backend_context
         assert descriptor.backend == Filesystem
         assert descriptor.tool_revision == 1
-        assert context.root == ctx.tmp_dir
+        assert context.root == hd(Path.split(project_root))
         assert context.run_id == runtime.run_id
         assert context.incarnation == runtime.incarnation
         assert context.catalog_revision == runtime.catalog.revision
@@ -122,7 +124,7 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
                }
 
         assert context.path_environment == %{
-                 cwd: ctx.tmp_dir,
+                 cwd: project_root,
                  os_home: System.user_home(),
                  platform: platform(),
                  workspace_root: ctx.workspace_root
@@ -234,9 +236,15 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
     harness
   end
 
-  defp target_directory(:local, ctx, _harness), do: {Path.join(ctx.tmp_dir, "files"), "files"}
+  defp target_directory(:local, _ctx, _harness, project_root),
+    do: {Path.join(project_root, "files"), "files"}
 
-  defp target_directory(:workspace, ctx, harness) do
+  defp target_directory(:external, ctx, _harness, _project_root) do
+    path = Path.join(ctx.tmp_dir, "company-projects")
+    {path, path}
+  end
+
+  defp target_directory(:workspace, ctx, harness, _project_root) do
     logical = "agents/#{harness.agent_name}/sessions/#{harness.session.id}/files"
     {Path.join(ctx.workspace_root, logical), "@synapsis/" <> logical}
   end
@@ -264,7 +272,7 @@ defmodule Synapsis.Session.NativeFilesystemFactoryFunctionalTest do
     }
 
     prepared_edit = %{"path" => public <> "/edit.txt", "edits" => @edits}
-    ls = %{"path" => public <> "/listing"}
+    ls = %{"path" => public <> "/listing", "after" => "", "limit" => 100}
 
     [
       {"fs-lines", "synapsis::read", lines, lines},

@@ -60,7 +60,7 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
     {first_root, root_http} = request(:root)
     runtime = runtime(harness.session.id)
     root_scope = scope(runtime.root, runtime.binding)
-    assert_catalog(first_root, root_scope, harness, root)
+    assert_catalog(first_root, root_scope, harness, root, "/")
     assert_fresh(runtime.adapter, root_scope)
     respond(root_http, Enum.at(@root_calls, 0))
 
@@ -77,7 +77,7 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
     assert child.incarnation == 1
     assert child.run_id == child_scope.run_id
     assert child.request.options["fork_turns"] == "none"
-    assert_catalog(child_first, child_scope, harness, root)
+    assert_catalog(child_first, child_scope, harness, root, root)
     assert_distinct_scope(root_scope, child_scope)
     assert_fresh(runtime.adapter, child_scope)
     owners = :sys.get_state(runtime.adapter).child_sessions
@@ -116,7 +116,7 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
     assert replacement.name == @child_name
     assert replacement.incarnation == 2
     assert replacement.run_id == followup_scope.run_id
-    assert_catalog(followup_first, followup_scope, harness, root)
+    assert_catalog(followup_first, followup_scope, harness, root, root)
     assert_distinct_scope(child_scope, followup_scope)
     assert_distinct_scope(root_scope, followup_scope)
     assert_fresh(runtime.adapter, followup_scope)
@@ -306,7 +306,7 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
     }
   end
 
-  defp assert_catalog(wire, scope, harness, root) do
+  defp assert_catalog(wire, scope, harness, project, filesystem_root) do
     assert wire["model"] == "gpt-4o"
     assert scope.catalog.revision == 1
 
@@ -323,7 +323,7 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
       context = descriptor.backend_context
       assert descriptor.backend == Filesystem
       assert descriptor.tool_revision == 1
-      assert context.root == root
+      assert context.root == filesystem_root
       assert context.run_id == scope.run_id
       assert context.incarnation == scope.incarnation
       assert context.catalog_revision == scope.catalog.revision
@@ -334,7 +334,7 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
                session_id: harness.session.id
              }
 
-      assert context.path_environment.cwd == root
+      assert context.path_environment.cwd == project
       assert context.prepared_target_resolver == scope.callbacks.fetch
       refute Keyword.has_key?(context.execution_options, :node_executable)
       assert context.execution_options[:model_has_vision] == true
@@ -443,7 +443,8 @@ defmodule Synapsis.Session.NativeManagedChildFilesystemFunctionalTest do
       assert record.public_path == path
       assert record.source_path == path
       assert record.requested_absolute == absolute
-      assert record.target == {:local, absolute, path}
+      filesystem_root = scope.catalog.registry.tools[name].backend_context.root
+      assert record.target == {:local, absolute, Path.relative_to(absolute, filesystem_root)}
       assert record.source_prefix == ""
 
       verb =

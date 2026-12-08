@@ -73,7 +73,8 @@ defmodule Synapsis.Session.NativeFilesystemImageFunctionalTest do
       descriptor = initial.catalog.registry.tools[@read]
       assert descriptor.backend == Filesystem
       assert descriptor.tool_revision == 1
-      assert descriptor.backend_context.root == ctx.tmp_dir
+      assert descriptor.backend_context.root == "/"
+      assert descriptor.backend_context.path_environment.cwd == ctx.tmp_dir
       assert descriptor.backend_context.run_id == initial.run_id
       assert descriptor.backend_context.incarnation == initial.binding.run_incarnation
       assert descriptor.backend_context.catalog_revision == initial.catalog.revision
@@ -103,7 +104,7 @@ defmodule Synapsis.Session.NativeFilesystemImageFunctionalTest do
       assert executed.result_contract == @contract
       assert executed.run_id == initial.run_id
       assert executed.incarnation == initial.binding.run_incarnation
-      assert executed.backend_context.root == ctx.tmp_dir
+      assert executed.backend_context.root == descriptor.backend_context.root
 
       assert [ctx.expected] ==
                for(
@@ -348,7 +349,11 @@ defmodule Synapsis.Session.NativeFilesystemImageFunctionalTest do
     assert record.public_path == "texture.png"
     assert record.source_path == "texture.png"
     assert record.source_prefix == ""
-    assert record.target == {:local, Path.join(root, "texture.png"), "texture.png"}
+    absolute = Path.join(root, "texture.png")
+
+    assert record.target ==
+             {:local, absolute, Path.relative_to(absolute, descriptor.backend_context.root)}
+
     assert record.prepared_arguments_digest == digest
   end
 
