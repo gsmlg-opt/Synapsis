@@ -46,9 +46,14 @@
 
 ## OpenAI Live
 
-在 **Settings → Providers** 配置使用服务端 API Key 的 OpenAI 连接，地址为 `https://api.openai.com/v1`。在普通 Voice Agent 或 Device Voice Agent 的 **Model** 页选择 **OpenAI Live** 和该连接，填写原生模型 ID，例如 `gpt-live-1.1`，再选择音色。保存后主动挂断并重新拨号即可切换；同一次通话的自动重连沿用该次配置。Device Voice Agent 继续使用原来的固定会话。
+在普通 Voice Agent 或 Device Voice Agent 的 **Model** 页选择 **OpenAI Live**，然后选择已在 **Settings → Providers** 配置的连接。
 
-Synapsis 服务端连接 OpenAI 的 `wss://api.openai.com/v1/live/sessions`。浏览器或 Linux 宿主提供单声道 24 kHz PCM16 采播。Live 持续监听并自行决定何时发声，说话期间也能听到用户；界面按设备播放进度显示播报状态。**Stop playback** 清理本地播放。聊天区按说话方展示带时间的转写。重新连接时从 Synapsis 恢复近期用户文字、可确认的语音历史及已完成的委派结果。Live 的输出字幕可以先于扬声器播放到达。
+- **通过 Backplane**，选择 Backplane 连接并填写网关中的模型名，例如 `openai/gpt-live-1.1`，其中 `openai` 是网关上配置的上游 Provider 名。网关需支持 `/v1/live/sessions`（Backplane v1.10.124 起提供），在 **Llama → Live** 启用对应服务，并给连接配置具备 `llm::invoke` 权限的 Backplane 凭据。网关负责注入上游 OpenAI Key。
+- **直连 OpenAI**，选择地址为 `https://api.openai.com/v1` 且已配置服务端 API Key 的连接，填写原生模型 ID，例如 `gpt-live-1.1`。
+
+选择音色并保存后，主动挂断并重新拨号即可切换。同一次通话的自动重连沿用该次配置，Device Voice Agent 继续使用原来的固定会话。
+
+Synapsis 服务端连接所选服务的 `/v1/live/sessions` WebSocket，并在 `session.start` 中发送模型名。浏览器或 Linux 宿主提供单声道 24 kHz PCM16 采播。Live 持续监听并自行决定何时发声，说话期间也能听到用户；界面按设备播放进度显示播报状态。**Stop playback** 清理本地播放。聊天区按说话方展示带时间的转写。重新连接时从 Synapsis 恢复近期用户文字、可确认的语音历史及已完成的委派结果。Live 的输出字幕可以先于扬声器播放到达。
 
 如需执行工具，在 **Tools & delegation** 启用 `spawn_agent` 并选择已启用的普通 Agent。Synapsis 将 Live 的委派 ID 与当前通话、近期转写关联，使用目标 Agent 自己的模型和工具，沿用父级权限上限。聊天中提交的图片送往该目标 Agent 的模型，需要其支持图像输入。委派结果返回当前通话，旧连接中的委派不会因重拨而重复执行。
 

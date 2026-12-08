@@ -25,7 +25,7 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
     assert has_element?(
              view,
              "[data-voice-model-settings] [role='status']",
-             "No OpenAI connection with an API key"
+             "No OpenAI or Backplane connection with an API key"
            )
 
     assert has_element?(
@@ -68,7 +68,6 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
                "select[name='agent[voice_provider]'] option[value='live-openai']"
              )
 
-      refute has_element?(view, "select[name='agent[voice_provider]'] option[value='backplane']")
       refute has_element?(view, "[phx-click='refresh_realtime_models']")
       refute has_element?(view, "[name='agent[voice_turn_detection]']")
       assert has_element?(view, "[name='agent[voice]'] option[value='quartz']")
@@ -83,8 +82,23 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
       refute render(view) =~ "test-live-key"
 
       assert react_form_submit(view, "agent-config-form", %{
-               "agent" => %{"voice_provider" => "backplane", "voice_model" => "gpt-live-1.1"}
-             }) =~ "Select an OpenAI connection with an API key"
+               "agent" => %{
+                 "voice_provider" => "missing-live-provider",
+                 "voice_model" => "gpt-live-1.1"
+               }
+             }) =~ "Select an OpenAI or Backplane connection with an API key"
+
+      assert field_errors(view)["agent-voice-provider"] =~
+               "Select an OpenAI or Backplane connection"
+
+      react_form_submit(view, "agent-config-form", %{
+        "agent" => %{"voice_provider" => provider.name, "voice_model" => "openai/gpt-live-1.1"}
+      })
+
+      assert field_errors(view)["agent-voice-model"] =~
+               "without a provider prefix for direct OpenAI"
+
+      refute Map.has_key?(field_errors(view), "agent-voice-provider")
 
       assert AgentConfigs.get_by_name("live-#{kind}") == nil
 
@@ -123,6 +137,63 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
       react_form_submit(edit, "agent-config-form", %{"agent" => %{"replacement_voice" => "cedar"}})
 
       assert %{voice_api: "backplane_realtime", voice: "cedar", provider: "backplane"} =
+               AgentConfigs.get(agent.id)
+    end
+  end
+
+  test "switching a Backplane voice agent to Live keeps its selected gateway and qualified model",
+       %{conn: conn} do
+    {:ok, gateway} =
+      Synapsis.Providers.create(%{
+        name: "speech-relay",
+        type: "openai_responses",
+        preset: "backplane",
+        base_url: "https://speech.example.test/v1",
+        api_key_encrypted: "test-gateway-bearer"
+      })
+
+    on_exit(fn ->
+      Synapsis.Providers.delete(gateway.id)
+      Synapsis.Credentials.delete(gateway.credential_id)
+    end)
+
+    for kind <- [:voice, :host_voice] do
+      {:ok, agent} =
+        AgentConfigs.create(%{
+          name: "switch-live-#{kind}",
+          kind: kind,
+          provider: gateway.name,
+          voice_model: "openai/gpt-live-1.1"
+        })
+
+      cleanup_agent(agent)
+      {:ok, edit, _} = live(conn, ~p"/agent/agents/#{agent.id}/config/model")
+
+      assert has_element?(
+               edit,
+               "select[name='agent[voice_api]'] option[value='backplane_realtime'][selected]"
+             )
+
+      react_form_change(edit, "agent-config-form", %{"agent" => %{"voice_api" => "openai_live"}})
+
+      assert has_element?(
+               edit,
+               "select[name='agent[voice_provider]'] option[value='speech-relay'][selected]"
+             )
+
+      assert has_element?(edit, "input[name='agent[voice_model]'][value='openai/gpt-live-1.1']")
+      refute has_element?(edit, "[phx-click='refresh_realtime_models']")
+      assert field_errors(edit) == %{}
+      refute render(edit) =~ "test-gateway-bearer"
+
+      react_form_submit(edit, "agent-config-form", %{"agent" => %{}})
+
+      assert %{
+               voice_api: "openai_live",
+               voice_model: "openai/gpt-live-1.1",
+               provider: "speech-relay",
+               kind: ^kind
+             } =
                AgentConfigs.get(agent.id)
     end
   end

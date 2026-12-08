@@ -758,6 +758,33 @@ defmodule Synapsis.ProvidersTest do
   end
 
   describe "build_runtime_config/1 (via create + registry)" do
+    test "preserves the explicit or legacy Backplane preset in the voice connection snapshot" do
+      for {suffix, attrs} <- [
+            {"saved", %{preset: "backplane"}},
+            {"legacy", %{config: %{"preset" => "backplane"}}}
+          ] do
+        name = "live-gateway-" <> suffix
+
+        {:ok, _} =
+          Providers.create(
+            Map.merge(
+              %{
+                name: name,
+                type: "openai_responses",
+                base_url: "https://gateway.example/v1",
+                api_key_encrypted: "gateway-token"
+              },
+              attrs
+            )
+          )
+
+        assert {:ok, %{preset: "backplane"} = runtime} = Providers.runtime_config(name)
+
+        assert {:ok, %{websocket_url: "wss://gateway.example/v1/live/sessions"}} =
+                 Synapsis.Provider.OpenAILive.connection(runtime, "voice/gpt-live-1.1")
+      end
+    end
+
     test "config with known atom keys are atomized safely" do
       # base_url is a known atom — should be present in runtime config as atom key
       {:ok, _provider} =

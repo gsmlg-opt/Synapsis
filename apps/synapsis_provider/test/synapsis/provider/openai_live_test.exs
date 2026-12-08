@@ -44,28 +44,84 @@ defmodule Synapsis.Provider.OpenAILiveTest do
     end
   end
 
-  test "opens the Live WebSocket without adding a model query" do
-    fixture = Gaoxy.Test.open()
+  test "distinguishes official Live model IDs from explicitly configured gateway routes" do
+    assert {:ok, _} = OpenAILive.connection(@provider, "gpt-live-1.1")
+    assert {:error, :invalid_live_model} = OpenAILive.connection(@provider, "voice/gpt-live-1.1")
 
-    url =
-      fixture
-      |> Gaoxy.Test.url()
-      |> String.trim_trailing("/")
-      |> String.replace_prefix("http:", "ws:")
+    gateway = %{@provider | base_url: "https://gateway.example:8443/v1/"}
+
+    for metadata <- [
+          %{preset: "backplane"},
+          %{"managed_by" => "backplane"},
+          %{backplane_source_id: "saved-source"},
+          %{config: %{"preset" => "backplane"}},
+          %{"config" => %{managed_by: "backplane"}}
+        ],
+        model <- ["voice/gpt-live-1.1", "gpt-live-1.1"] do
+      assert {:ok, %{websocket_url: "wss://gateway.example:8443/v1/live/sessions"}} =
+               OpenAILive.connection(Map.merge(gateway, metadata), model)
+    end
+
+    for metadata <- [%{name: "backplane"}, %{preset: "openai"}, %{backplane_source_id: ""}] do
+      assert {:error, :invalid_openai_live_provider} =
+               OpenAILive.connection(Map.merge(gateway, metadata))
+    end
+  end
+
+  test "pins a gateway bearer to its configured root, separate from the OpenAI origin" do
+    gateway = Map.merge(@provider, %{preset: "backplane", base_url: "http://[::1]:7042"})
+
+    assert {:ok, %{websocket_url: "ws://[::1]:7042/v1/live/sessions"}} =
+             OpenAILive.connection(gateway)
+
+    for base <- [
+          "https://api.openai.com",
+          "http://API.OPENAI.COM.:8080",
+          "https://api%2eopenai.com",
+          "https://token@gateway.example",
+          "https://gateway.example/endpoints/a/v1",
+          "https://gateway.example/v1?model=test",
+          "http://gateway.example/v1#fragment",
+          "wss://gateway.example/v1/live/sessions",
+          "http:///v1",
+          "https://gateway.example:65536"
+        ] do
+      assert {:error, :invalid_openai_live_provider} =
+               OpenAILive.connection(%{gateway | base_url: base})
+    end
+
+    assert {:error, :oauth_unsupported} = OpenAILive.connection(Map.put(gateway, :oauth, true))
+    assert {:error, :missing_api_key} = OpenAILive.connection(%{gateway | api_key: nil})
+  end
+
+  test "connects to the configured gateway and sends the qualified model in session.start" do
+    fixture = Gaoxy.Test.open()
+    model = "voice/gpt-live-1.1"
+
+    gateway = %{
+      type: "openai_responses",
+      preset: "backplane",
+      api_key: "gateway-token",
+      base_url: Gaoxy.Test.url(fixture, "/v1/")
+    }
 
     Gaoxy.Test.expect_once(fixture, "GET", "/v1/live/sessions", fn conn ->
       assert conn.query_string == ""
-      assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer fixture"]
-      Gaoxy.Test.WebSocket.upgrade(conn)
+      assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer gateway-token"]
+      Gaoxy.Test.WebSocket.upgrade(conn, echo: false)
     end)
 
-    assert {:ok, socket} =
-             Connection.open(%{
-               websocket_url: url <> "/v1/live/sessions",
-               headers: [{"authorization", "Bearer fixture"}]
-             })
-
+    assert {:ok, connection} = OpenAILive.connection(gateway, model)
+    assert {:ok, socket} = Connection.open(connection)
     assert_receive {HTTP.WebSocket, ^socket, %HTTP.WebSocket.Event.Open{}}, 5_000
+
+    assert {:ok, _} = Connection.send_event(socket, OpenAILive.start(model, "marin", "Be brief."))
+
+    assert_receive {:gaoxy_test_event, _, _,
+                    %{type: :websocket_received, opcode: :text, payload: payload}},
+                   5_000
+
+    assert %{"type" => "session.start", "session" => %{"model" => ^model}} = JSON.decode!(payload)
     Connection.close(socket)
   end
 

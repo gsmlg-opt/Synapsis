@@ -1018,6 +1018,7 @@ defmodule Synapsis.Providers do
 
     base
     |> Map.merge(atomize_keys(Map.drop(config, ["api_key", :api_key, "oauth", :oauth])))
+    |> Map.put(:preset, provider.preset || config["preset"] || config[:preset])
     |> Map.put(:api_key, api_key)
     |> Map.put(:provider_id, provider.id)
     |> Map.put(:provider_name, provider.name)

@@ -29,6 +29,8 @@ defmodule SynapsisWeb.AgentLive.Agents do
   @portrait_max_bytes 1_048_576
   @standard_model_fields ~w(provider model provider_model_state reasoning_effort)
   @voice_model_fields ~w(voice_api voice_provider voice_model replacement_voice)
+  @live_provider_prompt "Select an OpenAI or Backplane connection with an API key."
+  @direct_live_model_error "Use a native model ID without a provider prefix for direct OpenAI, such as gpt-live-1.1."
   @tools_fields ~w(permission_mode toolset_id toolset_ids)
   @voice_fields [
                   name: "agent-voice-name",
@@ -1559,7 +1561,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
           <.dm_select
             id={voice_field_id(:provider)}
             name="agent[voice_provider]"
-            label={if @live?, do: "OpenAI connection", else: "Backplane connection"}
+            label={if @live?, do: "Live connection", else: "Backplane connection"}
             options={voice_provider_options(@providers, @agent)}
             value={@agent.provider || ""}
             aria-required="true"
@@ -1570,7 +1572,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
             role="status"
             class="mt-1 text-sm text-on-surface-variant"
           >
-            No OpenAI connection with an API key is available.
+            No OpenAI or Backplane connection with an API key is available.
             <.dm_link navigate={~p"/settings/providers"} class="link">
               Configure a connection in Providers
             </.dm_link>
@@ -1585,7 +1587,8 @@ defmodule SynapsisWeb.AgentLive.Agents do
             placeholder={@model_example}
             helper={
               if @live?,
-                do: "Enter the OpenAI model ID, such as #{@model_example}.",
+                do:
+                  "For direct OpenAI, enter a native model ID such as gpt-live-1.1. For Backplane, enter the gateway model ID, such as openai/gpt-live-1.1.",
                 else: "Enter a full provider/model ID, such as #{@model_example}."
             }
             list={unless @live?, do: "agent-realtime-models"}
@@ -2307,30 +2310,42 @@ defmodule SynapsisWeb.AgentLive.Agents do
 
   defp validate_live_provider(%AgentConfig{kind: kind} = agent, attrs)
        when kind in [:voice, :host_voice] do
-    provider = Map.get(attrs, "provider", agent.provider)
-    api = Map.get(attrs, "voice_api", agent.voice_api)
+    if Map.get(attrs, "voice_api", agent.voice_api) == "openai_live" do
+      changeset =
+        agent
+        |> AgentConfig.changeset(attrs)
+        |> validate_live_connection(&Providers.runtime_config/1)
 
-    if api == "openai_live" and provider not in [nil, ""] do
-      with {:ok, config} <- Providers.runtime_config(provider),
-           {:ok, _connection} <- OpenAILive.connection(config) do
-        :ok
-      else
-        _ ->
-          changeset = AgentConfig.changeset(agent, attrs)
-
-          {:error,
-           Ecto.Changeset.add_error(
-             changeset,
-             :provider,
-             "must be an available OpenAI connection with an API key"
-           )}
-      end
+      if changeset.valid?, do: :ok, else: {:error, changeset}
     else
       :ok
     end
   end
 
   defp validate_live_provider(_agent, _attrs), do: :ok
+
+  defp validate_live_connection(changeset, lookup) do
+    provider = Ecto.Changeset.get_field(changeset, :provider)
+    model = Ecto.Changeset.get_field(changeset, :voice_model)
+
+    if Ecto.Changeset.get_field(changeset, :voice_api) == "openai_live" and is_binary(provider) do
+      with {:ok, config} <- lookup.(provider),
+           {:ok, _connection} <- OpenAILive.connection(config, model) do
+        changeset
+      else
+        {:error, :invalid_live_model} when model in [nil, ""] ->
+          changeset
+
+        {:error, :invalid_live_model} ->
+          Ecto.Changeset.add_error(changeset, :voice_model, @direct_live_model_error)
+
+        {:error, _} ->
+          Ecto.Changeset.add_error(changeset, :provider, @live_provider_prompt)
+      end
+    else
+      changeset
+    end
+  end
 
   defp put_backplane_skill_sources(config, %{"backplane_skill_source_ids" => ids}) do
     ids = ids |> List.wrap() |> Enum.reject(&(&1 == "")) |> Enum.uniq()
@@ -2951,7 +2966,12 @@ defmodule SynapsisWeb.AgentLive.Agents do
   defp validate_voice_fields(socket, %AgentConfig{kind: kind} = agent)
        when kind in [:voice, :host_voice] do
     attrs = Map.take(agent, [:kind, :audio_mode | Keyword.keys(@voice_fields)])
-    changeset = AgentConfig.changeset(%AgentConfig{}, attrs)
+
+    changeset =
+      %AgentConfig{}
+      |> AgentConfig.changeset(attrs)
+      |> validate_live_connection(&Synapsis.Provider.Registry.get/1)
+
     assign_voice_field_validation(socket, changeset, :validate)
   end
 
@@ -3018,7 +3038,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
 
   defp voice_provider_prompt(changeset) do
     if Ecto.Changeset.get_field(changeset, :voice_api) == "openai_live",
-      do: "Select an OpenAI connection with an API key.",
+      do: @live_provider_prompt,
       else: "Select a Backplane connection."
   end
 
@@ -3040,7 +3060,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
 
       voice? and errors[:voice_model] ->
         if Ecto.Changeset.get_field(changeset, :voice_api) == "openai_live",
-          do: "Enter an OpenAI Live model ID, such as gpt-live-1.1.",
+          do: "Check the Live model ID for the selected connection.",
           else: "Enter a Realtime model in provider/model format, such as openai/gpt-realtime."
 
       voice? and errors[:voice] ->

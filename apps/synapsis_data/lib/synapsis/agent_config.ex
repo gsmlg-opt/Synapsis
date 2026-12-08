@@ -184,8 +184,8 @@ defmodule Synapsis.AgentConfig do
 
     {pattern, message} =
       if api == "openai_live" do
-        {~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/,
-         "must be an OpenAI Live model ID without a provider prefix"}
+        {~r/\A(?:[a-zA-Z0-9][a-zA-Z0-9._-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*\z/,
+         "must be a Live model ID or a Backplane provider/model"}
       else
         {~r/\A[^\s\/]+\/[^\s]+\z/, "must be a qualified Realtime provider/model"}
       end

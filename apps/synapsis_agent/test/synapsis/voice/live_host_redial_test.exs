@@ -2,7 +2,7 @@ defmodule Synapsis.Voice.LiveHostRedialTest do
   use ExUnit.Case, async: false
 
   alias Synapsis.{AgentConfigs, Message, Part, Sessions, VoiceSession}
-  alias Synapsis.Provider.{Realtime.Connection, Registry}
+  alias Synapsis.Provider.Registry
   alias Synapsis.Voice.History
 
   @moduletag :tmp_dir
@@ -30,16 +30,16 @@ defmodule Synapsis.Voice.LiveHostRedialTest do
     end
   end
 
-  test "an active device retries Backplane and the next explicit call uses Live on its fixed session",
+  test "an active device retries Realtime and the next explicit call uses Backplane Live on its fixed session",
        %{tmp_dir: dir} do
     fixture = Gaoxy.Test.open()
     owner = self()
     tag = System.unique_integer([:positive])
     gateway = "redial-gateway-#{tag}"
-    live = "redial-openai-#{tag}"
+    live = "redial-live-#{tag}"
     config = %{type: "openai_responses", api_key: "old-key", base_url: Gaoxy.Test.url(fixture)}
     Registry.register(gateway, config)
-    Registry.register(live, %{config | base_url: "https://api.openai.com/v1", api_key: "new-key"})
+    Registry.register(live, Map.merge(config, %{preset: "backplane", api_key: "new-key"}))
 
     {:ok, agent} =
       AgentConfigs.create(%{
@@ -92,21 +92,6 @@ defmodule Synapsis.Voice.LiveHostRedialTest do
       WebSockAdapter.upgrade(conn, Wire, {owner, conn.private.gaoxy_test}, timeout: 60_000)
     end)
 
-    open_live = fn %{websocket_url: "wss://api.openai.com/v1/live/sessions"} = connection ->
-      url =
-        Gaoxy.Test.url(fixture)
-        |> String.trim_trailing("/")
-        |> String.replace_prefix("http:", "ws:")
-
-      Connection.open(%{connection | websocket_url: url <> "/v1/live/sessions"})
-    end
-
-    {:ok, _} =
-      DynamicSupervisor.start_child(
-        Synapsis.Voice.Supervisor,
-        {VoiceSession, session_id: id, open_live_socket: open_live}
-      )
-
     assert {:ok, %{device_call: true, protocol: "backplane_realtime"}} = VoiceSession.start(id)
     assert_receive {:voice_wire, first, first_request}, @wait
 
@@ -119,7 +104,7 @@ defmodule Synapsis.Voice.LiveHostRedialTest do
              AgentConfigs.update(agent, %{
                voice_api: "openai_live",
                provider: live,
-               voice_model: "gpt-live-1.1",
+               voice_model: "openai/gpt-live-1.1",
                voice: "marin"
              })
 
@@ -135,7 +120,7 @@ defmodule Synapsis.Voice.LiveHostRedialTest do
     assert {:ok, %{device_call: true, protocol: "openai_live"}} = VoiceSession.start(id)
     assert_receive {:voice_wire, _live_socket, live_request}, @wait
     assert %{"type" => "session.start", "session" => settings} = live_request
-    assert settings["model"] == "gpt-live-1.1"
+    assert settings["model"] == "openai/gpt-live-1.1"
     assert settings["audio"]["output"]["voice"] == "marin"
 
     assert [

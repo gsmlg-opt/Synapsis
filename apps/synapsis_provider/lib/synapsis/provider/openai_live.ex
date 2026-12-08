@@ -16,49 +16,105 @@ defmodule Synapsis.Provider.OpenAILive do
 
   defguardp valid_id(id) when is_binary(id) and byte_size(id) in 1..256
 
-  @doc "Resolve a server-side API key for the official OpenAI Live endpoint."
+  @doc "Resolve a server-side connection to OpenAI or an explicitly configured Backplane gateway."
   def connection(config) when is_map(config) do
     key = value(config, :api_key)
 
+    with :ok <- authentication_mode(config),
+         {:ok, url} <- websocket_url(config) do
+      if is_binary(key) and Regex.match?(~r/\A[!-~]+\z/, key),
+        do: {:ok, %{websocket_url: url, headers: [{"authorization", "Bearer " <> key}]}},
+        else: {:error, :missing_api_key}
+    end
+  end
+
+  def connection(_), do: {:error, :invalid_openai_live_provider}
+
+  @doc "Check whether the selected Live transport accepts this model reference."
+  def connection(config, model) do
+    with {:ok, connection} <- connection(config) do
+      if is_binary(model) and model != "" and
+           (backplane?(config) or not String.contains?(model, "/")),
+         do: {:ok, connection},
+         else: {:error, :invalid_live_model}
+    end
+  end
+
+  defp authentication_mode(config) do
     cond do
-      value(config, :oauth) == true ->
-        {:error, :oauth_unsupported}
+      value(config, :oauth) == true -> {:error, :oauth_unsupported}
+      value(config, :type) not in @provider_types -> {:error, :invalid_openai_live_provider}
+      true -> :ok
+    end
+  end
 
-      value(config, :type) not in @provider_types or
-          not official_endpoint?(value(config, :base_url)) ->
-        {:error, :invalid_openai_live_provider}
+  defp websocket_url(config) do
+    with {:ok, uri} <- root_uri(value(config, :base_url)) do
+      gateway? = backplane?(config)
+      host = String.downcase(uri.host, :ascii)
 
-      not is_binary(key) or not Regex.match?(~r/\A[!-~]+\z/, key) ->
-        {:error, :missing_api_key}
+      cond do
+        not gateway? and official_uri?(uri) ->
+          {:ok, @websocket_url}
 
-      true ->
-        {:ok, %{websocket_url: @websocket_url, headers: [{"authorization", "Bearer " <> key}]}}
+        gateway? and String.trim_trailing(host, ".") != "api.openai.com" ->
+          scheme = if uri.scheme == "https", do: "wss", else: "ws"
+          {:ok, URI.to_string(%{uri | scheme: scheme, path: "/v1/live/sessions"})}
+
+        true ->
+          {:error, :invalid_openai_live_provider}
+      end
     end
   end
 
   @doc false
-  def official_endpoint?(base) when is_binary(base) do
-    case URI.new(base) do
-      {:ok,
-       %URI{
-         scheme: "https",
-         host: host,
-         port: 443,
-         userinfo: nil,
-         query: nil,
-         fragment: nil,
-         path: path
-       }}
-      when is_binary(host) and path in [nil, "", "/", "/v1", "/v1/"] ->
-        String.downcase(host, :ascii) == "api.openai.com"
+  def backplane?(config) when is_map(config) do
+    gateway_marker?(config) or gateway_marker?(value(config, :config))
+  end
 
-      _ ->
-        false
+  defp gateway_marker?(metadata) when is_map(metadata) do
+    source = value(metadata, :backplane_source_id)
+
+    value(metadata, :preset) == "backplane" or value(metadata, :managed_by) == "backplane" or
+      (is_binary(source) and source != "")
+  end
+
+  defp gateway_marker?(_), do: false
+
+  @doc false
+  def official_endpoint?(base) do
+    case root_uri(base) do
+      {:ok, uri} -> official_uri?(uri)
+      _ -> false
     end
   end
 
-  def official_endpoint?(_), do: false
+  defp official_uri?(uri) do
+    uri.scheme == "https" and uri.port == 443 and
+      String.downcase(uri.host, :ascii) == "api.openai.com"
+  end
 
+  defp root_uri(base) when is_binary(base) do
+    with {:ok,
+          %URI{
+            scheme: scheme,
+            host: host,
+            port: port,
+            userinfo: nil,
+            query: nil,
+            fragment: nil,
+            path: path
+          } = uri} <- URI.new(base),
+         true <-
+           scheme in ["http", "https"] and is_binary(host) and host != "" and port in 1..65_535,
+         true <- path in [nil, "", "/", "/v1", "/v1/"] and not String.contains?(host, "%") do
+      {:ok, uri}
+    else
+      _ -> {:error, :invalid_openai_live_provider}
+    end
+  end
+
+  defp root_uri(_), do: {:error, :invalid_openai_live_provider}
   defp value(config, key), do: Map.get(config, key, Map.get(config, Atom.to_string(key)))
 
   @doc "Start Live with client-managed delegation and the most recent text history."

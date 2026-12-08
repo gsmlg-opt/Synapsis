@@ -29,7 +29,7 @@ defmodule Synapsis.VoiceAgentConfigTest do
     assert Map.get(AgentConfigs.get(id), :kind) == :standard
   end
 
-  test "existing voice agents retain Backplane until their voice API and model are changed together" do
+  test "existing voice agents default to Realtime and persist native and routed Live models" do
     for kind <- ["voice", "host_voice"] do
       id = Ecto.UUID.generate()
 
@@ -44,8 +44,20 @@ defmodule Synapsis.VoiceAgentConfigTest do
 
       agent = AgentConfigs.get(id)
       assert agent.voice_api == "backplane_realtime"
-      assert {:error, changeset} = AgentConfigs.update(agent, %{voice_api: "openai_live"})
+
+      assert {:error, changeset} =
+               AgentConfigs.update(agent, %{voice_api: "openai_live", voice_model: "openai/"})
+
       assert changeset.errors[:voice_model]
+
+      assert {:ok, agent} =
+               AgentConfigs.update(agent, %{
+                 voice_api: "openai_live",
+                 voice_model: "openai/gpt-live-1.1"
+               })
+
+      assert :ok = Store.reload(:agent)
+      assert AgentConfigs.get(id).voice_model == "openai/gpt-live-1.1"
 
       assert {:ok, _} =
                AgentConfigs.update(agent, %{

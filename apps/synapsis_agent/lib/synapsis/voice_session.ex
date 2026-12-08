@@ -1094,7 +1094,6 @@ defmodule Synapsis.VoiceSession do
 
   defp prepare_context(%{context: context}) when not is_nil(context) do
     with {:ok, config} <- Providers.runtime_config(context.agent.provider),
-         {:ok, config} <- Providers.refresh_runtime_auth(config),
          {:ok, connection} <- resolve_connection(context.agent, config) do
       {:ok, %{context | provider_config: config}, connection}
     end
@@ -1105,7 +1104,6 @@ defmodule Synapsis.VoiceSession do
            Resolver.resolve_configured(session.agent, session.config),
          {:ok, agent} <- MCPSources.refresh(agent),
          {:ok, config} <- Providers.runtime_config(agent.provider),
-         {:ok, config} <- Providers.refresh_runtime_auth(config),
          {:ok, connection} <- resolve_connection(agent, config),
          {:ok, workspace} <-
            Synapsis.Session.Worker.Boot.ensure_workspace_path(agent.workspace_path) do
@@ -1144,7 +1142,9 @@ defmodule Synapsis.VoiceSession do
     end
   end
 
-  defp resolve_connection(%{voice_api: "openai_live"}, config), do: OpenAILive.connection(config)
+  defp resolve_connection(%{voice_api: "openai_live", voice_model: model}, config),
+    do: OpenAILive.connection(config, model)
+
   defp resolve_connection(_, config), do: Catalog.connection(config)
 
   defp voice_instructions(%{voice_api: "openai_live", voice_delegate: delegate, tools: tools}) do

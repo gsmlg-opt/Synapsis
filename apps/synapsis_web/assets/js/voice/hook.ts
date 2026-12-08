@@ -82,8 +82,9 @@ function mount(root: HTMLElement) {
         : 'A previous turn in this Device Voice Agent conversation needs recovery before another call can start.',
       voice_runtime_check_timeout:
         'The session recovery check timed out. Start a call to try again.',
-      invalid_openai_live_provider: 'Choose an OpenAI provider at api.openai.com.',
-      missing_api_key: 'Set an API key on the selected OpenAI provider.',
+      invalid_openai_live_provider: 'Choose an OpenAI or Backplane Live connection.',
+      missing_api_key: 'Set an API key on the selected Live connection.',
+      invalid_live_model: 'Check the model ID for the selected Live connection.',
       live_setup_rejected:
         'OpenAI Live rejected the session. Check the model, voice and provider access.',
       live_command_rejected: 'OpenAI Live rejected a call control.',
@@ -123,11 +124,11 @@ function mount(root: HTMLElement) {
     }
     if (latestStatus.protocol === 'openai_live') {
       Object.assign(messages, {
-        realtime_unauthorized: 'OpenAI rejected the API key for this call.',
-        realtime_forbidden: 'The configured OpenAI project cannot access this Live model.',
-        realtime_model_rejected: 'OpenAI Live rejected the selected model.',
-        realtime_not_configured: 'OpenAI Live is unavailable for this connection.',
-        realtime_policy_rejected: 'OpenAI Live rejected this call.',
+        realtime_unauthorized: 'The selected Live connection rejected its credential.',
+        realtime_forbidden: 'The selected connection denied access to this Live call.',
+        realtime_model_rejected: 'The selected Live connection rejected the model.',
+        realtime_not_configured: 'Check that the selected connection serves /v1/live/sessions.',
+        realtime_policy_rejected: 'The selected Live connection rejected this call.',
         realtime_disconnected: 'The OpenAI Live connection ended.',
         realtime_setup_timeout: 'OpenAI Live did not finish connecting in time.'
       })
