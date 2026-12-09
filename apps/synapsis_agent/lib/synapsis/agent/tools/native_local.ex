@@ -40,13 +40,14 @@ defmodule Synapsis.Agent.Tools.NativeLocal do
         with {:ok, server} <-
                LocalCommand.start_link(
                  name: nil,
+                 inherit_environment:
+                   Application.get_env(:synapsis_agent, :exec_command_inherit_environment, :all),
                  pty: :os.type() == {:unix, :linux},
                  pipe_stdin: :os.type() == {:unix, :linux}
                ) do
           case Command.new(%{
                  adapter: LocalCommand,
                  server: server,
-                 # TODO(upstream): gsmlg-opt/backplane#203 — inherit host env for full-access commands.
                  allowed_environment: %{},
                  job_limit: 16,
                  output_limit: 262_144,

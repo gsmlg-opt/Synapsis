@@ -46,6 +46,53 @@ defmodule Synapsis.Session.NativeLocalRuntimeTest do
     assert Enum.any?(turns, &Enum.any?(&1.parts, fn part -> part[:projection] == projection end))
   end
 
+  for {label, policy} <- [default: :unset, allowlist: ["HOME"], disabled: false] do
+    @tag environment_policy: policy
+    test "exec_command uses the #{label} host environment policy", ctx do
+      policy = ctx.environment_policy
+      key = :exec_command_inherit_environment
+      previous = Application.fetch_env(:synapsis_agent, key)
+      variable = "SYNAPSIS_TEST_NATIVE_ENV_#{System.unique_integer([:positive])}"
+      marker = Ecto.UUID.generate()
+
+      on_exit(fn ->
+        System.delete_env(variable)
+
+        case previous do
+          {:ok, value} -> Application.put_env(:synapsis_agent, key, value)
+          :error -> Application.delete_env(:synapsis_agent, key)
+        end
+      end)
+
+      if policy == :unset,
+        do: Application.delete_env(:synapsis_agent, key),
+        else: Application.put_env(:synapsis_agent, key, policy)
+
+      System.put_env(variable, marker)
+      select(ctx, ["exec_command"])
+      install(ctx, {:environment, variable})
+      assert :ok = Worker.send_message(ctx.id, "Check the native command environment")
+      assert_receive {:local_request, _request, handler}, 5_000
+      runtime = runtime(ctx.id)
+      send(handler, :release_local_response)
+      assert_completed()
+
+      assert [%ToolResult{is_error: false}] = results(ctx.id)
+      expected_home = if policy == false, do: "", else: System.fetch_env!("HOME")
+      expected_marker = if policy == :unset, do: marker, else: ""
+
+      assert File.read!(Path.join(ctx.harness.tmp_dir, "environment.txt")) ==
+               expected_home <> "\n" <> expected_marker
+
+      assert {:ok, turns} = Store.list_turns(ctx.id)
+
+      assert {:ok, aggregate} =
+               Synapsis.Runtime.Store.load(runtime.store.namespace, runtime.run_id)
+
+      assert :binary.match(:erlang.term_to_binary({turns, aggregate}), marker) == :nomatch
+    end
+  end
+
   test "execute denial rejects before intent and command side effects", ctx do
     select(ctx, ["exec_command"])
     permission = Store.get_value(ctx.id, "permission")
@@ -241,6 +288,15 @@ defmodule Synapsis.Session.NativeLocalRuntimeTest do
     do:
       call(conn, "exec_command", "local-one", %{
         "cmd" => "printf native-local-output; printf ok > native-local-effect.txt",
+        "login" => false,
+        "yield_time_ms" => 1000
+      })
+
+  defp initial(conn, {:environment, variable}),
+    do:
+      call(conn, "exec_command", "local-one", %{
+        "cmd" => ~s(printf '%s\\n%s' "$HOME" "$#{variable}" > environment.txt),
+        "shell" => "/bin/sh",
         "login" => false,
         "yield_time_ms" => 1000
       })

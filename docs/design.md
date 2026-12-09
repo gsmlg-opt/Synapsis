@@ -57,6 +57,7 @@ Settings → Plugins 的 Marketplace 标签页配置当前 Backplane 来源。�
 Settings → Tools → Built in 按分类列出本机的全部内置工具，可按名称、分类或说明搜索。点击工具会在当前列表上打开弹窗。有独立配置的工具显示表单，其他工具显示说明及适用的共享设置入口。保存成功或取消后回到原来的筛选结果。内置工具的独立配置保存在 `built_in_tools.toml`，供本机所有 Agent 共用。每个 Agent 仍通过 Toolset 选择可调用的工具。
 
 - 文件工具 `read`、`write`、`edit`、`ls` 由 Elixir 实现。主会话使用 Full access 时，相对路径从项目目录解析，绝对路径和 `~/` 可访问运行 Synapsis 的系统用户有权访问的本机文件。受限会话和托管子 Agent 的本地文件范围为项目目录。`@synapsis/` 使用当前会话的工作区身份。
+- `exec_command` 默认继承 Synapsis 服务进程已导出的环境变量。在服务启动时设置 `SYNAPSIS_EXEC_COMMAND_INHERIT_ENV=HOME,PATH,LANG` 可按名称继承，设置为 `none` 可关闭继承。此设置适用于获准调用本地命令的主会话和子代理。
 - Web Fetch 默认通过 Elixir 获取 HTTP(S) 页面，可切换到本机 Lightpanda 或 Firecrawl。请求和重定向可访问任意主机。Lightpanda 可指定可执行文件，Firecrawl 可指定服务地址和已保存的凭据。
 - Web Search 默认关闭，可选择 Ollama Cloud、Exa 或 Tavily，使用 Settings → Credentials 中保存的凭据。Tavily Search 和 Firecrawl Search 可分别配置自己的连接。清除独立连接后，仅在 Web Search 使用对应后端时继承其配置。
 - Browser 使用 `backplane_cdp` 连接本机端口（默认 9222）。首次浏览时若端口未监听，Synapsis 会执行配置的启动命令并等待 CDP 就绪。各会话分别持有页面编号和元素引用。Synapsis 启动的浏览器可由 `stop` 关闭，默认空闲 300 秒后自动关闭，设为 0 可改为仅手动关闭。连接到已经运行的浏览器时，其进程由原启动方管理。

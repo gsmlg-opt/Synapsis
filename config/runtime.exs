@@ -37,6 +37,17 @@ if filesystem_node = System.get_env("SYNAPSIS_FILESYSTEM_NODE") do
   config :synapsis_agent, :filesystem_node, filesystem_node
 end
 
+if inheritance = System.get_env("SYNAPSIS_EXEC_COMMAND_INHERIT_ENV") do
+  mode =
+    case String.trim(inheritance) do
+      "all" -> :all
+      "none" -> false
+      names -> names |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+    end
+
+  config :synapsis_agent, :exec_command_inherit_environment, mode
+end
+
 diffs_endpoint_overrides =
   if config_env() == :prod do
     config :duskmoon_bundler_runtime, :synapsis_web,
