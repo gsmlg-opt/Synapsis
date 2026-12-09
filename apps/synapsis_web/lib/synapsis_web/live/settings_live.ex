@@ -19,7 +19,7 @@ defmodule SynapsisWeb.SettingsLive do
       <div
         id="appearance-theme"
         phx-hook="ThemeSwitcher"
-        class="theme-controller theme-controller-lg w-full"
+        class="theme-controller grid w-full max-w-sm grid-cols-3"
         role="radiogroup"
         aria-label="Theme"
         aria-describedby="theme-description"
@@ -32,8 +32,8 @@ defmodule SynapsisWeb.SettingsLive do
           class="theme-controller-item"
           checked
         />
-        <label for="theme-auto" class="theme-controller-label">
-          <.dm_mdi name="monitor" class="w-6 h-6" aria-hidden="true" /> Auto
+        <label for="theme-auto" class="theme-controller-label min-h-11 gap-1 px-1">
+          <.dm_mdi name="monitor" class="size-5" aria-hidden="true" /> Auto
         </label>
         <input
           id="theme-light"
@@ -42,8 +42,8 @@ defmodule SynapsisWeb.SettingsLive do
           value="sunshine"
           class="theme-controller-item"
         />
-        <label for="theme-light" class="theme-controller-label">
-          <.dm_mdi name="white-balance-sunny" class="w-6 h-6" aria-hidden="true" /> Light
+        <label for="theme-light" class="theme-controller-label min-h-11 gap-1 px-1">
+          <.dm_mdi name="white-balance-sunny" class="size-5" aria-hidden="true" /> Light
         </label>
         <input
           id="theme-dark"
@@ -52,8 +52,8 @@ defmodule SynapsisWeb.SettingsLive do
           value="moonlight"
           class="theme-controller-item"
         />
-        <label for="theme-dark" class="theme-controller-label">
-          <.dm_mdi name="weather-night" class="w-6 h-6" aria-hidden="true" /> Dark
+        <label for="theme-dark" class="theme-controller-label min-h-11 gap-1 px-1">
+          <.dm_mdi name="weather-night" class="size-5" aria-hidden="true" /> Dark
         </label>
       </div>
     </.settings_layout>
