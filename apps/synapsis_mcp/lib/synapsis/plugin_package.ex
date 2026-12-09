@@ -99,6 +99,7 @@ defmodule Synapsis.PluginPackage do
       server = %{
         "id" => id,
         "name" => release["name"] <> "-" <> name <> "-" <> String.slice(id, 0, 8),
+        "component_name" => name,
         "enabled" => true,
         "config" => %{"plugin_release_id" => release["release_id"]}
       }

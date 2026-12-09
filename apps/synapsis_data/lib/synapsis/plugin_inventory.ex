@@ -12,6 +12,26 @@ defmodule Synapsis.PluginInventory do
 
   def enabled?(record), do: record["enabled"] != false
 
+  @doc "Display names and owning plugins for published MCP servers, keyed by component ID."
+  def mcp_sources do
+    for install <- installed(),
+        enabled?(install),
+        component <- Map.get(install, "mcp", []),
+        into: %{} do
+      {component["id"],
+       %{name: mcp_component_name(component, install["name"]), plugin_name: install["name"]}}
+    end
+  end
+
+  defp mcp_component_name(%{"component_name" => name}, _plugin), do: name
+
+  # Older receipts only persisted the generated runtime name.
+  defp mcp_component_name(component, plugin) do
+    component["name"]
+    |> String.replace_prefix(plugin <> "-", "")
+    |> String.replace_suffix("-" <> String.slice(component["id"], 0, 8), "")
+  end
+
   def components(type) when type in [:skill, :mcp] do
     for install <- installed(),
         enabled?(install),

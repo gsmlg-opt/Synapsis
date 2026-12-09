@@ -1,7 +1,7 @@
 defmodule Synapsis.PluginMarketplaceGitTest do
   use ExUnit.Case, async: false
 
-  alias Synapsis.{Config.Store, PluginMarketplace, Skills}
+  alias Synapsis.{Config.Store, PluginInventory, PluginMarketplace, Skills}
 
   @schema "https://agent-plugins.org/schemas/1.0.0/"
 
@@ -77,7 +77,11 @@ defmodule Synapsis.PluginMarketplaceGitTest do
     assert installed["version"] == "1.0.0"
     assert [%{"name" => "hello"}] = installed["skill"]
     assert Skills.get(hd(installed["skill"])["id"]).name == "hello"
-    assert [%{"url" => "http://127.0.0.1:9/mcp"}] = installed["mcp"]
+
+    assert [%{"id" => id, "component_name" => "echo", "url" => "http://127.0.0.1:9/mcp"}] =
+             installed["mcp"]
+
+    assert %{^id => %{name: "echo", plugin_name: "demo"}} = PluginInventory.mcp_sources()
 
     assert :ok = PluginMarketplace.delete(source["id"])
     assert [^installed] = PluginMarketplace.installed()
