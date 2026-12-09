@@ -7,7 +7,7 @@ in
   env = {
     GREET = "Synapsis";
     SYNAPSIS_FILESYSTEM_NODE = "${pkgs-stable.nodejs_24}/bin/node";
-  } // lib.optionalAttrs pkgs.stdenv.isLinux {
+  } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
     # Use Vize's supported source selector on Linux with older host glibc.
     VIZE_EX_BUILD = "1";
   };
@@ -22,12 +22,12 @@ in
     speexdsp
     pkg-config
     stdenv.cc
-  ] ++ lib.optionals stdenv.isLinux [
+  ] ++ lib.optionals stdenv.hostPlatform.isLinux [
     inotify-tools
     python3
   ];
 
-  languages.rust = lib.mkIf pkgs.stdenv.isLinux {
+  languages.rust = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
     enable = true;
     channel = "stable";
     version = "1.99.0";
