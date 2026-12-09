@@ -1,17 +1,17 @@
 {
   "dependencies": {
     "@mozilla/readability": "0.6.0",
-    "@pierre/diffs": "1.7.2",
-    "@shikijs/langs": "4.6.0",
-    "@shikijs/transformers": "4.6.0",
+    "@pierre/diffs": "1.7.3",
+    "@shikijs/langs": "4.6.1",
+    "@shikijs/transformers": "4.6.1",
     "ajv": "8.20.0",
-    "clawpdf": "0.3.2",
+    "clawpdf": "0.3.4",
     "entities": "9.0.0",
     "fast-uri": "4.2.4",
     "linkedom": "0.18.15",
     "playwright-core": "1.65.2",
-    "rastermill": "0.4.1",
-    "shiki": "4.6.0"
+    "rastermill": "0.4.2",
+    "shiki": "4.6.1"
   },
   "engines": {
     "node": ">=22"
