@@ -35,6 +35,11 @@ official Node also uses the C++ and GCC runtime libraries. On NixOS, expose
 all of these libraries through `nix-ld` or an equivalent explicit library
 path before starting the release.
 
+Device Voice Agents use the bundled Membrane audio runtime. Install PortAudio and
+SpeexDSP on the host (`libportaudio2 libspeexdsp1` on Debian/Ubuntu, or
+`brew install portaudio speexdsp` on macOS). On macOS, grant microphone access to
+**Synapsis Host Audio** from the logged-in user session.
+
 The agent's `read`, `write`, `edit` and `ls` tools run in Elixir. Other
 features, including session history and web fetch, use the Node executable
 packaged under `releases/<version>/filesystem-node/` with its upstream license.

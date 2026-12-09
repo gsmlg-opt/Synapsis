@@ -1,0 +1,4 @@
+-noinput
++S 2:2
++SDcpu 1
++SDio 1

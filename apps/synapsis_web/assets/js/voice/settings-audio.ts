@@ -18,6 +18,8 @@ function errorMessage(reason?: string) {
     host_agent_exists: 'Open the existing Device Voice Agent to test this server’s devices.',
     host_audio_busy: 'Hang up the active host audio call before testing a device.',
     device_muted: 'The selected device is muted in the host audio settings.',
+    microphone_permission_required:
+      'On the host Mac, allow microphone access in System Settings → Privacy & Security → Microphone, then retry.',
     audio_volume_unavailable: 'Could not apply the draft volume.',
     audio_volume_restore_failed: 'Could not restore the host device volume after testing.',
     input_device_unavailable: 'The selected microphone is unavailable.',
@@ -221,7 +223,7 @@ export const VoiceAudioTest = {
       timer = setTimeout(() => {
         controller?.abort()
         finish({ request, status: 'error' })
-      }, 18_000)
+      }, host && kind === 'microphone' ? 65_000 : 18_000)
 
       if (host) {
         this.pushEvent('test_voice_audio', { request, kind, device, volume }, (reply) => {

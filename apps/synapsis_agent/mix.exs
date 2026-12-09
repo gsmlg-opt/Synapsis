@@ -12,6 +12,7 @@ defmodule SynapsisAgent.MixProject do
       deps_path: "../../deps",
       lockfile: "../../mix.lock",
       elixir: "~> 1.18",
+      compilers: Mix.compilers() ++ audio_compilers(),
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps()
@@ -27,6 +28,14 @@ defmodule SynapsisAgent.MixProject do
 
   defp elixirc_paths(:test), do: ["lib", "test/support"]
   defp elixirc_paths(_), do: ["lib"]
+
+  defp audio_compilers do
+    case :os.type() do
+      {:unix, :darwin} -> [:host_audio, :macos_audio]
+      {:unix, :linux} -> [:host_audio]
+      _ -> []
+    end
+  end
 
   defp deps do
     [

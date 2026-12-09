@@ -1,20 +1,23 @@
 defmodule Synapsis.Voice.AudioEndpoint.Host do
   @moduledoc """
-  Linux device endpoint backed by PulseAudio or PipeWire-Pulse.
+  Host device endpoint for the shared Linux and macOS Membrane audio worker.
 
-  The supervised Port owns the device streams and a WebRTC echo-cancel module.
-  Playback positions subtract PulseAudio's measured queued latency. Opening an
-  endpoint requires an explicit owner. Its death closes the helper and devices.
+  The supervised Port owns the device streams, echo cancellation and playback
+  confirmations. The owner's death closes the helper and releases the devices.
   """
   use GenServer
 
   @operation_timeout 5_000
   @maximum_audio_bytes 96_000
   @device_test_timeout 15_000
+  # Allow the user to respond to the native microphone prompt on first use.
+  @macos_open_timeout 60_000
 
   def start_link(options), do: GenServer.start_link(__MODULE__, options)
   def devices, do: probe()
-  @doc "Tests one selected host device and restores any temporary volume change."
+  def open_timeout, do: if(:os.type() == {:unix, :darwin}, do: @macos_open_timeout, else: 8_000)
+
+  @doc "Tests one selected host device with the requested stream gain."
   def test_device(kind, device_id, volume)
       when kind in ["microphone", "speaker"] and
              (is_nil(device_id) or
@@ -24,8 +27,13 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
     caller = self()
     request = make_ref()
 
+    timeout =
+      if kind == "microphone",
+        do: max(@device_test_timeout, open_timeout()),
+        else: @device_test_timeout
+
     case Task.Supervisor.start_child(Synapsis.Tool.TaskSupervisor, fn ->
-           result = run_device_test(kind, device_id, volume)
+           result = run_device_test(kind, device_id, volume, timeout)
            send(caller, {request, result})
          end) do
       {:ok, pid} ->
@@ -39,7 +47,7 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
           {:DOWN, ^monitor, :process, ^pid, _reason} ->
             {:error, :audio_test_failed}
         after
-          @device_test_timeout + 1_000 ->
+          timeout + 1_000 ->
             Process.demonitor(monitor, [:flush])
             {:error, :audio_test_timeout}
         end
@@ -103,7 +111,7 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
 
   @impl true
   def handle_continue(:open, state) do
-    with {:ok, port} <- open_helper() do
+    with {:ok, port} <- open_helper(:microphone) do
       command = %{
         command: "start",
         muted: Keyword.get(state.options, :muted, false),
@@ -114,7 +122,7 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
       }
 
       if write(port, command) do
-        Process.send_after(self(), :open_timeout, 8_000)
+        Process.send_after(self(), :open_timeout, open_timeout())
         {:noreply, %{state | port: port}}
       else
         Port.close(port)
@@ -261,7 +269,7 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
   defp notify(state, event),
     do: send(state.owner, {:audio_endpoint, state.generation, event})
 
-  defp run_device_test(kind, device_id, volume) do
+  defp run_device_test(kind, device_id, volume, timeout) do
     # The supervised worker owns the lease until helper cleanup completes, even
     # when the settings page or the process waiting for the result disappears.
     case :global.register_name({__MODULE__, node()}, self()) do
@@ -275,7 +283,7 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
             volume: volume
           }
 
-          case helper_request(command, @device_test_timeout, :audio_test_timeout) do
+          case helper_request(command, timeout, :audio_test_timeout) do
             {:ok, %{"peak" => peak} = result}
             when kind == "microphone" and is_integer(peak) and peak >= 0 and peak <= 100 ->
               {:ok, result}
@@ -302,7 +310,9 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
     do: helper_request(%{command: "devices", id: 1}, @operation_timeout, :audio_probe_timeout)
 
   defp helper_request(command, timeout, timeout_reason) do
-    with {:ok, port} <- open_helper() do
+    access = if command[:kind] == "microphone", do: :microphone, else: :devices
+
+    with {:ok, port} <- open_helper(access) do
       try do
         if write(port, command) do
           receive do
@@ -332,31 +342,44 @@ defmodule Synapsis.Voice.AudioEndpoint.Host do
     end
   end
 
-  defp open_helper do
-    cond do
-      :os.type() != {:unix, :linux} ->
-        {:error, :host_audio_platform_unsupported}
-
-      is_nil(System.find_executable("pactl")) ->
-        {:error, :pactl_missing}
-
-      is_nil(System.find_executable("python3")) ->
-        {:error, :python3_missing}
-
-      true ->
-        helper = Application.app_dir(:synapsis_agent, "priv/voice/pulse_audio.py")
-        executable = System.find_executable("python3")
-
-        {:ok,
-         Port.open({:spawn_executable, executable}, [
-           :binary,
-           {:packet, 4},
-           :exit_status,
-           {:args, [helper]}
-         ])}
+  defp open_helper(access) do
+    with {:ok, executable, args} <- helper_command(:os.type(), access) do
+      {:ok,
+       Port.open({:spawn_executable, executable}, [
+         :binary,
+         {:packet, 4},
+         :exit_status,
+         {:args, args},
+         {:env, worker_env()}
+       ])}
     end
   rescue
     _ -> {:error, :audio_helper_start_failed}
+  end
+
+  defp helper_command({:unix, :darwin}, :microphone) do
+    voice = Application.app_dir(:synapsis_agent, "priv/voice")
+
+    {:ok, "/bin/sh",
+     [Path.join(voice, "macos_audio.sh"), Path.join(voice, "Synapsis Host Audio.app")]}
+  end
+
+  defp helper_command({:unix, os}, _) when os in [:linux, :darwin] do
+    worker = Application.app_dir(:synapsis_agent, "priv/voice/runtime/bin/synapsis_host_audio")
+    {:ok, worker, ["eval", "Synapsis.Voice.AudioEndpoint.MediaWorker.run()"]}
+  end
+
+  defp helper_command(_platform, _access), do: {:error, :host_audio_platform_unsupported}
+
+  # A worker shipped inside a running Mix release must boot its own code and ERTS.
+  defp worker_env do
+    inherited =
+      for name <- Map.keys(System.get_env()),
+          String.starts_with?(name, ["RELEASE_", "ERTS_"]) or
+            name in ~w(ELIXIR_ERL_OPTIONS ERL_AFLAGS ERL_FLAGS ERL_ZFLAGS ERL_LIBS),
+          do: {String.to_charlist(name), false}
+
+    [{~c"ERL_CRASH_DUMP", ~c"/dev/null"} | inherited]
   end
 
   defp write(port, command) do

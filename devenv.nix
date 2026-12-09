@@ -4,11 +4,13 @@ let
   pkgs-stable = import inputs.nixpkgs-stable { system = pkgs.stdenv.system; };
 in
 {
-  env.GREET = "Synapsis";
-  env.SYNAPSIS_FILESYSTEM_NODE = "${pkgs-stable.nodejs_24}/bin/node";
-  # Use Vize's supported source selector on Linux with older host glibc.
-  env.VIZE_EX_BUILD = lib.mkIf pkgs.stdenv.isLinux "1";
-  env.SYNAPSIS_PULSE_LIBRARY = lib.mkIf pkgs.stdenv.isLinux "${pkgs-stable.libpulseaudio}/lib/libpulse-simple.so.0";
+  env = {
+    GREET = "Synapsis";
+    SYNAPSIS_FILESYSTEM_NODE = "${pkgs-stable.nodejs_24}/bin/node";
+  } // lib.optionalAttrs pkgs.stdenv.isLinux {
+    # Use Vize's supported source selector on Linux with older host glibc.
+    VIZE_EX_BUILD = "1";
+  };
 
   packages = with pkgs-stable; [
     git
@@ -16,11 +18,13 @@ in
     lolcat
     watchman
     beam28Packages.elixir-ls
+    portaudio
+    speexdsp
+    pkg-config
+    stdenv.cc
   ] ++ lib.optionals stdenv.isLinux [
     inotify-tools
     python3
-    pulseaudio
-    stdenv.cc
   ];
 
   languages.rust = lib.mkIf pkgs.stdenv.isLinux {

@@ -43,6 +43,9 @@ jobs:
           # Shared release-build timestamp, before GitHub publication.
           echo "release_time=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
 
+      - name: Install host audio build libraries
+        run: sudo apt-get update && sudo apt-get install -y pkg-config portaudio19-dev libspeexdsp-dev
+
       - name: Set up Elixir
         uses: erlef/setup-beam@v1
         with:
@@ -97,6 +100,12 @@ jobs:
       - name: Run tests
         run: mix test
 
+      - name: Test the standalone host audio pipeline
+        working-directory: apps/synapsis_agent/host_audio
+        run: |
+          mix deps.get --check-locked
+          mix test
+
       - name: Build production assets
         working-directory: apps/synapsis_web
         env:
@@ -133,6 +142,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.verify.outputs.source_sha }}
+
+      - name: Install Linux host audio build libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config portaudio19-dev libspeexdsp-dev
+
+      - name: Install macOS host audio build libraries
+        if: runner.os == 'macOS'
+        run: brew install pkgconf portaudio speexdsp
 
       - name: Set up Elixir
         uses: erlef/setup-beam@v1
@@ -222,6 +239,9 @@ jobs:
           name: synapsis-${{ inputs.version }}-linux-amd64
           path: dist
 
+      - name: Install host audio runtime libraries
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libspeexdsp1
+
       - name: Boot installed release on loopback
         env:
           RELEASE_VERSION: ${{ inputs.version }}
@@ -249,6 +269,12 @@ jobs:
           export SYNAPSIS_MEMORY_DIR="$smoke_root/memory"
           export SYNAPSIS_WORKSPACE_ROOT="$smoke_root/workspace"
           unset PHX_IP
+
+          # The installed media worker must be able to enumerate on a headless runner.
+          "$release_root/bin/synapsis" eval '
+            {:ok, %{"inputs" => inputs, "outputs" => outputs}} = Synapsis.VoiceSession.devices(:host)
+            true = is_list(inputs) and is_list(outputs)
+          '
 
           "$release_root/bin/synapsis" start >"$smoke_root/release.log" 2>&1 &
           release_pid=$!

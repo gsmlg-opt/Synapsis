@@ -6,7 +6,8 @@ FROM rust:1.99.0-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4
 FROM hexpm/elixir:1.18.4-erlang-28.3-debian-bookworm-20260316-slim AS build
 
 RUN apt-get update -y && \
-    apt-get install -y build-essential git curl ca-certificates cmake pkg-config libclang-dev && \
+    apt-get install -y build-essential git curl ca-certificates cmake pkg-config libclang-dev \
+      portaudio19-dev libspeexdsp-dev && \
     apt-get clean && rm -f /var/lib/apt/lists/*_*
 
 COPY --from=native_toolchain /usr/local/cargo /usr/local/cargo
@@ -45,7 +46,10 @@ COPY apps/synapsis_web/mix.exs apps/synapsis_web/
 COPY apps/synapsis_workspace/mix.exs apps/synapsis_workspace/
 
 RUN mix deps.get --only prod
-RUN mix deps.compile
+RUN mix deps.compile --skip-umbrella-children
+
+COPY apps/synapsis_agent/host_audio/mix.exs apps/synapsis_agent/host_audio/mix.lock apps/synapsis_agent/host_audio/
+RUN cd apps/synapsis_agent/host_audio && mix deps.get --only prod --check-locked
 
 # Install JS packages via duskmoon_npm (Phoenix JS comes from deps/ via file:)
 COPY package.json package-lock.json ./
@@ -83,7 +87,8 @@ RUN mix release synapsis
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update -y && \
-    apt-get install -y libstdc++6 openssl libncurses5 locales ca-certificates ripgrep git inotify-tools && \
+    apt-get install -y libstdc++6 openssl libncurses5 locales ca-certificates ripgrep git inotify-tools \
+      libportaudio2 libspeexdsp1 && \
     apt-get clean && rm -f /var/lib/apt/lists/*_*
 
 # Set locale

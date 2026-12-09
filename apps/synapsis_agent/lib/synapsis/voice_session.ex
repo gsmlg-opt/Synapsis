@@ -1221,7 +1221,12 @@ defmodule Synapsis.VoiceSession do
   defp open_initial_endpoint(state), do: state
 
   defp open_endpoint(state) do
-    Process.send_after(self(), {:endpoint_timeout, state.generation}, @setup_timeout)
+    timeout =
+      if state.options.mode == "host",
+        do: max(Host.open_timeout() + 1_000, @setup_timeout),
+        else: @setup_timeout
+
+    Process.send_after(self(), {:endpoint_timeout, state.generation}, timeout)
 
     case state.options.mode do
       "host" ->

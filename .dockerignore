@@ -1,6 +1,13 @@
 # Build artifacts
 _build/
 deps/
+apps/synapsis_agent/host_audio/_build/
+apps/synapsis_agent/host_audio/deps/
+apps/synapsis_agent/host_audio/priv/voice/voice_duplex
+apps/synapsis_agent/priv/voice/runtime/
+apps/synapsis_agent/priv/voice/.runtime-*/
+apps/synapsis_agent/priv/voice/Synapsis Host Audio.app/
+apps/synapsis_agent/priv/voice/.macos-audio-*/
 .elixir_ls/
 node_modules/
 **/node_modules/

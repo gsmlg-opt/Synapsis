@@ -12,11 +12,11 @@
    限定名的模型，例如 `openai/gpt-realtime`。直通路由允许手工输入资格模型，实际准入
    由网关决定。命名端点地址和 OAuth 连接会返回配置错误。
 2. 在 **Voice setup** 选择声音。使用 Backplane Realtime 时，还可选择 VAD 或手动提交。在 **Audio** 选择该类型使用的麦克风和扬声器，
-   并拖动滑块设定各自音量。Host 音量应用到所选宿主设备，最高 150%。Web 音量调节页面内
+   并拖动滑块设定各自音量。宿主音量调节本次采集或播放的音频流增益，默认 100%，最高 150%。Web 音量调节页面内
    增益，最高 200%。选择 **Use default volume** 可恢复端点默认值。**Discover browser devices**
    请求麦克风权限以列出可用设备。浏览器设备 ID 受站点和浏览器权限约束。
    保存前可用 **Test microphone** 查看本机采集峰值，或用 **Test speaker** 播放短提示音。
-   测试采用草稿中的设备和音量，在所选端点本地运行。Host 测试结束会恢复设备原音量。
+   测试采用草稿中的设备和音量，在所选端点本地运行。
 3. 如需委派，在 **Tools & delegation** 启用 `spawn_agent`，指定已保存且启用的普通 Agent
    为默认目标。普通 Agent 使用自己的模型、提示、工作区、工具和技能。其工具权限受
    父级授权上限约束。语音向普通 Agent 委派使用明确的文字任务和
@@ -53,7 +53,7 @@
 
 选择音色并保存后，主动挂断并重新拨号即可切换。同一次通话的自动重连沿用该次配置，Device Voice Agent 继续使用原来的固定会话。
 
-Synapsis 服务端连接所选服务的 `/v1/live/sessions` WebSocket，并在 `session.start` 中发送模型名。浏览器或 Linux 宿主提供单声道 24 kHz PCM16 采播。Live 持续监听并自行决定何时发声，说话期间也能听到用户；界面按设备播放进度显示播报状态。**Stop playback** 清理本地播放。聊天区按说话方展示带时间的转写。重新连接时从 Synapsis 恢复近期用户文字、可确认的语音历史及已完成的委派结果。Live 的输出字幕可以先于扬声器播放到达。
+Synapsis 服务端连接所选服务的 `/v1/live/sessions` WebSocket，并在 `session.start` 中发送模型名。浏览器或宿主音频端点提供单声道 24 kHz PCM16 采播。Live 持续监听并自行决定何时发声，说话期间也能听到用户；界面按设备播放进度显示播报状态。**Stop playback** 清理本地播放。聊天区按说话方展示带时间的转写。重新连接时从 Synapsis 恢复近期用户文字、可确认的语音历史及已完成的委派结果。Live 的输出字幕可以先于扬声器播放到达。
 
 如需执行工具，在 **Tools & delegation** 启用 `spawn_agent` 并选择已启用的普通 Agent。Synapsis 将 Live 的委派 ID 与当前通话、近期转写关联，使用目标 Agent 自己的模型和工具，沿用父级权限上限。聊天中提交的图片送往该目标 Agent 的模型，需要其支持图像输入。委派结果返回当前通话，旧连接中的委派不会因重拨而重复执行。
 
@@ -63,15 +63,19 @@ OpenAI 按 Live 连接时长计费。宿主通话在页面关闭或麦克风静�
 
 | 端点 | 环境及依赖 |
 | --- | --- |
-| Host | Linux，包括 NixOS，使用 Synapsis 进程所在主机的麦克风和扬声器。需要 Python 3、`pactl`、`libpulse-simple.so.0`、用户 PulseAudio 或 PipeWire-Pulse 服务及可加载的 WebRTC `module-echo-cancel`。 |
+| Host · macOS | 使用运行 Synapsis 的 Mac 的音频设备。PortAudio 通过 Core Audio 访问设备。登录用户需要授予 **Synapsis Host Audio** 麦克风权限。 |
+| Host · Linux（含 NixOS） | 使用 Synapsis 进程可访问的 PortAudio 设备。ALSA 硬件、ALSA 插件和音频服务提供的虚拟设备取决于宿主配置。 |
 | Browser | HTTPS 或 localhost，支持 `getUserMedia` 和 AudioWorklet 的浏览器。支持 `AudioContext.setSinkId` 时可选扬声器，其余浏览器使用系统默认输出。 |
-| macOS、Windows 宿主 | 本版可使用浏览器端点。Host 后端仅实现 Linux。 |
 
-Devenv 提供宿主 helper 的外部依赖。OTP 发布包包含 `synapsis_agent/priv/voice/pulse_audio.py`，
-宿主需提供同样的运行依赖。有条件地用 `SYNAPSIS_PULSE_LIBRARY` 指定库路径。以能访问用户
-音频服务的身份运行，设备权限和用户音频服务必须可用。容器、SSH 或系统服务可能没有该会话
-的音频权限。配置错误会报告端点不可用。单节点同一时刻只租用
-一套宿主采播设备。普通 Voice Agent 的浏览器控制连接消失时会释放其浏览器端点。
+在 macOS 上打开 Device Voice Agent 的 **Audio → Refresh host devices** 可枚举设备。首次使用 **Test microphone** 或 **Start call** 时，系统会请求为 **Synapsis Host Audio** 授权。请在运行 Synapsis 的 Mac 上允许麦克风访问。后续可在“系统设置 → 隐私与安全 → 麦克风”中更改授权。宿主采集需要已登录的图形用户会话，使用 LaunchAgent 部署时也请在该会话中测试。[Apple 麦克风权限说明](https://support.apple.com/zh-cn/guide/mac-help/mchla1b1e1fe/mac)
+
+Linux 和 macOS 共用独立的 Membrane 媒体进程。它随 Synapsis 发布包安装，设备枚举和采播使用 PortAudio，通话使用 SpeexDSP 做回声消除。Debian/Ubuntu 安装发布包时需要 `libportaudio2` 和 `libspeexdsp1`，macOS 使用 `brew install portaudio speexdsp` 安装运行库。容器内使用 ALSA 硬件时，还需将对应的 `/dev/snd` 设备映射给容器，并授予运行用户设备访问权限。
+
+从源码构建时，需要支持 C++17 的编译器、pkg-config 和上述库的开发文件。Debian/Ubuntu 可安装 `build-essential pkg-config portaudio19-dev libspeexdsp-dev`，macOS 需要 Xcode Command Line Tools 和 `brew install pkgconf portaudio speexdsp`。Devenv 会提供原生音频库。Mix 根据 `apps/synapsis_agent/host_audio/mix.lock` 构建独立的媒体 release，macOS 同时打包负责申请权限的应用。
+
+升级后进入 **Audio → Refresh host devices** 核对之前保存的设备。选择 **System default** 会在打开时使用当前系统默认设备。如果以前保存的 PulseAudio 名称或 Core Audio UID 无法对应当前设备，请重新选择并保存。可以从旧的服务配置中移除 `SYNAPSIS_PULSE_LIBRARY`。
+
+要使用打开网页的那台电脑的设备（包括 Windows），创建普通 **Voice Agent**，选择 **Audio → Discover browser devices** 并在浏览器允许麦克风访问。浏览器控制连接断开时会释放该端点。Device Voice Agent 在同一节点独占一套宿主采播设备。
 
 可在运行 Synapsis 的 IEx 会话里调用 `Synapsis.VoiceSession.start(session_id, mode: "host")` 启动宿主通话。
 服务端持有设备；调用进程退出后仍然在线。用 `Synapsis.VoiceSession.devices(:host)` 枚举设备、`status(session_id)` 读状态、
@@ -88,7 +92,7 @@ Synapsis 服务端持有长期 Realtime WebSocket 和音频控制器。VAD 自�
 语音提示保留 Agent 指令、身份与记忆；函数说明随工具发送一次。选用技能搜索工具时，
 提示列出所选 Backplane 来源的常驻可见技能名称，模型按需搜索描述和读取细节。Conversation 执行前仍按工具原始 schema 验证参数。
 媒体通道独立传递有界 PCM16、24 kHz、mono 帧，租约、代次、序号用于隔离浏览器
-和设备切换。宿主使用 Pulse 播放时钟和回声参考设备，浏览器使用设备输出时间戳。
+和设备切换。宿主用 PortAudio 的设备播放时间确认各条回复已播放的采样数，SpeexDSP 使用送往扬声器的信号作为麦克风回声参考。浏览器使用设备输出时间戳。
 宿主起播时最多等待 360 毫秒，以吸收 Realtime 音频包的到达抖动；已有足够的 PCM 帧时立即播放。
 宿主等待播放的 PCM 上限为 45 秒，用于容纳生成速度快于声卡播放速度的回复。
 无法取得可靠进度时，UI 标记进度未知，截断保守使用零，避免把未确认的内容保留为已听。

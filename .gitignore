@@ -1,6 +1,12 @@
 # The directory Mix will write compiled artifacts to.
 /_build/
 _build/
+/apps/synapsis_agent/priv/voice/Synapsis Host Audio.app/
+/apps/synapsis_agent/priv/voice/.macos-audio-*/
+/apps/synapsis_agent/priv/voice/runtime/
+/apps/synapsis_agent/priv/voice/.runtime-*/
+/apps/synapsis_agent/host_audio/deps/
+/apps/synapsis_agent/host_audio/priv/voice/voice_duplex
 
 # If you run "mix test --cover", coverage assets end up here.
 /cover/

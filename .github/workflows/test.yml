@@ -15,6 +15,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
+      - name: Install host audio build libraries
+        run: sudo apt-get update && sudo apt-get install -y pkg-config portaudio19-dev libspeexdsp-dev
+
       - name: Set up Elixir
         uses: erlef/setup-beam@v1
         with:
@@ -47,3 +50,9 @@ jobs:
       # (node-local Ra), files, and the memory port — all started by the apps.
       - name: Run tests
         run: SYNAPSIS_FILESYSTEM_NODE="$(node -p 'process.execPath')" mix test
+
+      - name: Test the standalone host audio pipeline
+        working-directory: apps/synapsis_agent/host_audio
+        run: |
+          mix deps.get --check-locked
+          mix test
