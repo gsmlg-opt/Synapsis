@@ -160,11 +160,6 @@
     max-inline-size: 48%;
   }
 
-  .synapsis-session-composer .chat-composer-editor {
-    max-height: max(2lh, 22dvh);
-    overflow-y: auto !important;
-  }
-
   .synapsis-react-chat .synapsis-chat-queue {
     flex-shrink: 0;
   }
@@ -367,6 +362,14 @@
 
 .synapsis-react-chat [aria-label="Transcript scrolling"] {
   inset-inline-end: max(0.75rem, calc((100% - var(--chat-thread-width)) / 2));
+}
+
+/* WORKAROUND(upstream): duskmoon-dev/duskmoon-web#8
+   Keep the row limits in effect while the composer measures at height: auto. */
+.synapsis-session-composer textarea.chat-composer-editor {
+  min-height: 2lh;
+  max-height: clamp(2lh, 22dvh, 8lh);
+  overflow-y: auto !important;
 }
 
 /* Share the row above the session composer between activity and scroll controls. */
