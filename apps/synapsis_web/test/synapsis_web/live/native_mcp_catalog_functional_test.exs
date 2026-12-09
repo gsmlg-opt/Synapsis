@@ -77,20 +77,30 @@ defmodule SynapsisWeb.NativeMCPCatalogFunctionalTest do
     {:ok, view, _} = live(ctx.conn, ~p"/settings/mcp")
     render_async(view)
     selector = "#tools-modal-#{ctx.source.id}"
-    trigger = "button[commandfor='tools-modal-#{ctx.source.id}']"
-    assert has_element?(view, trigger, "1 tool(s)")
+    grid = "mcp-servers-grid"
+    trigger = "button[phx-click='show_tools'][phx-value-id='#{ctx.source.id}']"
+    assert grid_has_element?(view, grid, trigger, "1 tool(s)")
+    refute has_element?(view, selector)
+    grid_click(view, grid, trigger)
     assert has_element?(view, selector, "Original")
 
     set_tools(ctx, [{"echo", "Replacement"}, {"second", "Second tool"}])
-    assert has_element?(view, trigger, "2 tool(s)")
+    assert grid_has_element?(view, grid, trigger, "2 tool(s)")
     assert has_element?(view, selector, "Replacement")
     refute has_element?(view, selector, "Original")
 
+    render_hook(view, "hide_tools", %{})
+    refute has_element?(view, selector)
+    grid_click(view, grid, trigger)
+    assert has_element?(view, selector, "Replacement")
+
     set_tools(ctx, [])
+    refute grid_has_element?(view, grid, trigger)
     refute has_element?(view, selector)
     assert :ok = Synapsis.MCP.stop(ctx.source.name)
-    refute has_element?(view, "[phx-click='stop_plugin'][phx-value-name='#{ctx.source.name}']")
-    assert has_element?(view, "[phx-click='start_plugin'][phx-value-name='#{ctx.source.name}']")
+    row = "[data-grid-row='#{ctx.source.id}']"
+    refute grid_has_element?(view, grid, "#{row} [phx-click='stop_plugin']")
+    assert grid_has_element?(view, grid, "#{row} [phx-click='start_plugin']")
   end
 
   test "legacy Agent keeps saved unavailable selections while discovery refreshes", ctx do

@@ -3,7 +3,7 @@ defmodule SynapsisWeb.MCPLive.Show do
   use SynapsisWeb.ReactFormEvents
   require Logger
 
-  alias Synapsis.{Config.Store, MCPConfig, MCPConfigs, Providers}
+  alias Synapsis.{Config.Store, MCPConfig, MCPConfigs, PluginInventory, Providers}
   alias Synapsis.Backplane.Sync
 
   @impl true
@@ -16,9 +16,9 @@ defmodule SynapsisWeb.MCPLive.Show do
         end
 
         {:ok,
-         assign(socket,
-           config: config,
-           page_title: config.name,
+         socket
+         |> assign_config(config)
+         |> assign(
            catalog_loading: false,
            catalog_error: nil,
            form_values: form_values_from_config(config)
@@ -42,6 +42,11 @@ defmodule SynapsisWeb.MCPLive.Show do
 
   def handle_event("change_config_form", params, socket) do
     {:noreply, assign(socket, form_values: Map.drop(params, ["_target"]))}
+  end
+
+  def handle_event("update_config", _params, %{assigns: %{plugin: plugin}} = socket)
+      when not is_nil(plugin) do
+    {:noreply, put_flash(socket, :error, "Manage this MCP server in Plugins")}
   end
 
   def handle_event("update_config", params, socket) do
@@ -131,7 +136,7 @@ defmodule SynapsisWeb.MCPLive.Show do
          |> push_navigate(to: ~p"/settings/mcp")}
 
       config ->
-        {:noreply, assign(socket, config: config, page_title: config.name)}
+        {:noreply, assign_config(socket, config)}
     end
   end
 
@@ -202,11 +207,8 @@ defmodule SynapsisWeb.MCPLive.Show do
 
     socket =
       socket
-      |> assign(
-        config: config,
-        page_title: config.name,
-        form_values: form_values_from_config(config)
-      )
+      |> assign_config(config)
+      |> assign(form_values: form_values_from_config(config))
       |> reset_react_form("mcp-config-form", form_values_from_config(config))
 
     cond do
@@ -219,6 +221,16 @@ defmodule SynapsisWeb.MCPLive.Show do
       true ->
         put_flash(socket, :info, "MCP server updated")
     end
+  end
+
+  defp assign_config(socket, config) do
+    plugin = Map.get(PluginInventory.mcp_sources(), config.id)
+
+    assign(socket,
+      config: config,
+      plugin: plugin,
+      page_title: if(plugin, do: plugin.name, else: config.name)
+    )
   end
 
   defp refresh_catalog(socket, id) do
@@ -346,10 +358,15 @@ defmodule SynapsisWeb.MCPLive.Show do
     <SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout section={:mcp}>
       <.breadcrumb class="mb-4">
         <:crumb to={~p"/settings/mcp"}>MCP Servers</:crumb>
-        <:crumb>{@config.name}</:crumb>
+        <:crumb>{@page_title}</:crumb>
       </.breadcrumb>
 
-      <h2 class="text-xl font-bold mb-6">{@config.name}</h2>
+      <div class="mb-6 flex flex-wrap items-center gap-2">
+        <h2 class="text-xl font-bold">{@page_title}</h2>
+        <.dm_badge :if={@plugin} variant="secondary" size="sm" soft>
+          Plugin · {@plugin.plugin_name}
+        </.dm_badge>
+      </div>
 
       <.dm_card variant="bordered" class="mb-4">
         <:title>Live tool discovery</:title>
@@ -362,7 +379,27 @@ defmodule SynapsisWeb.MCPLive.Show do
         <p :if={@catalog_error} role="alert" class="text-error mt-2">{@catalog_error}</p>
       </.dm_card>
 
-      <.dm_card variant="bordered">
+      <.dm_card :if={@plugin} variant="bordered">
+        <:title>Plugin configuration</:title>
+        <.dm_list compact>
+          <:item title="Transport" subtitle={@config.transport} />
+          <:item :if={@config.transport == "stdio"} title="Command">
+            <code class="break-all">{Enum.join([@config.command | @config.args || []], " ")}</code>
+          </:item>
+          <:item :if={@config.url} title="URL">
+            <code class="break-all">{@config.url}</code>
+          </:item>
+          <:item :if={map_size(@config.env || %{}) > 0} title="Environment variables">
+            {@config.env |> Map.keys() |> Enum.sort() |> Enum.join(", ")}
+          </:item>
+          <:item :if={map_size(@config.headers || %{}) > 0} title="Headers">
+            {@config.headers |> Map.keys() |> Enum.sort() |> Enum.join(", ")}
+          </:item>
+        </.dm_list>
+        <.dm_link navigate={~p"/settings/plugins"}>Manage in Plugins</.dm_link>
+      </.dm_card>
+
+      <.dm_card :if={!@plugin} variant="bordered">
         <.react_form
           for={%{}}
           id="mcp-config-form"

@@ -15,14 +15,14 @@ defmodule SynapsisWeb.MCPLive.Index do
 
     {:ok,
      assign(socket,
-       configs: [],
+       servers: [],
+       tool_server: nil,
        page_title: "MCP Servers",
-       plugin_states: %{},
        custom_form: %{},
        show_form: false,
        show_import: false,
        modal_error: nil,
-       source_providers: Synapsis.Backplane.ProviderSource.available(),
+       source_providers: [],
        catalog_loading: false,
        catalog_errors: %{}
      )}
@@ -30,12 +30,7 @@ defmodule SynapsisWeb.MCPLive.Index do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    configs = list_configs()
-    plugin_states = load_plugin_states(configs)
-
-    {:noreply,
-     apply_action(socket, socket.assigns.live_action, params)
-     |> assign(configs: configs, plugin_states: plugin_states)}
+    {:noreply, socket |> apply_action(socket.assigns.live_action, params) |> refresh_states()}
   end
 
   defp apply_action(socket, :new, _params) do
@@ -103,7 +98,7 @@ defmodule SynapsisWeb.MCPLive.Index do
         {:noreply, modal_error(socket, "No MCP servers found in JSON")}
 
       {:ok, servers} ->
-        configured = Enum.map(socket.assigns.configs, & &1.name) |> MapSet.new()
+        configured = MapSet.new(socket.assigns.servers, & &1.config.name)
         {imported, skipped} = import_mcp_servers(servers, configured)
 
         msg =
@@ -115,7 +110,8 @@ defmodule SynapsisWeb.MCPLive.Index do
 
         {:noreply,
          socket
-         |> assign(show_import: false, modal_error: nil, configs: list_configs())
+         |> refresh_states()
+         |> assign(show_import: false, modal_error: nil)
          |> reset_react_form("mcp-import-form")
          |> put_flash(:info, msg)}
 
@@ -184,7 +180,7 @@ defmodule SynapsisWeb.MCPLive.Index do
       {:ok, _config} ->
         {:noreply,
          socket
-         |> assign(configs: list_configs(), show_form: false, modal_error: nil)
+         |> assign(show_form: false, modal_error: nil)
          |> reset_react_form("mcp-create-form")
          |> put_flash(:info, "MCP server added")
          |> push_patch(to: ~p"/settings/mcp")}
@@ -233,84 +229,59 @@ defmodule SynapsisWeb.MCPLive.Index do
   end
 
   def handle_event("delete_config", %{"id" => id}, socket) do
-    case MCPConfigs.get(id) do
-      nil ->
-        :ok
-
-      config ->
-        Synapsis.MCP.stop(config.name)
-        MCPConfigs.delete(config)
+    with %{} = config <- MCPConfigs.get(id),
+         {:ok, _} <- MCPConfigs.delete(config) do
+      Synapsis.MCP.stop(config.name)
+      {:noreply, refresh_states(socket)}
+    else
+      nil -> {:noreply, refresh_states(socket)}
+      {:error, _} -> {:noreply, put_flash(socket, :error, "Failed to delete MCP server")}
     end
-
-    configs = list_configs()
-    {:noreply, assign(socket, configs: configs, plugin_states: load_plugin_states(configs))}
   end
 
-  def handle_event("start_plugin", %{"name" => name}, socket) do
-    case MCPConfigs.get_by_name(name) do
-      nil ->
-        {:noreply, put_flash(socket, :error, "Config not found")}
-
-      config ->
-        case Synapsis.MCP.start(config) do
-          {:ok, _pid} ->
-            Process.send_after(self(), :refresh_plugin_states, 3000)
-
-            {:noreply,
-             socket
-             |> refresh_states()
-             |> put_flash(:info, "MCP server '#{name}' starting...")}
-
-          {:error, reason} ->
-            Logger.warning("mcp_start_failed", name: name, reason: inspect(reason))
-
-            {:noreply,
-             put_flash(
-               socket,
-               :error,
-               "Failed to start MCP server '#{name}': #{format_start_error(reason)}"
-             )}
+  def handle_event(event, %{"id" => id}, socket)
+      when event in ["start_plugin", "restart_plugin", "stop_plugin"] do
+    with %{name: label} <- Enum.find(socket.assigns.servers, &(&1.id == id)),
+         %{} = config <- MCPConfigs.get(id) do
+      {action, result, status} =
+        case event do
+          "start_plugin" -> {"start", Synapsis.MCP.start(config), "starting…"}
+          "restart_plugin" -> {"restart", Synapsis.MCP.restart(config), "restarting…"}
+          "stop_plugin" -> {"stop", Synapsis.MCP.stop(config.name), "stopped"}
         end
+
+      case result do
+        {:error, reason} ->
+          Logger.warning("mcp_control_failed",
+            action: action,
+            name: config.name,
+            reason: inspect(reason)
+          )
+
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             "Failed to #{action} MCP server '#{label}': #{format_start_error(reason)}"
+           )}
+
+        _ok ->
+          if event != "stop_plugin", do: Process.send_after(self(), :refresh_plugin_states, 3000)
+
+          {:noreply,
+           socket |> refresh_states() |> put_flash(:info, "MCP server '#{label}' #{status}")}
+      end
+    else
+      nil -> {:noreply, put_flash(socket, :error, "Config not found")}
     end
   end
 
-  def handle_event("restart_plugin", %{"name" => name}, socket) do
-    case MCPConfigs.get_by_name(name) do
-      nil ->
-        {:noreply, put_flash(socket, :error, "Config not found")}
-
-      config ->
-        case Synapsis.MCP.restart(config) do
-          :ok ->
-            Process.send_after(self(), :refresh_plugin_states, 3000)
-
-            {:noreply,
-             socket
-             |> refresh_states()
-             |> put_flash(:info, "MCP server '#{name}' restarting...")}
-
-          {:error, reason} ->
-            Logger.warning("mcp_restart_failed", name: name, reason: inspect(reason))
-
-            {:noreply,
-             put_flash(
-               socket,
-               :error,
-               "Failed to restart MCP server '#{name}': #{format_start_error(reason)}"
-             )}
-        end
-    end
+  def handle_event("show_tools", %{"id" => id}, socket) do
+    {:noreply, assign(socket, tool_server: tool_server(socket.assigns.servers, id))}
   end
 
-  def handle_event("stop_plugin", %{"name" => name}, socket) do
-    Synapsis.MCP.stop(name)
-    configs = list_configs()
-
-    {:noreply,
-     socket
-     |> assign(configs: configs, plugin_states: load_plugin_states(configs))
-     |> put_flash(:info, "MCP server '#{name}' stopped")}
-  end
+  def handle_event("hide_tools", _params, socket),
+    do: {:noreply, assign(socket, tool_server: nil)}
 
   @impl true
   def handle_info(:refresh_connected_catalog, socket) do
@@ -350,18 +321,19 @@ defmodule SynapsisWeb.MCPLive.Index do
   end
 
   defp refresh_states(socket) do
-    configs = list_configs()
+    servers = list_servers()
+    selected = socket.assigns.tool_server
 
     assign(socket,
-      configs: configs,
-      plugin_states: load_plugin_states(configs),
+      servers: servers,
+      tool_server: selected && tool_server(servers, selected.id),
       source_providers: Synapsis.Backplane.ProviderSource.available()
     )
   end
 
   defp refresh_renamed_server(socket, %{enabled: true, id: id, name: name}) do
-    case Enum.find(socket.assigns.configs, &(&1.id == id)) do
-      %{name: previous} when previous != name ->
+    case Enum.find(socket.assigns.servers, &(&1.id == id)) do
+      %{config: %{name: previous}} when previous != name ->
         socket
         |> assign(catalog_loading: true, catalog_errors: %{})
         |> start_async(:mcp_catalog, fn -> %{id => Synapsis.MCP.refresh(id)} end)
@@ -390,18 +362,28 @@ defmodule SynapsisWeb.MCPLive.Index do
     end
   end
 
-  defp list_configs, do: MCPConfigs.list()
+  defp tool_server(servers, id), do: Enum.find(servers, &(&1.id == id && &1.tools != []))
 
-  # Running state belongs to MCP processes; tool names/counts belong to source metadata.
-  defp load_plugin_states(configs) do
+  defp list_servers do
+    plugins = Synapsis.PluginInventory.mcp_sources()
     tools_by_source = Enum.group_by(Synapsis.MCP.source_catalog(), & &1.mcp_config_id)
-    running = MapSet.new(Synapsis.MCP.list())
+    running_names = MapSet.new(Synapsis.MCP.list())
 
-    for config <- configs, into: %{} do
-      running? = MapSet.member?(running, config.name)
-      tools = if running?, do: Map.get(tools_by_source, config.id, []), else: []
-      {config.name, %{running: running?, tools: tools}}
-    end
+    MCPConfigs.list()
+    |> Enum.map(fn config ->
+      plugin = plugins[config.id]
+      running = MapSet.member?(running_names, config.name)
+
+      %{
+        id: config.id,
+        name: if(plugin, do: plugin.name, else: config.name),
+        plugin: plugin,
+        config: config,
+        running: running,
+        tools: if(running, do: Map.get(tools_by_source, config.id, []), else: [])
+      }
+    end)
+    |> Enum.sort_by(&{String.downcase(&1.name), &1.config.name})
   end
 
   defp parse_mcp_json(json) do
@@ -541,11 +523,9 @@ defmodule SynapsisWeb.MCPLive.Index do
         </div>
       </div>
 
-      <div :if={map_size(@catalog_errors) > 0} class="mb-4 space-y-2">
-        <p :for={{id, _error} <- @catalog_errors} role="alert" class="text-error text-sm">
-          Tool discovery failed for {id}. Tools are unavailable until a successful refresh.
-        </p>
-      </div>
+      <p :if={@catalog_errors["catalog"]} role="alert" class="mb-4 text-error text-sm">
+        Tool discovery failed. Refresh live tools to try again.
+      </p>
 
       <%!-- Import JSON form --%>
       <.dm_modal
@@ -746,136 +726,160 @@ defmodule SynapsisWeb.MCPLive.Index do
         </:body>
       </.dm_modal>
 
-      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        <.dm_card
-          :for={config <- @configs}
-          variant="bordered"
-        >
-          <% ps = Map.get(@plugin_states, config.name, %{running: false, tools: []}) %>
-          <div class="flex justify-between items-start mb-2">
-            <.dm_link
-              navigate={~p"/settings/mcp/#{config.id}"}
-              class="font-medium hover:text-primary transition-colors"
-            >
-              {config.name}
+      <.data_grid
+        :if={@servers != []}
+        id="mcp-servers-grid"
+        label="MCP servers"
+        data={@servers}
+        row_id={& &1.id}
+        page_size={10}
+      >
+        <:col :let={server} label="Name" width={170}>
+          <.dm_link navigate={~p"/settings/mcp/#{server.id}"} class="font-medium">
+            {server.name}
+          </.dm_link>
+        </:col>
+        <:col :let={server} label="Source" width={155}>
+          <div :if={server.plugin} class="flex flex-wrap items-center gap-1">
+            <.dm_badge variant="secondary" size="xs">Plugin</.dm_badge>
+            <.dm_link navigate={~p"/settings/plugins"} class="text-xs">
+              {server.plugin.plugin_name}
             </.dm_link>
-            <div class="flex items-center gap-2">
-              <.dm_switch
-                name={"toggle_#{config.id}"}
-                checked={config.enabled}
-                phx-click="toggle_enabled"
-                phx-value-id={config.id}
-              />
+          </div>
+          <span :if={!server.plugin}>{if server.config.provider_id, do: "Provider", else: "Custom"}</span>
+        </:col>
+        <:col :let={server} label="Connection" width={240} class="min-w-0 text-xs">
+          <div>{server.config.transport}</div>
+          <div class="truncate text-on-surface-variant" title={connection_target(server.config)}>
+            {connection_target(server.config)}
+          </div>
+          <span :if={map_size(server.config.env || %{}) > 0} class="text-on-surface-variant">
+            {map_size(server.config.env)} env var(s)
+          </span>
+        </:col>
+        <:col
+          :let={server}
+          label="Enabled"
+          value_type="boolean"
+          filter_options={["true", "false"]}
+          search_value={&to_string(&1.config.enabled)}
+          width={95}
+        >
+          <.dm_switch
+            :if={!server.plugin}
+            name={"toggle_#{server.id}"}
+            checked={server.config.enabled}
+            size="sm"
+            aria-label={"Enable #{server.name}"}
+            phx-click="toggle_enabled"
+            phx-value-id={server.id}
+          />
+          <span :if={server.plugin}>{if server.config.enabled, do: "Enabled", else: "Disabled"}</span>
+        </:col>
+        <:col
+          :let={server}
+          label="Status"
+          value_type="enum"
+          filter_options={["Running", "Stopped"]}
+          width={105}
+        >
+          <.dm_badge variant={if server.running, do: "info", else: "ghost"} size="xs">
+            {if server.running, do: "Running", else: "Stopped"}
+          </.dm_badge>
+        </:col>
+        <:col :let={server} label="Tools" width={135}>
+          <%= cond do %>
+            <% Map.has_key?(@catalog_errors, server.id) -> %>
+              <span class="text-error" title="Tools are unavailable until a successful refresh.">Discovery failed</span>
+            <% server.tools != [] -> %>
               <.dm_btn
                 variant="ghost"
                 size="xs"
-                class="text-error hover:text-error/80 ml-1"
-                confirm="Delete this MCP server?"
-                phx-click="delete_config"
-                phx-value-id={config.id}
+                phx-click="show_tools"
+                phx-value-id={server.id}
+                aria-haspopup="dialog"
               >
-                Delete
+                {length(server.tools)} tool(s)
               </.dm_btn>
-            </div>
-          </div>
-          <div class="text-xs text-on-surface-variant">
-            {config.transport}
-            <span :if={config.command}>{" | #{config.command}"}</span>
-            <span :if={config.args != []}>
-              {" " <> Enum.join(config.args, " ")}
-            </span>
-          </div>
-          <div :if={config.url} class="text-xs text-on-surface-variant mt-1 truncate">
-            {config.url}
-          </div>
-          <div :if={map_size(config.env || %{}) > 0} class="text-xs text-warning mt-1">
-            {"#{map_size(config.env)} env var(s)"}
-          </div>
-          <div class="mt-2 flex items-center gap-2 flex-wrap">
-            <span :if={config.enabled} class="badge badge-sm badge-success">
-              Enabled
-            </span>
-            <span :if={!config.enabled} class="badge badge-sm badge-ghost">
-              Disabled
-            </span>
-            <span :if={ps[:running]} class="badge badge-sm badge-info">
-              Running
-            </span>
-            <span :if={!ps[:running]} class="badge badge-sm badge-ghost">
-              Stopped
-            </span>
-            <.dm_btn
-              :if={!ps[:running]}
-              variant="primary"
-              size="xs"
-              phx-click="start_plugin"
-              phx-value-name={config.name}
-            >
+            <% server.running -> %>
+              0
+            <% true -> %>
+              —
+          <% end %>
+        </:col>
+        <:col :let={server} label="Actions" searchable={false} width={185}>
+          <div class="flex flex-wrap items-center gap-1">
+            <.dm_btn :if={!server.running} size="xs" phx-click="start_plugin" phx-value-id={server.id}>
               Start
             </.dm_btn>
             <.dm_btn
-              :if={ps[:running]}
+              :if={server.running}
               variant="ghost"
               size="xs"
               phx-click="restart_plugin"
-              phx-value-name={config.name}
+              phx-value-id={server.id}
             >
               Restart
             </.dm_btn>
             <.dm_btn
-              :if={ps[:running]}
+              :if={server.running}
               variant="ghost"
               size="xs"
               phx-click="stop_plugin"
-              phx-value-name={config.name}
+              phx-value-id={server.id}
             >
               Stop
             </.dm_btn>
-            <%!-- Tools button with count --%>
-            <.dm_modal
-              :if={ps[:running] && ps[:tools] != []}
-              id={"tools-modal-#{config.id}"}
-              size="lg"
+            <.dm_btn
+              :if={!server.plugin}
+              variant="ghost"
+              size="xs"
+              class="text-error"
+              confirm={"Delete #{server.name}?"}
+              phx-click="delete_config"
+              phx-value-id={server.id}
             >
-              <:trigger :let={dialog_id}>
-                <.dm_btn
-                  variant="ghost"
-                  size="xs"
-                  class="text-primary"
-                  command="show-modal"
-                  commandfor={dialog_id}
-                >
-                  <.dm_mdi name="puzzle-outline" class="w-3 h-3 mr-1" />
-                  {length(ps[:tools])} tool(s)
-                </.dm_btn>
-              </:trigger>
-              <:title>Tools — {config.name}</:title>
-              <:body>
-                <div class="w-full overflow-y-auto max-h-96">
-                  <div
-                    :for={tool <- ps[:tools]}
-                    class="border-b border-outline-variant last:border-b-0 py-3"
-                  >
-                    <div class="font-mono text-sm font-semibold text-primary">
-                      {tool.name}
-                    </div>
-                    <div :if={tool.description} class="text-sm text-on-surface-variant mt-1">
-                      {tool.description}
-                    </div>
-                  </div>
-                </div>
-              </:body>
-            </.dm_modal>
+              Delete
+            </.dm_btn>
           </div>
-        </.dm_card>
-      </div>
+        </:col>
+      </.data_grid>
 
-      <div :if={@configs == []} class="text-center text-on-surface-variant py-12">
+      <.dm_modal
+        :if={@tool_server}
+        id={"tools-modal-#{@tool_server.id}"}
+        size="lg"
+        class="synapsis-mcp-modal"
+        phx-hook="MCPFormModal"
+        data-close-event="hide_tools"
+      >
+        <:title>Tools — {@tool_server.name}</:title>
+        <:body>
+          <div class="w-full overflow-y-auto max-h-96">
+            <div
+              :for={tool <- @tool_server.tools}
+              class="border-b border-outline-variant last:border-b-0 py-3"
+            >
+              <div class="font-mono text-sm font-semibold text-primary">{tool.name}</div>
+              <div :if={tool.description} class="text-sm text-on-surface-variant mt-1">
+                {tool.description}
+              </div>
+            </div>
+          </div>
+        </:body>
+      </.dm_modal>
+
+      <div :if={@servers == []} class="text-center text-on-surface-variant py-12">
         No MCP servers configured. Click "+ Add MCP Server" to get started.
       </div>
     </SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout>
     """
   end
+
+  defp connection_target(%{transport: "stdio"} = config),
+    do: Enum.join([config.command | config.args || []], " ")
+
+  defp connection_target(config), do: config.url
 
   # Turn a plugin start failure into a concise, actionable flash message. The
   # raw reason (full body, stacktrace) is still logged via mcp_start_failed.

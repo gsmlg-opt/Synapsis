@@ -3,10 +3,13 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
 
   import SynapsisWeb.ReactFormHelpers
 
-  alias Synapsis.MCPConfigs
+  alias Synapsis.{Config.Store, MCPConfigs, PluginInventory}
+
+  @grid "mcp-servers-grid"
 
   defmodule NoopRefresh do
     def refresh, do: %{}
+    def fail_source(id), do: %{id => {:error, :discovery_failed}}
   end
 
   defmodule ObservedRefresh do
@@ -96,7 +99,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
     create_mcp_config(%{name: "configured-first", command: "test-cmd"})
     {:ok, view, _html} = live(conn, ~p"/settings/mcp")
 
-    assert has_element?(view, "a[href^='/settings/mcp/']", "configured-first")
+    assert grid_has_element?(view, @grid, "a[href^='/settings/mcp/']", "configured-first")
     assert has_element?(view, "[phx-click='refresh_catalog']")
     refute has_element?(view, "[data-form-id='mcp-provider-form']")
     refute has_element?(view, "[data-form-id='mcp-create-form']")
@@ -106,7 +109,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
     assert has_element?(view, "#mcp-import-modal [data-form-id='mcp-import-form']")
     refute has_element?(view, "[data-form-id='mcp-create-form']")
     refute has_element?(view, "[data-form-id='mcp-provider-form']")
-    assert has_element?(view, "a[href^='/settings/mcp/']", "configured-first")
+    assert grid_has_element?(view, @grid, "a[href^='/settings/mcp/']", "configured-first")
   end
 
   test "Add modal creates a provider source using its default endpoint", %{conn: conn} do
@@ -150,7 +153,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
     assert config.url == "https://backplane.example.test/mcp"
     assert config.transport == "streamable_http"
     assert config.config["provider_url_override"] == false
-    assert has_element?(view, "a[href='/settings/mcp/#{config.id}']", config.name)
+    assert grid_has_element?(view, @grid, "a[href='/settings/mcp/#{config.id}']", config.name)
   end
 
   test "Add modal accepts an explicit provider URL override", %{conn: conn} do
@@ -265,6 +268,56 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
   end
 
   describe "MCP servers page" do
+    test "identifies plugin sources and keeps identically named components in distinct rows", %{
+      conn: conn
+    } do
+      short_name = "issue-tracker"
+      first = install_plugin_mcp("team-tools", short_name)
+      second = install_plugin_mcp("other-tools", short_name)
+      manual = create_mcp_config(%{name: "team-tools-issue-tracker-deadbeef", command: "test"})
+      {:ok, view, _html} = live(conn, ~p"/settings/mcp")
+
+      assert has_element?(view, "##{@grid}[phx-hook='SynapsisDataGrid']")
+
+      for {config, plugin_name} <- [{first, "team-tools"}, {second, "other-tools"}] do
+        row = "[data-grid-row='#{config.id}']"
+        detail = "#{row} a[href='/settings/mcp/#{config.id}']"
+        assert grid_has_element?(view, @grid, detail, short_name)
+        refute grid_has_element?(view, @grid, detail, plugin_name)
+        refute grid_has_element?(view, @grid, detail, String.slice(config.id, 0, 8))
+        assert grid_has_element?(view, @grid, "#{row} [data-label='Source'] .badge", "Plugin")
+        assert grid_has_element?(view, @grid, "#{row} a[href='/settings/plugins']", plugin_name)
+        start = "#{row} [phx-click='start_plugin'][phx-value-id='#{config.id}']"
+        assert grid_has_element?(view, @grid, start)
+        refute grid_has_element?(view, @grid, "#{row} [phx-click='delete_config']")
+        refute grid_has_element?(view, @grid, "#{row} [phx-click='toggle_enabled']")
+      end
+
+      row = "[data-grid-row='#{manual.id}']"
+      detail = "#{row} a[href='/settings/mcp/#{manual.id}']"
+      assert grid_has_element?(view, @grid, detail, manual.name)
+      refute grid_has_element?(view, @grid, "#{row} [data-label='Source'] .badge", "Plugin")
+      assert grid_has_element?(view, @grid, "#{row} [phx-click='delete_config']")
+    end
+
+    test "clears a row's discovery failure after a successful refresh", %{conn: conn} do
+      failed = create_mcp_config(%{name: "offline", command: "test"})
+      other = create_mcp_config(%{name: "other", command: "test"})
+      Application.put_env(:synapsis_core, :mcp_refresh, {NoopRefresh, :fail_source, [failed.id]})
+
+      {:ok, view, _html} = live(conn, ~p"/settings/mcp")
+      render_async(view)
+      cell = "[data-grid-row='#{failed.id}'] [data-label='Tools']"
+      assert grid_has_element?(view, @grid, cell, "Discovery failed")
+      refute grid_has_element?(view, @grid, "[data-grid-row='#{other.id}']", "Discovery failed")
+      refute has_element?(view, "[role='alert']", failed.id)
+
+      Application.put_env(:synapsis_core, :mcp_refresh, {NoopRefresh, :refresh, []})
+      view |> element("[phx-click='refresh_catalog']") |> render_click()
+      render_async(view)
+      refute grid_has_element?(view, @grid, cell, "Discovery failed")
+    end
+
     test "mounts and renders heading", %{conn: conn} do
       {:ok, view, html} = live(conn, ~p"/settings/mcp")
       assert html =~ "MCP Servers"
@@ -327,7 +380,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
 
       assert has_element?(view, "#mcp-create-modal-title", "New MCP Server")
       assert has_element?(view, "#mcp-create-modal #mcp-create-name[autofocus]")
-      assert has_element?(view, "a[href^='/settings/mcp/']", "behind-modal")
+      assert grid_has_element?(view, @grid, "a[href^='/settings/mcp/']", "behind-modal")
       refute has_element?(view, "#mcp-import-modal")
 
       view
@@ -336,7 +389,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
 
       assert_patch(view, ~p"/settings/mcp")
       refute has_element?(view, "#mcp-create-modal")
-      assert has_element?(view, "a[href^='/settings/mcp/']", "behind-modal")
+      assert grid_has_element?(view, @grid, "a[href^='/settings/mcp/']", "behind-modal")
     end
 
     test "create modal closes on Escape, backdrop and header close notifications", %{conn: conn} do
@@ -503,9 +556,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
       {:ok, view, html} = live(conn, ~p"/settings/mcp")
       assert html =~ "deletable"
 
-      view
-      |> element(~s(button[phx-click="delete_config"][phx-value-id="#{config.id}"]))
-      |> render_click()
+      grid_click(view, @grid, ~s([phx-click="delete_config"][phx-value-id="#{config.id}"]))
 
       html = render(view)
       refute html =~ "deletable"
@@ -516,10 +567,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
 
       {:ok, view, _html} = live(conn, ~p"/settings/mcp")
 
-      # dm_switch renders phx-click on an <input>, not a <button>
-      view
-      |> element(~s(input[phx-click="toggle_enabled"][phx-value-id="#{config.id}"]))
-      |> render_click()
+      grid_click(view, @grid, ~s([phx-click="toggle_enabled"][phx-value-id="#{config.id}"]))
 
       updated = MCPConfigs.get(config.id)
       assert updated.enabled == true
@@ -566,6 +614,33 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
       {:ok, _view, html} = live(conn, ~p"/settings/mcp")
       assert html =~ "No MCP servers configured"
     end
+  end
+
+  defp install_plugin_mcp(plugin_name, short_name) do
+    installation_id = Ecto.UUID.generate()
+    component_id = PluginInventory.component_id([installation_id, "mcp", short_name])
+    release_id = Ecto.UUID.generate()
+
+    {:ok, _} =
+      Store.put(:plugin, %{
+        "id" => installation_id,
+        "kind" => "marketplace_installation",
+        "name" => plugin_name,
+        "release_id" => release_id,
+        "mcp" => [
+          %{
+            "id" => component_id,
+            "name" => "#{plugin_name}-#{short_name}-#{String.slice(component_id, 0, 8)}",
+            "transport" => "stdio",
+            "command" => "test",
+            "enabled" => true,
+            "config" => %{"plugin_release_id" => release_id}
+          }
+        ]
+      })
+
+    on_exit(fn -> Store.delete(:plugin, installation_id) end)
+    MCPConfigs.get(component_id)
   end
 
   defp form_values(view, id) do

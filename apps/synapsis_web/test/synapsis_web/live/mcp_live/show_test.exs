@@ -3,7 +3,7 @@ defmodule SynapsisWeb.MCPLive.ShowTest do
 
   import SynapsisWeb.ReactFormHelpers
 
-  alias Synapsis.MCPConfigs
+  alias Synapsis.{Config.Store, MCPConfigs, PluginInventory}
 
   defmodule FakeMCPServer do
     use GenServer
@@ -62,6 +62,51 @@ defmodule SynapsisWeb.MCPLive.ShowTest do
     render_async(view)
     assert_receive :settings_refresh_requested
     refute_receive :settings_refresh_requested, 20
+  end
+
+  test "shows an installed plugin component by its name with read-only configuration", %{
+    conn: conn
+  } do
+    installation = Ecto.UUID.generate()
+    id = PluginInventory.component_id([installation, "mcp", "xcodebuildmcp"])
+    runtime_name = "build-ios-apps-xcodebuildmcp-" <> String.slice(id, 0, 8)
+    release_id = Ecto.UUID.generate()
+
+    component = %{
+      "id" => id,
+      "name" => runtime_name,
+      "enabled" => true,
+      "config" => %{"plugin_release_id" => release_id},
+      "transport" => "stdio",
+      "command" => "npx",
+      "args" => ["-y", "xcodebuildmcp"],
+      "env" => %{"API_TOKEN" => "fixture-plugin-token"}
+    }
+
+    assert {:ok, _} =
+             Store.put(:plugin, %{
+               "id" => installation,
+               "kind" => "marketplace_installation",
+               "name" => "build-ios-apps",
+               "release_id" => release_id,
+               "mcp" => [component]
+             })
+
+    on_exit(fn -> Store.delete(:plugin, installation) end)
+    {:ok, view, html} = live(conn, ~p"/settings/mcp/#{id}")
+
+    assert has_element?(view, "h2", "xcodebuildmcp")
+    assert has_element?(view, ".badge", "Plugin · build-ios-apps")
+    assert has_element?(view, "a[href='/settings/plugins']", "Manage in Plugins")
+    assert has_element?(view, "[phx-click='refresh_catalog']")
+    assert html =~ "npx -y xcodebuildmcp"
+    assert html =~ "API_TOKEN"
+    refute html =~ "fixture-plugin-token"
+    refute html =~ runtime_name
+    refute has_element?(view, "[data-form-id='mcp-config-form']")
+
+    render_hook(view, "update_config", %{"command" => "changed"})
+    assert MCPConfigs.get(id).command == "npx"
   end
 
   test "saving headers preserves the provider-derived URL until the URL is edited", %{conn: conn} do
