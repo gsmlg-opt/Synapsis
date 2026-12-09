@@ -369,6 +369,46 @@
   inset-inline-end: max(0.75rem, calc((100% - var(--chat-thread-width)) / 2));
 }
 
+/* Share the row above the session composer between activity and scroll controls. */
+.synapsis-session-chat > section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.synapsis-session-chat > section > * {
+  grid-column: 1 / -1;
+}
+
+.synapsis-session-chat > section > :has(> [data-chat-messages]) {
+  display: contents;
+}
+
+.synapsis-session-chat [data-chat-messages] {
+  grid-area: 1 / 1 / 2 / -1;
+}
+
+.synapsis-session-chat .chat-scroll-body {
+  padding-block-end: 0;
+}
+
+.synapsis-session-chat .chat-status.synapsis-chat-status {
+  grid-column: 1;
+  order: 1;
+  align-self: center;
+}
+
+.synapsis-session-chat [aria-label="Transcript scrolling"] {
+  position: static;
+  grid-column: 2;
+  order: 2;
+  margin-inline-end: 0.75rem;
+}
+
+.synapsis-session-chat .chat-composer {
+  order: 3;
+}
+
 /* Agent working indicator — bouncing dots */
 @keyframes agent-dot-bounce {
   0%, 80%, 100% {
