@@ -35,7 +35,7 @@ defmodule SynapsisAgent.MixProject do
       {:synapsis_provider, in_umbrella: true},
       {:synapsis_mcp, in_umbrella: true},
       {:synapsis_workspace, in_umbrella: true},
-      {:backplane_agent_runtime, "~> 1.10.115"},
+      {:backplane_agent_runtime, "~> 1.10.126"},
       {:backplane_cdp, "~> 1.10.115"},
       {:crontab, "~> 1.2.1"},
       {:tzdata, "~> 1.2.2"},

@@ -5697,9 +5697,9 @@
         "version": "0.4.1"
       }
     },
-    "outer_checksum": "7041e28513434bae0661a55e6e669c674a018589d1e2707ce0795966e4e0d077",
+    "outer_checksum": "a10e2b051585be1030759cd79ee8ffa8fe7fb2b547421e75f541ac05cbf4a18d",
     "package": "backplane_agent_runtime",
-    "package_checksum": "2b8ea095377bb54a304871e0f76b22f895377190c475a3c2bad49c567c1a11f1",
+    "package_checksum": "945a4f63a407ed741139b73bf0217db0c1dfb07a704cb23d56acbc82680f0f79",
     "public_apis": [
       {
         "exports": [
@@ -5743,7 +5743,7 @@
         ],
         "module": "Elixir.Backplane.AgentRuntime.Codex.Tools",
         "source": "lib/backplane/agent_runtime/codex/tools.ex",
-        "source_sha256": "da73d3a1287c050d4fad5714f84cb5ee005c6b4527705699dd35f9b900c23761"
+        "source_sha256": "48e550e65422e8f212dc6cef6176c51166b9fa1f474898fb4ed1806037a17b0c"
       },
       {
         "exports": [
@@ -6192,7 +6192,7 @@
       }
     ],
     "repository": "hexpm",
-    "version": "1.10.123"
+    "version": "1.10.126"
   },
   "readable_fetch": {
     "authority": {

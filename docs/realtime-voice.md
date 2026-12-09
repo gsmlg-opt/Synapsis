@@ -111,7 +111,7 @@ Synapsis 服务端持有长期 Realtime WebSocket 和音频控制器。VAD 自�
 文字、图片、语音转写和播放状态，使用独立的运行记录，并等待用户开始通话和提交新输入。
 Device Voice Agent 遇到结果不确定、需要恢复的运行记录时，在原会话提示恢复，不自动重放或复制。
 
-Synapsis 锁定 `backplane_agent_runtime 1.10.98`，使用有限响应的
+Synapsis 通过 `backplane_agent_runtime` 使用有限响应的
 `:response_interrupted`、`:response_activity` 和独立 total/idle 时限。网关建议使用
 Backplane `v1.10.95` 或兼容新版，运行其迁移并给 Realtime 服务配置独立的会话输入和
 输出预算。旧路由迁移会保留原有额度。连续 24 kHz 音频需要显式检查额度和时长。
