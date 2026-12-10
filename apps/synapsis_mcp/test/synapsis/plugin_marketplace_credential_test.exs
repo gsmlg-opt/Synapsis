@@ -42,8 +42,9 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
           })
 
         "tools/list" ->
+          conn = conn |> rpc_reply(request, %{tools: []}) |> send_resp()
           send(owner, {:discovered, conn.query_string, get_req_header(conn, "authorization")})
-          rpc_reply(conn, request, %{tools: []})
+          conn
 
         _notification ->
           resp(conn, 202, "")
@@ -82,12 +83,12 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
 
     source = component(record, url)
     other = component(record, url <> "&second=1")
-    assert_receive {:discovered, "tenant=one", []}, 5_000
-    assert_receive {:discovered, "tenant=one&second=1", []}, 5_000
+    assert_discovered("tenant=one")
+    assert_discovered("tenant=one&second=1")
     assert authorization(source["id"]) == []
     assert {:error, :credential_unavailable} = bind(record, source, Ecto.UUID.generate())
     assert {:ok, _} = bind(record, source, mcp_key.id)
-    assert_receive {:discovered, "tenant=one", ["Bearer component-token"]}, 5_000
+    assert_discovered("tenant=one", ["Bearer component-token"])
     assert :ok = Store.reload(:plugin)
     [installed] = PluginMarketplace.installed() |> Enum.filter(&(&1["id"] == record["id"]))
     assert component(installed, url)["config"]["plugin_credential_id"] == mcp_key.id
@@ -112,28 +113,37 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
     assert {:error, :credential_unavailable} = request_headers(opts)
     assert {:error, {:in_use, [%{kind: :plugin_mcp}]}} = Credentials.delete(mcp_key.id)
     {:ok, _} = PluginMarketplace.set_enabled(record["id"], true)
-    assert_receive {:discovered, "tenant=one", ["Bearer component-token"]}, 5_000
+    assert_discovered("tenant=one", ["Bearer component-token"])
+    assert_discovered("tenant=one&second=1")
     {:ok, upgraded} = install(registry_url, two)
+    assert_discovered("tenant=one", ["Bearer component-token"])
+    assert_discovered("tenant=one&second=1")
     assert component(upgraded, url)["id"] == source["id"]
     assert authorization(source["id"]) == ["Bearer component-token"]
 
     {:streamable_http, current} = Transport.build(MCPConfigs.get(source["id"]))
     assert {:ok, %{"authorization" => "Bearer component-token"}} = request_headers(current)
     {:ok, _} = Credentials.update(mcp_key.id, %{key: "rotated-component-token"})
+    assert_discovered("tenant=one", ["Bearer rotated-component-token"])
 
     assert {:ok, %{"authorization" => "Bearer rotated-component-token"}} =
              request_headers(current)
 
     assert {:ok, _} = bind(record, source, "")
+    assert_discovered("tenant=one")
     assert {:error, :credential_unavailable} = request_headers(current)
     assert authorization(source["id"]) == []
     assert {:ok, _} = bind(record, source, mcp_key.id)
+    assert_discovered("tenant=one", ["Bearer rotated-component-token"])
     {:ok, moved} = install(registry_url, three)
+    assert_discovered("tenant=two")
+    assert_discovered("tenant=two&second=1")
     new_source = component(moved, other_url)
     assert new_source["id"] == source["id"]
     assert authorization(new_source["id"]) == []
     assert {:error, :component_changed} = bind(record, source, mcp_key.id)
     assert {:ok, _} = bind(record, new_source, mcp_key.id)
+    assert_discovered("tenant=two", ["Bearer rotated-component-token"])
     assert {:error, :credential_unavailable} = request_headers(current)
     {:streamable_http, moved_opts} = Transport.build(MCPConfigs.get(new_source["id"]))
 
@@ -145,6 +155,10 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
     refute MCPConfigs.get(source["id"])
     assert Credentials.references(mcp_key.id) == []
     assert {:ok, "rotated-component-token"} = Credentials.resolve(mcp_key.id)
+  end
+
+  defp assert_discovered(query, authorization \\ []) do
+    assert_receive {:discovered, ^query, ^authorization}, 5_000
   end
 
   defp rpc_reply(conn, request, result) do
