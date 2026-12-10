@@ -777,7 +777,10 @@ defmodule Synapsis.Session.Worker.Runtime do
   def fail(data, reason) do
     data = data |> PendingInputs.failed() |> clear_questions(:all)
     if data.runtime_task, do: Task.shutdown(data.runtime_task, :brutal_kill)
-    if is_pid(data.runtime_pid), do: SessionAdapter.cancel(data.runtime_pid)
+    # Preparation has not submitted this turn to the adapter.
+    if data.runtime_phase != :preparing and is_pid(data.runtime_pid),
+      do: SessionAdapter.cancel(data.runtime_pid)
+
     Persistence.broadcast(data.session_id, "runtime_permissions", [])
     Persistence.update_session_status(data.session_id, "error")
     Emitter.emit_session_failed(data.session_id, error_text(reason))

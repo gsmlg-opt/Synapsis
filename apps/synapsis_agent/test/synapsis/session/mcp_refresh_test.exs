@@ -222,14 +222,22 @@ defmodule Synapsis.Session.MCPRefreshTest do
     refute_receive {:mcp_worker_provider, _, _}
   end
 
-  test "an unavailable explicitly selected source fails before the provider request", ctx do
-    provider(ctx, false)
+  test "a selected source can recover on the same session after discovery failed", ctx do
+    provider(ctx, true)
     Agent.update(ctx.source_state, &%{&1 | fail: true})
     assert :ok = Worker.send_message(ctx.id, "Keep my selected tools")
     assert_receive {:run_event, %{type: "session.failed"}}, 10_000
     refute_receive {:mcp_worker_provider, _, _}
     refute_receive {:native_source_called, _}
     assert results(ctx.id) == []
+
+    Agent.update(ctx.source_state, &%{&1 | fail: false})
+    assert :ok = Worker.send_message(ctx.id, "Use the recovered source")
+    assert_receive {:mcp_worker_provider, _, handler}, 5_000
+    send(handler, :release_provider)
+    assert_receive {:native_source_called, %{"name" => "read"}}, 5_000
+    assert_receive {:run_event, %{type: "session.completed"}}, 10_000
+    assert [%Synapsis.Part.ToolResult{is_error: false}] = results(ctx.id)
   end
 
   test "stopping a Worker during discovery prevents any late provider request", ctx do
