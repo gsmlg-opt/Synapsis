@@ -80,7 +80,10 @@ defmodule Mix.Tasks.Compile.HostAudio do
 
     release = Path.join(stage, "release")
     previous = Path.join(stage, "previous")
-    env = worker_env(Path.join(stage, "build"))
+    # Mix creates relative links into dependency source trees. Building through
+    # the outer app's priv symlink makes those links resolve at the wrong depth.
+    build = Path.join([project, "_build", Path.basename(stage)])
+    env = worker_env(build)
     File.mkdir_p!(stage)
 
     try do
@@ -119,6 +122,7 @@ defmodule Mix.Tasks.Compile.HostAudio do
           Mix.raise("Could not publish host audio release at #{target}: #{inspect(reason)}")
       end
     after
+      File.rm_rf!(build)
       # Retain the previous release for recovery if the filesystem refused rollback.
       unless File.exists?(previous), do: File.rm_rf!(stage)
     end
