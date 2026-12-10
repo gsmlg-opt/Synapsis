@@ -135,20 +135,28 @@ defmodule Synapsis.Agent.Runtime.ProviderMessages do
     calls = Enum.map(Map.get(message, :tool_calls, []), &Map.put(&1, :type, :tool_call))
     blocks = blocks ++ calls
 
-    with {:ok, parts} <- map_all(blocks, &host_part(&1, image_payloads)),
-         do: {:ok, %{role: role, parts: parts}}
+    with {:ok, parts} <- map_all(blocks, &host_part(&1, role, image_payloads)) do
+      if parts == [] and blocks != [], do: {:ok, []}, else: {:ok, %{role: role, parts: parts}}
+    end
   end
 
   defp host_message(_, _), do: unsupported("Unsupported runtime message")
 
-  defp host_part(%{type: :image, image_ref: ref} = block, image_payloads) do
+  # Conversation can synthesize partial assistant output from raw deltas on
+  # failure. Private thinking fragments are omitted from display and replay.
+  defp host_part(%{type: :thinking, thinking: text} = block, :assistant, _images)
+       when map_size(block) == 2 and is_binary(text) do
+    if String.valid?(text), do: {:ok, []}, else: unsupported("Unsupported runtime content block")
+  end
+
+  defp host_part(%{type: :image, image_ref: ref} = block, _role, image_payloads) do
     case Map.fetch(image_payloads, ref) do
       {:ok, data} -> host_part(Map.put(block, :data, data))
       :error -> unsupported("Conversation image is unavailable")
     end
   end
 
-  defp host_part(block, _image_payloads), do: host_part(block)
+  defp host_part(block, _role, _image_payloads), do: host_part(block)
 
   defp host_part(%{type: :spoken_audio} = block),
     do: {:ok, Synapsis.Part.SpokenAudio.from_map(block)}

@@ -295,6 +295,35 @@ defmodule Synapsis.Agent.Runtime.ProviderMessagesTest do
              ])
   end
 
+  test "a failed provider's partial assistant message retains only public output" do
+    thinking = %{type: :thinking, thinking: "private stream fragment"}
+    text = %{type: :text, text: "partial answer"}
+
+    history = [
+      %{role: :tool, tool_call_id: "c", result: %{content: "earlier result", is_error: false}},
+      %{role: :assistant, content: [thinking]},
+      %{role: :assistant, content: [thinking, text, thinking]}
+    ]
+
+    assert {:ok,
+            [
+              %{role: :tool, parts: [%ToolResult{content: "earlier result"}]},
+              %{role: :assistant, parts: [%Text{content: "partial answer"}]}
+            ] = public} = ProviderMessages.to_host(history)
+
+    assert {:ok, [_, %{role: :assistant, content: [^text]}]} = ProviderMessages.from_host(public)
+
+    for invalid <- [
+          %{role: :user, content: [thinking]},
+          %{role: :assistant, content: [%{thinking | thinking: nil}]},
+          %{role: :assistant, content: [%{thinking | thinking: <<255>>}]},
+          %{role: :assistant, content: [Map.put(thinking, :unexpected, true)]}
+        ] do
+      assert {:error, %Error{class: :unsupported_capability}} =
+               ProviderMessages.to_host([invalid])
+    end
+  end
+
   test "preserves safe denial and registration errors without exposing diagnostic internals" do
     for {error, expected} <- [
           {Error.new(:forbidden, "private message", details: %{secret: "private details"}),
