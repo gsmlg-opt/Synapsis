@@ -46,6 +46,11 @@ defmodule Synapsis.Provider.Realtime.Connection do
     :ignore
   end
 
+  # Backplane upgrades Live before dialing the upstream selected by session.start.
+  def receive_event({WebSocket, socket, %Close{code: 1011, reason: reason}}, socket)
+      when reason in ["Live upstream unavailable", "Upstream unavailable"],
+      do: {:error, :realtime_gateway_unavailable}
+
   def receive_event({WebSocket, socket, %Close{code: code}}, socket) do
     reason =
       case code do
@@ -57,6 +62,10 @@ defmodule Synapsis.Provider.Realtime.Connection do
 
     {:error, reason}
   end
+
+  def receive_event({WebSocket, socket, %Error{handshake: %{status: status}}}, socket)
+      when status in [502, 503, 504],
+      do: {:error, :realtime_gateway_unavailable}
 
   def receive_event({WebSocket, socket, %Error{handshake: %{status: status}}}, socket)
       when status in [400, 401, 403, 404] do
