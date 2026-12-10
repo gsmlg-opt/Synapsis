@@ -47,6 +47,43 @@ defmodule Synapsis.Provider.Transport.HTTP do
     deadline = System.monotonic_time(:millisecond) + timeout
     {retry_before_send?, opts} = Keyword.pop(opts, :retry_before_send, false)
 
+    with_abort_signal(opts, &fetch_response(url, &1, deadline, retry_before_send?, fun))
+  end
+
+  @doc "Bounds the wait for download headers. Body lifetime is controlled by reduce_download_body/4."
+  def with_download_response(url, opts, fun) do
+    timeout = positive_option!(opts, :timeout)
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    opts =
+      Keyword.merge(opts,
+        timeout: :infinity,
+        connect_timeout: min(timeout, 30_000),
+        response_stream_idle_timeout: :infinity,
+        response_stream_ack_timeout: :infinity
+      )
+
+    with_abort_signal(opts, fn opts ->
+      with_fetch(url, opts, fn promise, _completion ->
+        remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+        case HTTP.Promise.await(promise, remaining) do
+          %HTTP.Response{} = response ->
+            fun.(response)
+
+          {:error, :await_timeout} ->
+            HTTP.AbortController.abort(opts[:signal])
+            Task.ignore(promise.task)
+            {:error, %HTTP.RequestError{reason: :timeout}}
+
+          {:error, _reason} = error ->
+            error
+        end
+      end)
+    end)
+  end
+
+  defp with_abort_signal(opts, fun) do
     {watcher, watcher_ref, signal} = abort_watcher()
 
     try do
@@ -60,7 +97,7 @@ defmodule Synapsis.Provider.Transport.HTTP do
           signal: signal
         )
 
-      fetch_response(url, opts, deadline, retry_before_send?, fun)
+      fun.(opts)
     after
       send(watcher, {watcher_ref, :done})
     end
@@ -80,10 +117,7 @@ defmodule Synapsis.Provider.Transport.HTTP do
           response_stream_ack_timeout: remaining
         )
 
-      promise = HTTP.fetch(url, opts)
-      completion = HTTP.Promise.completion(promise)
-
-      try do
+      with_fetch(url, opts, fn promise, completion ->
         case HTTP.Promise.await(promise, :infinity) do
           %HTTP.Response{} = response ->
             fun.(response, deadline)
@@ -104,9 +138,18 @@ defmodule Synapsis.Provider.Transport.HTTP do
           {:error, _reason} = error ->
             error
         end
-      after
-        HTTP.RequestCompletion.abort_and_await(completion, 1_000)
-      end
+      end)
+    end
+  end
+
+  defp with_fetch(url, opts, fun) do
+    promise = HTTP.fetch(url, opts)
+    completion = HTTP.Promise.completion(promise)
+
+    try do
+      fun.(promise, completion)
+    after
+      HTTP.RequestCompletion.abort_and_await(completion, 1_000)
     end
   end
 
@@ -140,59 +183,97 @@ defmodule Synapsis.Provider.Transport.HTTP do
     end
   end
 
-  def reduce_body(%HTTP.Response{body: stream}, acc, deadline, fun) when is_pid(stream) do
+  def reduce_body(response, acc, deadline, fun) do
+    case read_body(response, acc, deadline, nil, fun) do
+      {:error, reason, _partial} -> {:error, reason}
+      result -> result
+    end
+  end
+
+  @doc """
+  Reduces a download and returns the last accepted accumulator on error.
+
+  Every complete window must deliver at least `min_bytes_per_second * window_ms / 1000`
+  bytes. Excess bytes expire at the window boundary. Finishing a shorter final
+  window succeeds immediately.
+  """
+  def reduce_download_body(response, acc, opts, fun) do
+    speed = positive_option!(opts, :min_bytes_per_second)
+    window = positive_option!(opts, :window_ms)
+    rate = %{required: div(speed * window + 999, 1000), window_ms: window, bytes: 0}
+    read_body(response, acc, System.monotonic_time(:millisecond) + window, rate, fun)
+  end
+
+  defp positive_option!(opts, key) do
+    case Keyword.fetch!(opts, key) do
+      n when is_integer(n) and n > 0 -> n
+      _ -> raise ArgumentError, "#{key} must be a positive integer"
+    end
+  end
+
+  defp read_body(%HTTP.Response{body: stream}, acc, deadline, rate, fun) when is_pid(stream) do
     monitor = Process.monitor(stream)
     send(stream, {:read_chunk, self(), :ack})
 
     try do
-      read_chunks(stream, monitor, acc, deadline, fun)
+      read_chunks(stream, monitor, acc, deadline, rate, fun)
     after
       Process.demonitor(monitor, [:flush])
     end
   end
 
-  def reduce_body(%HTTP.Response{body: body}, acc, _deadline, fun) do
+  defp read_body(%HTTP.Response{body: body}, acc, _deadline, _rate, fun) do
     case fun.(body || "", acc) do
       {:cont, acc} -> {:ok, acc}
       {:halt, acc} -> {:ok, acc}
-      {:error, _reason} = error -> error
+      {:error, reason} -> {:error, reason, acc}
     end
   end
 
-  defp read_chunks(stream, monitor, acc, deadline, fun) do
+  defp read_chunks(stream, monitor, acc, deadline, rate, fun) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 0)
 
     if remaining == 0 do
-      {:error, %HTTP.RequestError{reason: :timeout}}
+      case rate do
+        nil ->
+          {:error, %HTTP.RequestError{reason: :timeout}, acc}
+
+        %{required: required, bytes: bytes, window_ms: window} when bytes >= required ->
+          read_chunks(stream, monitor, acc, deadline + window, %{rate | bytes: 0}, fun)
+
+        _ ->
+          {:error, :download_too_slow, acc}
+      end
     else
       receive do
         {:stream_chunk, ^stream, data, ack_ref} ->
           case fun.(data, acc) do
             {:cont, acc} ->
               send(stream, {:stream_chunk_ack, ack_ref})
-              read_chunks(stream, monitor, acc, deadline, fun)
+              rate = if rate, do: %{rate | bytes: rate.bytes + byte_size(data)}
+              read_chunks(stream, monitor, acc, deadline, rate, fun)
 
             {:halt, acc} ->
               {:ok, acc}
 
-            {:error, _reason} = error ->
-              error
+            {:error, reason} ->
+              {:error, reason, acc}
           end
 
         {:stream_end, ^stream} ->
           {:ok, acc}
 
         {:stream_trailers, ^stream, _headers} ->
-          read_chunks(stream, monitor, acc, deadline, fun)
+          read_chunks(stream, monitor, acc, deadline, rate, fun)
 
         {:stream_error, ^stream, reason} ->
-          {:error, %HTTP.RequestError{reason: reason}}
+          {:error, %HTTP.RequestError{reason: reason}, acc}
 
         {:DOWN, ^monitor, :process, ^stream, reason} ->
-          {:error, %HTTP.RequestError{reason: {:stream_down, reason}}}
+          {:error, %HTTP.RequestError{reason: {:stream_down, reason}}, acc}
       after
         remaining ->
-          {:error, %HTTP.RequestError{reason: :timeout}}
+          read_chunks(stream, monitor, acc, deadline, rate, fun)
       end
     end
   end

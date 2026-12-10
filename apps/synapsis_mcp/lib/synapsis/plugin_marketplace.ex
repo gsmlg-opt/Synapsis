@@ -10,13 +10,15 @@ defmodule Synapsis.PluginMarketplace do
   """
   alias Backplane.PluginProtocol
   alias Backplane.PluginProtocol.{Archive, Client}
+  alias HTTP.RequestError
   alias Synapsis.{Config.Store, Credentials, PluginInventory, PluginPackage}
-  alias Synapsis.PluginMarketplace.Git
+  alias Synapsis.PluginMarketplace.{Download, Git}
   alias Synapsis.Provider.Transport.HTTP
 
   @settings_id "backplane-marketplace"
   @builtin_url "https://backplane.gsmlg.net/marketplaces/backplane"
   @index ".synapsis-plugin/marketplace.json"
+  @request_timeout :timer.seconds(30)
 
   @doc "Canonical read-only marketplace served by the public Backplane registry."
   def builtin_url, do: @builtin_url
@@ -549,7 +551,7 @@ defmodule Synapsis.PluginMarketplace do
             release} <-
            Client.resolve(client, plugin_id: plugin_id, release_id: release_id),
          true <- descriptor?(release),
-         {:ok, download} <- Client.download(client, digest),
+         {:ok, download} <- Client.download(%{client | transport: &Download.request/1}, digest),
          true <- download.package.manifest["name"] == release["name"],
          {:ok, record} <-
            PluginPackage.prepare(source["url"], tag_release(release, source), download) do
@@ -773,9 +775,26 @@ defmodule Synapsis.PluginMarketplace do
   defp resolve_credential(id), do: Credentials.resolve(id)
 
   defp request(%{url: url, headers: headers}) do
-    case HTTP.request(url, method: :get, headers: headers, timeout: 30_000, max_bytes: 33_554_432) do
-      {:ok, response} -> {:ok, %{status: response.status, body: response.body}}
-      {:error, _} -> {:error, :marketplace_unreachable}
+    case HTTP.request(url,
+           method: :get,
+           headers: headers,
+           timeout: @request_timeout,
+           max_bytes: 33_554_432
+         ) do
+      {:ok, response} ->
+        {:ok, %{status: response.status, body: response.body}}
+
+      {:error, %RequestError{reason: reason}} when reason in [:timeout, :read_idle_timeout] ->
+        {:error, :marketplace_timeout}
+
+      {:error, %RequestError{reason: reason}} when reason in [:closed, :econnreset] ->
+        {:error, :connection_closed}
+
+      {:error, :response_too_large} ->
+        {:error, :response_too_large}
+
+      {:error, _} ->
+        {:error, :marketplace_unreachable}
     end
   end
 

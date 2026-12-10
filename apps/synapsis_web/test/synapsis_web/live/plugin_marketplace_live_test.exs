@@ -16,7 +16,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
   @prefix "/marketplaces/backplane/plugin-protocol/v1"
   @schema "https://agent-plugins.org/schemas/1.0.0/"
 
-  setup do
+  setup ctx do
     Synapsis.DataCase.clear_config_store(:plugin)
     assert {:ok, %{"enabled" => false}} = PluginMarketplace.set_marketplace_enabled(false)
 
@@ -25,7 +25,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
       Synapsis.DataCase.clear_config_store(:plugin)
     end)
 
-    server = Gaoxy.Test.open()
+    server = Gaoxy.Test.open(http_limits: Map.get(ctx, :http_limits, %{}))
     url = Gaoxy.Test.url(server, "/marketplaces/backplane")
     %{server: server, url: url}
   end
@@ -173,6 +173,50 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Enabled")
     assert Skills.get(skill["id"]).name == "hello"
     assert MCPConfigs.get(mcp["id"]).url == ctx.url <> "/mcp"
+  end
+
+  @tag :functional
+  @tag http_limits: %{request_timeout: 50_000}
+  test "first enable persists a plugin when its artifact keeps downloading for over 30 seconds",
+       ctx do
+    {release, archive} = package(Ecto.UUID.generate(), "1.0.0", ctx.url)
+    {:ok, _} = PluginMarketplace.configure(ctx.url, "")
+
+    Gaoxy.Test.stub(ctx.server, "GET", @prefix <> "/catalog", fn conn ->
+      json(conn, %{"data" => [release]})
+    end)
+
+    Gaoxy.Test.expect_once(ctx.server, "GET", @prefix <> "/resolve", &json(&1, release))
+
+    artifact_path = @prefix <> "/artifacts/" <> release["artifact_digest"]
+
+    Gaoxy.Test.expect_once(ctx.server, "GET", artifact_path, fn conn ->
+      <<first, second, third, fourth, rest::binary>> = archive
+      {:ok, conn} = conn |> send_chunked(200) |> chunk(<<first>>)
+
+      Enum.reduce_while([<<second>>, <<third>>, <<fourth>>, rest], conn, fn part, conn ->
+        Process.sleep(8_000)
+
+        case chunk(conn, part) do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _} -> {:halt, conn}
+        end
+      end)
+    end)
+
+    {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
+    render_async(view)
+    assert PluginMarketplace.installed() == []
+
+    grid_click(view, "plugins-grid", "[aria-label='Enable demo']")
+    render_async(view, 45_000)
+    assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Enabled")
+
+    :ok = Store.reload(:plugin)
+    assert [record] = PluginMarketplace.installed()
+    assert record["release_id"] == release["release_id"]
+    assert record["artifact_digest"] == release["artifact_digest"]
+    assert PluginInventory.enabled?(record)
   end
 
   test "binds and clears a component credential independently of marketplace access", ctx do

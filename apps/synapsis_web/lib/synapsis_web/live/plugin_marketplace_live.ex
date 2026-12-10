@@ -330,6 +330,25 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
     do: "The endpoint changed. Reopen the dialog to review its URL."
 
   defp message(:marketplace_disabled), do: "The marketplace is disabled."
+  defp message(:marketplace_timeout), do: "The marketplace request timed out."
+
+  defp message(:plugin_download_timeout),
+    do: "The marketplace did not respond to the download request in time."
+
+  defp message(:plugin_download_too_slow),
+    do: "The plugin download averaged less than 1 KiB/s for a minute. Try again."
+
+  defp message(:invalid_download_range),
+    do: "The marketplace returned an invalid or inconsistent byte range for this plugin."
+
+  defp message(:plugin_download_interrupted),
+    do: "The plugin download was interrupted. Try again."
+
+  defp message(:response_too_large), do: "The marketplace response exceeds the 32 MiB limit."
+
+  defp message(:connection_closed),
+    do: "The marketplace connection closed before the request finished."
+
   defp message(:marketplace_unreachable), do: "The marketplace could not be reached."
   defp message(:release_changed), do: "The selected release changed. Refresh the marketplace."
   defp message(_), do: "The marketplace operation could not be completed."

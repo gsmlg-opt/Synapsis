@@ -130,27 +130,8 @@ defmodule Synapsis.Provider.Transport.HTTPTest do
   end
 
   test "cancelling the caller closes the peer before response headers" do
-    {:ok, listener} =
-      :gen_tcp.listen(0, [:binary, active: false, packet: :http_bin, ip: {127, 0, 0, 1}])
-
-    {:ok, {_address, port}} = :inet.sockname(listener)
-    owner = self()
+    port = peer_waiting_for_headers()
     before = MapSet.new(Task.Supervisor.children(:http_fetch_task_supervisor))
-
-    acceptor =
-      spawn(fn ->
-        {:ok, socket} = :gen_tcp.accept(listener, 2_000)
-        :ok = read_request_headers(socket)
-        :ok = :inet.setopts(socket, packet: :raw)
-        send(owner, :request_waiting)
-        send(owner, {:peer_read, :gen_tcp.recv(socket, 0, 2_000)})
-        :gen_tcp.close(socket)
-      end)
-
-    on_exit(fn ->
-      :gen_tcp.close(listener)
-      if Process.alive?(acceptor), do: Process.exit(acceptor, :kill)
-    end)
 
     {:ok, caller} =
       Task.Supervisor.start_child(Synapsis.Provider.TaskSupervisor, fn ->
@@ -178,10 +159,87 @@ defmodule Synapsis.Provider.Transport.HTTPTest do
     end
   end
 
-  test "cancelling the caller releases transport tasks while waiting for body", %{
+  test "a download closes a peer that withholds the response head" do
+    port = peer_waiting_for_headers()
+
+    assert {:error, %HTTP.RequestError{reason: :timeout}} =
+             Transport.with_download_response(
+               "http://127.0.0.1:#{port}/download",
+               [timeout: 300],
+               fn _ -> flunk("unexpected response head") end
+             )
+
+    assert_received :request_waiting
+    assert_receive {:peer_read, {:error, :closed}}, 1_000
+  end
+
+  test "a healthy download can outlast its header timeout", %{server: server, url: url} do
+    Gaoxy.Test.expect_once(server, "GET", "/artifact", fn conn ->
+      conn = Plug.Conn.send_chunked(conn, 200)
+
+      Enum.reduce(1..8, conn, fn _, conn ->
+        Process.sleep(65)
+        {:ok, conn} = Plug.Conn.chunk(conn, String.duplicate("x", 100))
+        conn
+      end)
+    end)
+
+    assert {:ok, 800} = download_bytes(url <> "/artifact", 300, 250, 200)
+  end
+
+  test "a fast burst gives no credit to later windows of drip-fed bytes", %{
     server: server,
     url: url
   } do
+    burst = String.duplicate("x", 16_384)
+
+    Gaoxy.Test.expect_once(server, "GET", "/drip", fn conn ->
+      {:ok, conn} = conn |> Plug.Conn.send_chunked(200) |> Plug.Conn.chunk(burst)
+
+      Enum.reduce_while(1..80, conn, fn _, conn ->
+        Process.sleep(15)
+
+        case Plug.Conn.chunk(conn, "x") do
+          {:ok, conn} -> {:cont, conn}
+          {:error, _reason} -> {:halt, conn}
+        end
+      end)
+    end)
+
+    assert {:error, :download_too_slow, partial} = download_bytes(url <> "/drip", 500, 1_000, 150)
+    assert partial > byte_size(burst)
+    assert partial < byte_size(burst) + 80
+  end
+
+  test "a download retains the accepted prefix when its body connection closes" do
+    {:ok, stream} = HTTP.Stream.start_link(0)
+
+    writer =
+      Task.async(fn ->
+        :ok = HTTP.Stream.chunk(stream, "part")
+        HTTP.Stream.error(stream, :closed)
+      end)
+
+    assert {:error, %HTTP.RequestError{reason: :closed}, "part"} =
+             Transport.reduce_download_body(
+               %HTTP.Response{body: stream},
+               "",
+               [min_bytes_per_second: 1, window_ms: 1_000],
+               fn chunk, prefix -> {:cont, prefix <> chunk} end
+             )
+
+    Task.await(writer)
+  end
+
+  test "cancelling the caller releases transport tasks while waiting for body", ctx do
+    assert_body_cancellation(ctx, &Transport.request(&1, timeout: 30_000))
+  end
+
+  test "cancelling a download releases transport tasks while waiting for body", ctx do
+    assert_body_cancellation(ctx, &download_bytes(&1, 1_000, 1, 30_000))
+  end
+
+  defp assert_body_cancellation(%{server: server, url: url}, request) do
     owner = self()
     before = MapSet.new(Task.Supervisor.children(:http_fetch_task_supervisor))
 
@@ -198,7 +256,7 @@ defmodule Synapsis.Provider.Transport.HTTPTest do
 
     {:ok, caller} =
       Task.Supervisor.start_child(Synapsis.Provider.TaskSupervisor, fn ->
-        Transport.request(url <> "/cancel", timeout: 30_000)
+        request.(url <> "/cancel")
       end)
 
     assert_receive {:request_waiting, handler}, 1_000
@@ -236,6 +294,42 @@ defmodule Synapsis.Provider.Transport.HTTPTest do
 
     assert Agent.get(script, & &1) == []
     result
+  end
+
+  defp download_bytes(url, head_timeout, speed, window) do
+    Transport.with_download_response(url, [timeout: head_timeout], fn response ->
+      Transport.reduce_download_body(
+        response,
+        0,
+        [min_bytes_per_second: speed, window_ms: window],
+        fn chunk, count -> {:cont, count + byte_size(chunk)} end
+      )
+    end)
+  end
+
+  defp peer_waiting_for_headers do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, active: false, packet: :http_bin, ip: {127, 0, 0, 1}])
+
+    {:ok, {_address, port}} = :inet.sockname(listener)
+    owner = self()
+
+    acceptor =
+      spawn(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 2_000)
+        :ok = read_request_headers(socket)
+        :ok = :inet.setopts(socket, packet: :raw)
+        send(owner, :request_waiting)
+        send(owner, {:peer_read, :gen_tcp.recv(socket, 0, 2_000)})
+        :gen_tcp.close(socket)
+      end)
+
+    on_exit(fn ->
+      :gen_tcp.close(listener)
+      if Process.alive?(acceptor), do: Process.exit(acceptor, :kill)
+    end)
+
+    port
   end
 
   defp read_request_headers(socket) do
