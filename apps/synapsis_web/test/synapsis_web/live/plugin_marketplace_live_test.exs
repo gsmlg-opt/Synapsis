@@ -20,12 +20,15 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     Synapsis.DataCase.clear_config_store(:plugin)
     assert {:ok, %{"enabled" => false}} = PluginMarketplace.set_marketplace_enabled(false)
 
+    server = Gaoxy.Test.open(http_limits: Map.get(ctx, :http_limits, %{}))
+    Gaoxy.Test.stub(server, "POST", "/marketplaces/backplane/mcp", &mcp_request/1)
+    Phoenix.PubSub.subscribe(Synapsis.PubSub, "tool_registry")
+
     on_exit(fn ->
       for record <- PluginMarketplace.installed(), do: PluginMarketplace.uninstall(record["id"])
       Synapsis.DataCase.clear_config_store(:plugin)
     end)
 
-    server = Gaoxy.Test.open(http_limits: Map.get(ctx, :http_limits, %{}))
     url = Gaoxy.Test.url(server, "/marketplaces/backplane")
     %{server: server, url: url}
   end
@@ -156,7 +159,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert MCPConfigs.get(mcp["id"]).url == ctx.url <> "/mcp"
     refute File.read!(Store.file_path(:plugin)) =~ "fixture-token"
     assert Enum.empty?(MCPConfigs.get(mcp["id"]).headers || %{})
-    {:ok, pid} = register_server(mcp["name"])
+    pid = await_mcp(mcp)
     grid_click(view, "plugins-grid", "[aria-label='Disable demo']")
     render_async(view)
     assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Disabled")
@@ -173,6 +176,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert grid_has_element?(view, "plugins-grid", "[data-label='Status'] .badge", "Enabled")
     assert Skills.get(skill["id"]).name == "hello"
     assert MCPConfigs.get(mcp["id"]).url == ctx.url <> "/mcp"
+    assert await_mcp(mcp) != pid
   end
 
   @tag :functional
@@ -217,6 +221,8 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert record["release_id"] == release["release_id"]
     assert record["artifact_digest"] == release["artifact_digest"]
     assert PluginInventory.enabled?(record)
+    [mcp] = record["mcp"]
+    await_mcp(mcp)
   end
 
   test "binds and clears a component credential independently of marketplace access", ctx do
@@ -227,6 +233,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     publish(ctx.server, [{release, fn -> archive end}])
     {:ok, installation} = install(ctx.url, release)
     [mcp] = installation["mcp"]
+    await_mcp(mcp)
 
     Gaoxy.Test.expect_once(ctx.server, "GET", @prefix <> "/catalog", fn conn ->
       json(conn, %{"data" => [release]})
@@ -240,6 +247,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert has_element?(view, selector, mcp["url"])
     assert has_element?(view, "#{selector} option[value=''][selected]")
     view |> form(selector, credential_id: key.id) |> render_submit()
+    await_mcp(mcp)
     refute has_element?(view, "#plugin-mcp-credentials")
     assert MCPConfigs.get(mcp["id"]).config["plugin_credential_id"] == key.id
     assert PluginMarketplace.settings()["credential_id"] == ""
@@ -251,6 +259,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert has_element?(view, "#{selector} option[value='#{key.id}'][selected]")
     refute render(view) =~ "local-runtime-token"
     view |> form(selector, credential_id: "") |> render_submit()
+    await_mcp(mcp)
     refute MCPConfigs.get(mcp["id"]).config["plugin_credential_id"]
   end
 
@@ -264,6 +273,8 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     publish_catalog(ctx, packages)
     {:ok, _} = install(ctx.url, active)
     {:ok, untouched_record} = install(ctx.url, untouched)
+    [untouched_mcp] = untouched_record["mcp"]
+    await_mcp(untouched_mcp)
 
     {:ok, view, _} = live(ctx.conn, ~p"/settings/plugins")
     render_async(view)
@@ -276,18 +287,20 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert has_element?(view, "[role=status]", "3 selected")
     assert has_element?(view, "button:not([disabled])", "Disable selected")
     view |> element("button:not([disabled])", "Enable selected") |> render_click()
-    render_async(view)
+    render_async(view, 5_000)
 
     assert :ok = Store.reload(:plugin)
 
     for id <- selected_ids do
       assert {:ok, record} = Store.get(:plugin, id)
       assert PluginInventory.enabled?(record)
+      [mcp] = record["mcp"]
+      await_mcp(mcp)
     end
 
     assert has_element?(view, "button[disabled]", "Enable selected")
     view |> element("button:not([disabled])", "Disable selected") |> render_click()
-    render_async(view)
+    render_async(view, 5_000)
     assert :ok = Store.reload(:plugin)
     assert {:ok, ^untouched_record} = Store.get(:plugin, untouched_record["id"])
     assert has_element?(view, "button[disabled]", "Disable selected")
@@ -319,7 +332,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     ids = Enum.map([broken, healthy], &plugin_row_id(ctx.url, &1))
     render_hook(view, "select_plugins", %{"ids" => ids})
     view |> element("button:not([disabled])", "Enable selected") |> render_click()
-    render_async(view)
+    render_async(view, 5_000)
 
     assert has_element?(view, "[role=alert]", "broken")
     assert grid_has_element?(view, "plugins-grid", "[aria-label='Enable broken']")
@@ -327,6 +340,8 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert :ok = Store.reload(:plugin)
     assert [%{"name" => "healthy"} = record] = PluginMarketplace.installed()
     assert PluginInventory.enabled?(record)
+    [mcp] = record["mcp"]
+    await_mcp(mcp)
   end
 
   test "failed verification preserves active release and upgrades retire its running MCP", ctx do
@@ -339,7 +354,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     publish(ctx.server, [{one, fn -> archive end}, {two, fn -> Agent.get(response, & &1) end}])
     {:ok, installed} = install(ctx.url, one)
     [source] = installed["mcp"]
-    {:ok, pid} = register_server(source["name"])
+    pid = await_mcp(source)
 
     assert {:error, :digest_mismatch} = install(ctx.url, two)
     assert [^installed] = PluginMarketplace.installed()
@@ -352,7 +367,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert updated["id"] == source["id"]
     assert MCPConfigs.get(updated["id"]).config["plugin_release_id"] == two["release_id"]
 
-    {:ok, pid} = register_server(updated["name"])
+    pid = await_mcp(updated)
     assert :ok = PluginMarketplace.uninstall(upgraded["id"])
     refute Process.alive?(pid)
   end
@@ -363,6 +378,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     publish(ctx.server, [{release, fn -> archive end}])
     {:ok, record} = install(ctx.url, release)
     [component] = record["mcp"]
+    :ok = MCP.stop_pid(await_mcp(component))
     parent = self()
 
     {:ok, old_pid} =
@@ -401,12 +417,13 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert {:ok, %{"enabled" => false}} = Task.await(disable)
     refute Process.alive?(old_pid)
     assert MCPConfigs.get(component["id"])
+    await_mcp(component)
   end
 
   @tag :tmp_dir
-  test "adds a Git marketplace and installs its plugin", %{conn: conn, tmp_dir: tmp_dir} do
+  test "adds a Git marketplace and installs its plugin", %{conn: conn, tmp_dir: tmp_dir, url: url} do
     repo = Path.join(tmp_dir, "team-plugins")
-    init_git_marketplace(repo)
+    init_git_marketplace(repo, url)
 
     {:ok, view, _} = live(conn, ~p"/settings/marketplaces")
     view |> element("[aria-label='Add marketplace']") |> render_click()
@@ -434,7 +451,8 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     assert grid_has_element?(view, "plugins-grid", "[data-label='Version']", "1.0.0")
     assert [%{"skill" => [skill], "mcp" => [mcp]}] = PluginMarketplace.installed()
     assert Skills.get(skill["id"]).name == "hello"
-    assert MCPConfigs.get(mcp["id"]).url == "http://127.0.0.1:9/mcp"
+    assert MCPConfigs.get(mcp["id"]).url == url <> "/mcp"
+    await_mcp(mcp)
 
     view = follow_tab(view, conn, "marketplace")
     grid_click(view, "plugin-marketplaces-grid", "[aria-label='Edit Team marketplace']")
@@ -515,7 +533,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     view
   end
 
-  defp init_git_marketplace(repo) do
+  defp init_git_marketplace(repo, url) do
     manifest = %{
       "$schema" => @schema <> "plugin.schema.json",
       "name" => "demo",
@@ -536,7 +554,7 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
         JSON.encode!(%{
           "$schema" => @schema <> "mcp.schema.json",
           "mcpServers" => %{
-            "echo" => %{"type" => "streamable-http", "url" => "http://127.0.0.1:9/mcp"}
+            "echo" => %{"type" => "streamable-http", "url" => url <> "/mcp"}
           }
         })
     }
@@ -568,14 +586,34 @@ defmodule SynapsisWeb.PluginMarketplaceLiveTest do
     output
   end
 
-  defp register_server(name) do
-    spec = %{
-      id: name,
-      start:
-        {Agent, :start_link, [fn -> :ready end, [name: {:via, Registry, {MCP.Registry, name}}]]}
-    }
+  defp await_mcp(%{"id" => id}) do
+    assert_receive {:mcp_source_catalog_changed, %{source_id: ^id, status: :ready}}, 5_000
+    assert {:ok, %{server_pid: pid, tools: [%{raw_name: "echo"}]}} = MCP.runtime_snapshot(id)
+    pid
+  end
 
-    DynamicSupervisor.start_child(MCP.DynamicSupervisor, spec)
+  defp mcp_request(conn) do
+    {:ok, body, conn} = read_body(conn)
+
+    case JSON.decode!(body) do
+      %{"method" => "initialize", "params" => params, "id" => id} ->
+        json(conn, %{
+          jsonrpc: "2.0",
+          id: id,
+          result: %{
+            protocolVersion: params["protocolVersion"],
+            serverInfo: %{name: "echo", version: "1"},
+            capabilities: %{tools: %{}}
+          }
+        })
+
+      %{"method" => "notifications/initialized"} ->
+        resp(conn, 202, "")
+
+      %{"method" => "tools/list", "id" => id} ->
+        tool = %{name: "echo", inputSchema: %{type: "object", properties: %{}}}
+        json(conn, %{jsonrpc: "2.0", id: id, result: %{tools: [tool]}})
+    end
   end
 
   defp package(id, version, url, name \\ "demo") do

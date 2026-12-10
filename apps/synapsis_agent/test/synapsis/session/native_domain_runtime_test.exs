@@ -299,7 +299,7 @@ defmodule Synapsis.Session.NativeDomainRuntimeTest do
 
     runtime =
       run(ctx, [
-        {"synapsis::skills_search", %{"query" => "review"}},
+        {"synapsis::skills_search", %{"query" => "reviewfixture"}},
         {"synapsis::skills_read", %{"locator" => automatic_locator}},
         {"synapsis::skill", %{"locator" => manual_locator}},
         {"synapsis::skills_read", %{"locator" => manual_locator}}
@@ -345,7 +345,7 @@ defmodule Synapsis.Session.NativeDomainRuntimeTest do
             name: name,
             scope: "global",
             system_prompt_fragment:
-              "---\nname: #{name}\ndescription: Assigned review\n#{extra}---\n#{content}\n"
+              "---\nname: #{name}\ndescription: Assigned reviewfixture\n#{extra}---\n#{content}\n"
           })
 
         skill
