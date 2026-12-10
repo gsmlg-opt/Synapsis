@@ -56,7 +56,7 @@ defmodule Mix.Tasks.Compile.HostAudio do
     # A release contains ERTS, architecture-specific NIFs and the linked PortAudio worker.
     toolchain =
       {System.build_info(), :erlang.system_info(:system_architecture),
-       :erlang.system_info(:version)}
+       :erlang.system_info(:version), System.get_env("NIX_CC")}
 
     compiler = Path.expand("../lib/mix/tasks/compile.host_audio.ex", project)
     value = {File.read!(compiler), toolchain, Enum.sort(inputs)}
@@ -80,17 +80,29 @@ defmodule Mix.Tasks.Compile.HostAudio do
 
     release = Path.join(stage, "release")
     previous = Path.join(stage, "previous")
+    env = worker_env(Path.join(stage, "build"))
     File.mkdir_p!(stage)
 
     try do
-      run!(mix, ["deps.get", "--only", "prod", "--check-locked"], project, 300_000)
-      run!(mix, ["release", @worker, "--path", release, "--overwrite"], project, 600_000)
+      run!(mix, ["deps.get", "--only", "prod", "--check-locked"], project, env, 300_000)
+      run!(mix, ["release", @worker, "--path", release, "--overwrite"], project, env, 600_000)
       unless complete?(release), do: Mix.raise("Incomplete host audio release at #{release}")
 
       run!(
         Path.join(release, "bin/#{@worker}"),
-        ["eval", "true = Code.ensure_loaded?(Synapsis.Voice.AudioEndpoint.Duplex)"],
+        [
+          "eval",
+          """
+          Enum.each([
+            Synapsis.Voice.AudioEndpoint.Duplex,
+            Membrane.PortAudio.Devices.Nif,
+            Membrane.PortAudio.Source.Native.Nif,
+            Membrane.PortAudio.Sink.Native.Nif
+          ], &Code.ensure_loaded!/1)
+          """
+        ],
         project,
+        env,
         30_000
       )
 
@@ -112,14 +124,14 @@ defmodule Mix.Tasks.Compile.HostAudio do
     end
   end
 
-  defp run!(executable, args, project, timeout) do
+  defp run!(executable, args, project, env, timeout) do
     port =
       Port.open({:spawn_executable, executable}, [
         :exit_status,
         :nouse_stdio,
         args: args,
         cd: project,
-        env: worker_env()
+        env: env
       ])
 
     receive do
@@ -158,7 +170,7 @@ defmodule Mix.Tasks.Compile.HostAudio do
     if Port.info(port), do: Port.close(port)
   end
 
-  defp worker_env do
+  defp worker_env(build_path) do
     # Keep the developer's Hex cache, certificates, proxies and native toolchain.
     # Outer Mix build, dependency and release paths belong to a different OTP tree.
     overrides =
@@ -168,12 +180,27 @@ defmodule Mix.Tasks.Compile.HostAudio do
     removed =
       for key <- Map.keys(System.get_env()),
           key in overrides or String.starts_with?(key, "RELEASE_"),
-          key not in ["MIX_ENV", "ERL_FLAGS"],
+          key not in ["MIX_ENV", "MIX_BUILD_PATH", "ERL_FLAGS"],
           do: {String.to_charlist(key), false}
+
+    # Bundlex invokes gcc/g++ by name. Use the Nix host compiler even when the
+    # shell also exposes a build compiler linked against a different libc.
+    path =
+      case System.get_env("NIX_CC") do
+        cc when is_binary(cc) and cc != "" ->
+          [
+            {~c"PATH",
+             String.to_charlist(Path.join(cc, "bin") <> ":" <> System.fetch_env!("PATH"))}
+          ]
+
+        _ ->
+          []
+      end
 
     [
       {~c"MIX_ENV", ~c"prod"},
-      {~c"ERL_FLAGS", ~c"+S 2:2 +SDcpu 1 +SDio 2 +A 4"} | removed
+      {~c"MIX_BUILD_PATH", String.to_charlist(build_path)},
+      {~c"ERL_FLAGS", ~c"+S 2:2 +SDcpu 1 +SDio 2 +A 4"} | path ++ removed
     ]
   end
 end
