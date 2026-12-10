@@ -12,7 +12,7 @@ defmodule Synapsis.Agent.Tools.MCPSources do
   Neither executes tools, lists or reads resources, nor edits saved config.
   """
 
-  alias Backplane.AgentRuntime.Error
+  alias Backplane.AgentRuntime.{Error, InputSchema}
   alias Synapsis.{MCP, MCPConfigs, PluginInventory}
   require Logger
 
@@ -27,7 +27,7 @@ defmodule Synapsis.Agent.Tools.MCPSources do
     ids =
       rules
       |> Enum.reject(fn
-        {_id, %{implicit_plugin: true}} -> true
+        {_id, %{:implicit_plugin => true, "tools" => []}} -> true
         {_id, %{"mode" => "none"}} -> true
         {_id, %{"mode" => "selected", "tools" => []}} -> true
         _ -> false
@@ -180,11 +180,7 @@ defmodule Synapsis.Agent.Tools.MCPSources do
           rule = Map.get(acc, id, %{"mode" => default})
 
           if rule["mode"] == "all" or default == "selected" do
-            required =
-              rule
-              |> Map.delete(:implicit_plugin)
-              |> Map.update("tools", [raw], &Enum.uniq(&1 ++ [raw]))
-
+            required = Map.update(rule, "tools", [raw], &Enum.uniq(&1 ++ [raw]))
             {:cont, {:ok, Map.put(acc, id, required)}}
           else
             {:cont, {:ok, acc}}
@@ -270,10 +266,12 @@ defmodule Synapsis.Agent.Tools.MCPSources do
   defp source_names(_id, %{"mode" => "selected", "tools" => []}), do: {:ok, [], nil}
 
   defp source_names(id, rule) do
+    implicit_only? = match?(%{:implicit_plugin => true, "tools" => []}, rule)
+
     with {:ok, snapshot} <- MCP.runtime_snapshot(id),
          raw_names = Enum.map(snapshot.tools, & &1.raw_name),
-         selected = if(rule["mode"] == "all", do: raw_names, else: rule["tools"]),
          [] <- (rule["tools"] || []) -- raw_names,
+         {:ok, selected} <- selected_raw_names(snapshot, rule, raw_names),
          {:ok, names} <- flow_names(id, selected) do
       {:ok, names, snapshot}
     else
@@ -283,7 +281,10 @@ defmodule Synapsis.Agent.Tools.MCPSources do
       {:error, :invalid_mcp_name} ->
         invalid()
 
-      {:error, :mcp_unavailable} when is_map_key(rule, :implicit_plugin) ->
+      {:error, %Error{}} = error ->
+        error
+
+      {:error, :mcp_unavailable} when implicit_only? ->
         Logger.debug("implicit_plugin_mcp_unavailable", source_id: id)
         {:ok, [], nil}
 
@@ -291,6 +292,44 @@ defmodule Synapsis.Agent.Tools.MCPSources do
         unavailable(id, "Selected MCP source is unavailable")
     end
   end
+
+  # Match ToolCatalog quarantine's schema capability check before deriving the
+  # turn's grants. The complete source snapshot must survive for dispatch to
+  # verify its identity. Final catalog and permission admission remain strict.
+  defp selected_raw_names(snapshot, %{:implicit_plugin => true, "tools" => required}, _names) do
+    snapshot.tools
+    |> Enum.reduce_while({:ok, [], []}, fn tool, {:ok, accepted, rejected} ->
+      case InputSchema.validate_schema(tool.parameters) do
+        :ok ->
+          {:cont, {:ok, [tool.raw_name | accepted], rejected}}
+
+        {:error, %Error{class: :unsupported_capability}} = error ->
+          if tool.raw_name in required,
+            do: {:halt, error},
+            else: {:cont, {:ok, accepted, [tool.raw_name | rejected]}}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, accepted, rejected} ->
+        if rejected != [] do
+          Logger.debug("implicit_plugin_mcp_unsupported_tool_schemas",
+            source_id: snapshot.source_id,
+            tools: Enum.reverse(rejected)
+          )
+        end
+
+        {:ok, Enum.reverse(accepted)}
+
+      error ->
+        error
+    end
+  end
+
+  defp selected_raw_names(_snapshot, %{"mode" => "all"}, raw_names), do: {:ok, raw_names}
+  defp selected_raw_names(_snapshot, %{"tools" => selected}, _raw_names), do: {:ok, selected}
 
   defp flow_names(id, raw_names) do
     raw_names

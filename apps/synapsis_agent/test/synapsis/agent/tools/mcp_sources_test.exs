@@ -33,11 +33,7 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
                   do: %{
                     "name" => name,
                     "description" => Agent.get(state, & &1),
-                    "inputSchema" => %{
-                      "type" => "object",
-                      "properties" => %{},
-                      "additionalProperties" => false
-                    }
+                    "inputSchema" => fixture_schema(name, Agent.get(state, & &1))
                   }
                 )
             }
@@ -299,6 +295,50 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
     assert id in [ctx.first.id, ctx.second.id]
   end
 
+  test "a mixed plugin quarantines only implicitly selected unsupported tool schemas", ctx do
+    Agent.update(ctx.state, fn _ -> "draft-07 tool" end)
+    plugin = plugin_source(ctx.first.url)
+
+    pid =
+      start_supervised!(
+        Supervisor.child_spec({Server, plugin}, id: plugin.id, restart: :temporary)
+      )
+
+    assert :ok = Server.await_ready(pid)
+    assert {:ok, published} = Server.runtime_snapshot(pid)
+    assert length(published.tools) == 2
+    supported = flow(plugin, "shared")
+    unsupported = flow(plugin, "agent-note::get_note")
+
+    rules = %{ctx.first.id => %{"mode" => "none"}, ctx.second.id => %{"mode" => "none"}}
+    agent = %{tools: [], mcp_selection: policy(rules, "all")}
+
+    for names <- [[], [native(plugin, "shared")]] do
+      assert {:ok, captured} = MCPSources.capture(%{agent | tools: names})
+      assert captured.tools == [supported]
+      assert captured.mcp_sources[plugin.id] === published
+
+      assert {:ok, %{accepted: [^supported], authority: %{grants: [^supported]}}} =
+               admit_plugin(captured, plugin.id)
+
+      assert {:ok, recaptured} = MCPSources.capture(captured)
+      assert recaptured.tools == [supported]
+      assert recaptured.mcp_sources == captured.mcp_sources
+    end
+
+    assert {:error, %{class: :unsupported_capability}} =
+             MCPSources.capture(%{agent | tools: [unsupported]})
+
+    explicit = policy(Map.put(rules, plugin.id, %{"mode" => "all"}), "all")
+    assert {:ok, strict} = MCPSources.capture(%{agent | mcp_selection: explicit})
+    assert unsupported in strict.tools
+    assert {:error, %{class: :unsupported_capability}} = admit_plugin(strict, plugin.id)
+
+    Agent.update(ctx.state, fn _ -> "malformed schema" end)
+    assert :ok = Server.refresh(pid)
+    assert {:error, %{class: :validation}} = MCPSources.capture(agent)
+  end
+
   test "explicit plugin tools, sources and resources fail closed while none overrides saved tools",
        ctx do
     plugin = plugin_source(ctx.first.url, %{"plugin_credential_id" => Ecto.UUID.generate()})
@@ -430,6 +470,32 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
 
     assert {:deny, :policy_denied} =
              Policy.prepare_tool(invocation, Map.put(sidecars, :input_kind, :function))
+  end
+
+  defp fixture_schema(name, mode) do
+    schema = %{"type" => "object", "properties" => %{}, "additionalProperties" => false}
+
+    case {name, mode} do
+      {"agent-note::get_note", "draft-07 tool"} ->
+        Map.put(schema, "$schema", "http://json-schema.org/draft-07/schema#")
+
+      {"agent-note::get_note", "malformed schema"} ->
+        Map.put(schema, "required", 1)
+
+      _ ->
+        schema
+    end
+  end
+
+  defp admit_plugin(agent, id) do
+    alias Synapsis.Agent.Tools.{Catalog, MCP}
+
+    run_id = "mixed-schema-test"
+    scope = %{run_id: run_id, incarnation: 1, catalog_revision: 1, source: agent.mcp_sources[id]}
+    {:ok, descriptors} = MCP.descriptors(scope)
+    {:ok, revisions} = MCPSources.revisions(agent, agent.tools)
+    authority = %{caller: "test", run_id: run_id, grants: agent.tools, tool_revisions: revisions}
+    Catalog.compose([], descriptors, authority, agent.tools)
   end
 
   defp plugin_source(url, config \\ %{}) do
