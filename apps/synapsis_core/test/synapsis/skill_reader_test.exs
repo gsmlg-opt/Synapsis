@@ -14,6 +14,56 @@ defmodule Synapsis.SkillReaderTest do
     %{agent: agent}
   end
 
+  test "bounded snapshots include stored skills and a large installed plugin catalog", ctx do
+    stored = skill(%{name: "stored-skill"})
+
+    plugin_ids =
+      Enum.flat_map(1..8, fn package ->
+        id = Ecto.UUID.generate()
+        root = Path.join(ctx.tmp_dir, "plugin-#{package}")
+
+        skills =
+          for index <- 1..64 do
+            name = "plugin-#{package}-skill-#{index}"
+
+            %{
+              "id" => Ecto.UUID.generate(),
+              "name" => name,
+              "description" =>
+                String.duplicate("Review changes in the configured workspace. ", 8),
+              "scope" => "global",
+              "enabled" => true,
+              "config_overrides" => %{
+                "source" => "local",
+                "source_id" => id,
+                "skill_id" => name,
+                "root" => root,
+                "path" => Path.join([root, name, "SKILL.md"])
+              }
+            }
+          end
+
+        on_exit(fn -> Store.delete(:plugin, id) end)
+
+        {:ok, _} =
+          Store.put(:plugin, %{
+            "id" => id,
+            "kind" => "marketplace_installation",
+            "name" => "plugin-#{package}",
+            "enabled" => true,
+            "skill" => skills,
+            "mcp" => [%{"id" => Ecto.UUID.generate(), "name" => "server-#{package}"}]
+          })
+
+        Enum.map(skills, & &1["id"])
+      end)
+
+    expected_ids = Enum.sort([stored.id | plugin_ids])
+    assert {:ok, snapshot} = SkillReader.snapshot(ctx.agent.id)
+    assert Enum.sort(snapshot.assignment_ids) == expected_ids
+    assert Enum.sort(Enum.map(snapshot.bindings, & &1.record_id)) == expected_ids
+  end
+
   test "metadata search preserves persisted UUIDs and distinct source-qualified duplicate names",
        ctx do
     first =

@@ -33,10 +33,17 @@ defmodule Synapsis.PluginInventory do
   end
 
   def components(type) when type in [:skill, :mcp] do
-    for install <- installed(),
-        enabled?(install),
-        component <- Map.get(install, Atom.to_string(type), []),
-        do: component
+    type |> reduce_components([], &[&1 | &2]) |> Enum.reverse()
+  end
+
+  def reduce_components(type, acc, reducer) when type in [:skill, :mcp] do
+    field = Atom.to_string(type)
+
+    Store.Server.reduce_stored(:plugin, acc, fn receipt, acc ->
+      if receipt["kind"] == "marketplace_installation" and enabled?(receipt),
+        do: Enum.reduce(Map.get(receipt, field, []), acc, reducer),
+        else: acc
+    end)
   end
 
   def component(type, id) when type in [:skill, :mcp] do

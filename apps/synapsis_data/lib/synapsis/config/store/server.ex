@@ -32,15 +32,10 @@ defmodule Synapsis.Config.Store.Server do
   end
 
   @doc false
-  def ids(type) when type in [:skill, :mcp],
-    do: stored_ids(type) ++ Enum.map(Synapsis.PluginInventory.components(type), & &1["id"])
-
-  def ids(type), do: stored_ids(type)
-
-  defp stored_ids(type) do
-    case :ets.info(table(type), :type) do
-      :undefined -> []
-      _ -> :ets.select(table(type), [{{:"$1", :_}, [], [:"$1"]}])
+  def reduce_stored(type, acc, reducer) do
+    case :ets.whereis(table(type)) do
+      :undefined -> acc
+      tab -> :ets.foldl(fn {_id, row}, acc -> reducer.(stringify_keys(row), acc) end, acc, tab)
     end
   end
 

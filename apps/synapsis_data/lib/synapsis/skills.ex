@@ -102,23 +102,25 @@ defmodule Synapsis.Skills do
 
   @doc "Reduce available skills without holding every stored definition in the caller's heap."
   def reduce_available(acc, reducer) do
-    {result, _sources} =
-      Enum.reduce(Store.Server.ids(@store_type), {acc, %{}}, fn id, {acc, sources} ->
-        skill = get(id)
-        source = runtime_source(skill)
+    reduce = fn record, {acc, sources} ->
+      skill = to_struct(record)
+      source = runtime_source(skill)
 
-        {available?, sources} =
-          Map.get_and_update(sources, source, fn
-            nil ->
-              available? = source_available?(source)
-              {available?, available?}
+      {available?, sources} =
+        Map.get_and_update(sources, source, fn
+          nil ->
+            available? = source_available?(source)
+            {available?, available?}
 
-            cached ->
-              {cached, cached}
-          end)
+          cached ->
+            {cached, cached}
+        end)
 
-        if available?, do: {reducer.(skill, acc), sources}, else: {acc, sources}
-      end)
+      if available?, do: {reducer.(skill, acc), sources}, else: {acc, sources}
+    end
+
+    stored = Store.Server.reduce_stored(@store_type, {acc, %{}}, reduce)
+    {result, _sources} = Synapsis.PluginInventory.reduce_components(@store_type, stored, reduce)
 
     result
   end
