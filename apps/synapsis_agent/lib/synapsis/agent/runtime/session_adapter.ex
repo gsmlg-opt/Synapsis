@@ -27,6 +27,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     Filesystem,
     FilesystemResultContract,
     MCPResources,
+    MCPSources,
     NativeLocal,
     Policy,
     Profiles,
@@ -489,7 +490,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
       {:noreply,
        job(state, :prepare_inputs, fn ->
-         prepare(self_host(state), state, context, run_id, content)
+         prepare_inputs(self_host(state), state, context, run_id, content)
        end)}
     end
   end
@@ -1080,6 +1081,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
           :session,
           :manager,
           :binding,
+          :context,
           :collaboration_descriptors,
           :local_runtime
         ])
@@ -1536,13 +1538,24 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
     end
   end
 
+  defp prepare_inputs(host, state, %{live_delegation: _} = context, run_id, content) do
+    with {:ok, agent} <- MCPSources.refresh(context.agent),
+         context = %{context | agent: agent},
+         {:ok, runtime} <- prepare(host, state, context, run_id, content) do
+      {:ok, Map.put(runtime, :context, context)}
+    end
+  end
+
+  defp prepare_inputs(host, state, context, run_id, content),
+    do: prepare(host, state, context, run_id, content)
+
   defp prepare(host, state, context, run_id, content) do
     with {:ok, history} <- canonical_history(context),
          {history, content, image_payloads} = ProviderMessages.reference_images(history, content),
          {:ok, selection} <- Profiles.selection(context),
          {:ok, plan} <- Discovery.plan(context.agent, selection),
          {:ok, revisions} <-
-           Synapsis.Agent.Tools.MCPSources.revisions(context.agent, plan.runtime),
+           MCPSources.revisions(context.agent, plan.runtime),
          authority = authority(state.session_id, run_id, plan.runtime, revisions),
          {:ok, session, manager} <- owners(host, state, authority) do
       result =
@@ -2569,7 +2582,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
          true <- is_binary(target) and target != "",
          {:ok, %{kind: :standard} = agent} <-
            Synapsis.Agent.Resolver.resolve_configured(target, context.session.config),
-         {:ok, agent} <- Synapsis.Agent.Tools.MCPSources.refresh(agent),
+         {:ok, agent} <- MCPSources.refresh(agent),
          %{provider: provider, model: model} <-
            Config.configured_default_model(target, context.session.config),
          {:ok, provider_config} <- Synapsis.Providers.runtime_config(provider),

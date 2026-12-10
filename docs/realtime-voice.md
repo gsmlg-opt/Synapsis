@@ -55,7 +55,7 @@
 
 Synapsis 服务端连接所选服务的 `/v1/live/sessions` WebSocket，并在 `session.start` 中发送模型名。浏览器或宿主音频端点提供单声道 24 kHz PCM16 采播。Live 持续监听并自行决定何时发声，说话期间也能听到用户；界面按设备播放进度显示播报状态。**Stop playback** 清理本地播放。聊天区按说话方展示带时间的转写。重新连接时从 Synapsis 恢复近期用户文字、可确认的语音历史及已完成的委派结果。Live 的输出字幕可以先于扬声器播放到达。
 
-如需执行工具，在 **Tools & delegation** 启用 `spawn_agent` 并选择已启用的普通 Agent。Synapsis 将 Live 的委派 ID 与当前通话、近期转写关联，使用目标 Agent 自己的模型和工具，沿用父级权限上限。聊天中提交的图片送往该目标 Agent 的模型，需要其支持图像输入。委派结果返回当前通话，旧连接中的委派不会因重拨而重复执行。
+如需执行工具，在 **Tools & delegation** 启用 `spawn_agent` 并选择已启用的普通 Agent。Synapsis 将 Live 的委派 ID 与当前通话、近期转写关联，使用目标 Agent 自己的模型和工具，沿用父级权限上限。收到委派时才刷新所选的 MCP 来源。刷新失败时，该任务会报告失败，语音通话仍可继续。聊天中提交的图片送往该目标 Agent 的模型，需要其支持图像输入。委派结果返回当前通话，旧连接中的委派不会因重拨而重复执行。
 
 OpenAI 按 Live 连接时长计费。宿主通话在页面关闭或麦克风静音时仍在线，选择 **Hang up** 结束连接。[Live 会话管理](https://developers.openai.com/api/docs/guides/live-conversations) · [计费说明](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live)
 

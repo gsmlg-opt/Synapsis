@@ -266,6 +266,59 @@ defmodule Synapsis.VoiceSessionTest do
   end
 
   @tag :openai_live
+  test "Live holds the first audio receipt until the endpoint is ready and restores mute", ctx do
+    %{socket: socket, generation: generation} = open_live_call(ctx.id)
+    assert :ok = VoiceSession.mute(ctx.id, true)
+    first = :binary.copy(<<1, 0>>, 28_800)
+    second = :binary.copy(<<2, 0>>, 28_800)
+
+    for pcm <- [first, second] do
+      event(socket, %{"type" => "session.output_audio.delta", "delta" => Base.encode64(pcm)})
+    end
+
+    await_pending_live_audio(ctx.id)
+    refute_receive {:client_event, %{"type" => "session.input_audio.mute"}}, 50
+    refute_receive {:voice_pcm, _, _, _, _}, 50
+    assert {:ok, %{phase: :connecting, muted: true}} = VoiceSession.status(ctx.id)
+
+    assert :ok = VoiceSession.browser_ready(ctx.id, generation, %{})
+    assert_receive {:voice_pcm, ^generation, 1, _, ^first}, @wait
+    assert_receive {:voice_pcm, ^generation, 2, _, ^second}, @wait
+
+    assert_receive {:client_event, %{"type" => "session.input_audio.mute", "event_id" => id}},
+                   @wait
+
+    event(socket, %{"type" => "session.input_audio.muted", "client_event_id" => id})
+    assert :ok = VoiceSession.capture(ctx.id, generation, 1, <<0, 0>>)
+    refute_receive {:client_event, %{"type" => "session.input_audio.append"}}, 50
+    assert {:ok, %{phase: :listening, muted: true}} = VoiceSession.status(ctx.id)
+  end
+
+  @tag :openai_live
+  test "hanging up releases the startup audio receipt so Live can finalize", ctx do
+    %{socket: socket, generation: generation} = open_live_call(ctx.id)
+    event(socket, %{"type" => "session.output_audio.delta", "delta" => Base.encode64(<<1, 0>>)})
+    await_pending_live_audio(ctx.id)
+
+    assert :ok = VoiceSession.stop(ctx.id)
+    assert_receive {:client_event, %{"type" => "session.close"}}, @wait
+    assert_receive {:voice_flush, ^generation, flush, true}, @wait
+    VoiceSession.flushed(ctx.id, generation, flush, nil)
+    event(socket, %{"type" => "session.closed", "reason" => "close_requested"})
+
+    wait_for(fn ->
+      assert {:ok, %{phase: :offline, reason: nil}} = VoiceSession.status(ctx.id)
+    end)
+
+    refute_receive {:voice_pcm, _, _, _, _}, 50
+  end
+
+  defp await_pending_live_audio(id) do
+    [{owner, _}] = Elixir.Registry.lookup(Synapsis.Voice.Registry, id)
+    wait_for(fn -> assert match?({_, _}, :sys.get_state(owner).live.pending_audio) end)
+  end
+
+  @tag :openai_live
   test "Live delegates the request once to its configured standard agent and routes images to that backend",
        ctx do
     parent = self()
@@ -348,9 +401,58 @@ defmodule Synapsis.VoiceSessionTest do
   end
 
   @tag :openai_live
+  test "an unavailable selected MCP source fails the Live delegation while audio continues",
+       ctx do
+    {:ok, _} = AgentConfigs.update(ctx.agent, %{config: unavailable_mcp_selection(ctx.agent)})
+    test = self()
+
+    Gaoxy.Test.stub(ctx.fixture, "POST", "/v1/responses", fn conn ->
+      send(test, :unexpected_child_request)
+      ResponsesFixture.send_sse(conn, [ResponsesFixture.completed()])
+    end)
+
+    %{socket: socket, generation: generation} = live_call(ctx.id)
+
+    event(socket, %{
+      "type" => "session.input_transcript.delta",
+      "delta" => "Check my reservation.",
+      "start_ms" => 0,
+      "end_ms" => 100
+    })
+
+    event(socket, %{
+      "type" => "session.delegation.created",
+      "offset_ms" => 100,
+      "delegation" => %{"target" => "client", "id" => "unavailable-mcp"}
+    })
+
+    assert_receive {:client_event,
+                    %{
+                      "type" => "session.commentary.append",
+                      "delegation_id" => "unavailable-mcp",
+                      "content" => failure
+                    }},
+                   @wait
+
+    assert failure =~ "did not complete"
+    refute_received :unexpected_child_request
+
+    assert {:ok, %{phase: :listening, reason: :voice_delegate_failed}} =
+             VoiceSession.status(ctx.id)
+
+    assert :ok = VoiceSession.capture(ctx.id, generation, 1, <<0, 0>>)
+    assert_receive {:client_event, %{"type" => "session.input_audio.append"}}, @wait
+  end
+
+  @tag :openai_live
   test "Device Voice Agent keeps its Live call intent across transport loss and refreshes credentials",
        ctx do
-    host = create_host_agent(ctx.agent, "device-#{ctx.agent.name}")
+    host =
+      create_host_agent(
+        %{ctx.agent | config: unavailable_mcp_selection(ctx.agent)},
+        "device-#{ctx.agent.name}"
+      )
+
     {:ok, session} = Sessions.create(host.name)
     live_fixture_owner(session.id, ctx.fixture)
 
@@ -392,6 +494,13 @@ defmodule Synapsis.VoiceSessionTest do
     refute_receive {:live_upgrade, _, _}, 200
   end
 
+  defp unavailable_mcp_selection(agent) do
+    Map.put(agent.config, "mcp_selection", %{
+      "default" => "none",
+      "sources" => %{Ecto.UUID.generate() => %{"mode" => "all"}}
+    })
+  end
+
   defp live_fixture_owner(id, fixture) do
     # Only replace the dial destination after the production resolver has
     # verified the provider origin, credentials and exact official URL.
@@ -413,6 +522,12 @@ defmodule Synapsis.VoiceSessionTest do
   end
 
   defp live_call(id) do
+    call = open_live_call(id)
+    assert :ok = VoiceSession.browser_ready(id, call.generation, %{})
+    call
+  end
+
+  defp open_live_call(id) do
     assert {:ok, %{phase: :connecting, protocol: "openai_live", manual: false}} =
              VoiceSession.start(id)
 
@@ -424,7 +539,6 @@ defmodule Synapsis.VoiceSessionTest do
     refute_receive {:voice_browser_open, _, _}, 15
     event(socket, %{"type" => "session.started", "session" => %{"id" => "live_first"}})
     assert_receive {:voice_browser_open, generation, _}, @wait
-    assert :ok = VoiceSession.browser_ready(id, generation, %{})
     %{socket: socket, generation: generation, settings: settings}
   end
 

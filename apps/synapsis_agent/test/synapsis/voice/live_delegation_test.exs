@@ -4,7 +4,6 @@ defmodule Synapsis.Voice.LiveDelegationTest do
   alias Synapsis.{AgentConfigs, Sessions}
   alias Synapsis.Agent.Resolver
   alias Synapsis.Agent.Runtime.{ProviderMessages, SessionAdapter}
-  alias Synapsis.Agent.Tools.MCPSources
   alias Synapsis.Provider.Registry
   alias Synapsis.Provider.TestSupport.ResponsesFixture
   alias Synapsis.Voice.LiveDelegation
@@ -70,7 +69,6 @@ defmodule Synapsis.Voice.LiveDelegationTest do
 
     assert_receive {:runtime_roster, ^epoch, %{agents: []}}, @wait
     {:ok, agent} = Resolver.resolve_configured(voice.name, session.config)
-    {:ok, agent} = MCPSources.refresh(agent)
 
     context = %{
       session: session,
