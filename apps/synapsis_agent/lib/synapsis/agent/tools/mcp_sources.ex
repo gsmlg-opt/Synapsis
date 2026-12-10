@@ -4,43 +4,30 @@ defmodule Synapsis.Agent.Tools.MCPSources do
 
   Source UUIDs survive renames in the saved selection. The captured runtime names
   use the source's display name, and the id only locates the saved server.
-  Explicit selected tools and sources fail visibly
-  when unavailable; a missing catalog never becomes an empty selection.
+  Explicit selections require a valid source catalog. Plugins included only by the
+  default all policy contribute their currently published tools when available.
   Tool and resource selections are independent; omitted resource UUIDs select none.
   `capture/1` reads local discovery state into separate snapshot maps. `refresh/1`
-  refreshes their distinct source union once, discovering tools only when advertised.
+  refreshes required sources once. Plugin lifecycle discovery owns implicit catalogs.
   Neither executes tools, lists or reads resources, nor edits saved config.
   """
 
   alias Backplane.AgentRuntime.Error
-  alias Synapsis.{MCP, MCPConfigs}
+  alias Synapsis.{MCP, MCPConfigs, PluginInventory}
+  require Logger
 
   @doc "Refresh only selected sources from a supervised turn-preparation task."
-  def refresh(%{tool_selection_error: {:toolsets_unavailable, ids}}),
-    do: unavailable_toolsets(ids)
+  def refresh(agent), do: resolve(agent, :refresh)
 
-  def refresh(%{tool_selection_error: _}), do: invalid()
+  def capture(agent), do: resolve(agent, :capture)
 
-  def refresh(%{tools: names} = agent) when is_list(names) do
-    with true <- Enum.all?(names, &name?/1) and Enum.uniq(names) == names,
-         configs = MCPConfigs.list(),
-         true <- length(configs) <= 128,
-         {:ok, rules} <- rules(agent, configs),
-         {:ok, resource_ids} <- resource_source_ids(agent),
-         :ok <- refresh_sources(rules, resource_ids) do
-      capture(agent)
-    else
-      false -> invalid()
-      error -> error
-    end
-  end
+  defp refresh_sources(:capture, _rules, _resource_ids), do: :ok
 
-  def refresh(_), do: invalid()
-
-  defp refresh_sources(rules, resource_ids) do
+  defp refresh_sources(:refresh, rules, resource_ids) do
     ids =
       rules
       |> Enum.reject(fn
+        {_id, %{implicit_plugin: true}} -> true
         {_id, %{"mode" => "none"}} -> true
         {_id, %{"mode" => "selected", "tools" => []}} -> true
         _ -> false
@@ -69,23 +56,25 @@ defmodule Synapsis.Agent.Tools.MCPSources do
     :exit, _ -> {:error, Error.new(:unsupported_capability, "MCP discovery is unavailable")}
   end
 
-  def capture(%{tool_selection_error: {:toolsets_unavailable, ids}}),
+  defp resolve(%{tool_selection_error: {:toolsets_unavailable, ids}}, _action),
     do: unavailable_toolsets(ids)
 
-  def capture(%{tool_selection_error: _}), do: invalid()
+  defp resolve(%{tool_selection_error: _}, _action), do: invalid()
 
-  def capture(%{tools: names} = agent) when is_list(names) do
+  defp resolve(%{tools: names} = agent, action) when is_list(names) do
     with true <- Enum.all?(names, &name?/1) and Enum.uniq(names) == names,
          configs = MCPConfigs.list(),
          true <- length(configs) <= 128,
          {:ok, rules} <- rules(agent, configs),
-         {:ok, selected, snapshots} <- collect(rules),
          {:ok, resource_ids} <- resource_source_ids(agent),
+         :ok <- refresh_sources(action, rules, resource_ids),
+         {:ok, selected, snapshots} <- collect(rules),
          {:ok, resource_snapshots} <- collect_resource_sources(resource_ids),
          {:ok, tools} <- flow_tools(names, selected),
          {:ok, agent} <- flow_deferred(agent) do
       {:ok,
        agent
+       |> remember_configured_mcp_tools(names)
        |> Map.put(:tools, tools)
        |> Map.put(:mcp_sources, snapshots)
        |> Map.put(:mcp_resource_source_ids, resource_ids)
@@ -96,7 +85,15 @@ defmodule Synapsis.Agent.Tools.MCPSources do
     end
   end
 
-  def capture(_), do: invalid()
+  defp resolve(_, _), do: invalid()
+
+  # Turn preparation can resolve an already captured agent again. Projected
+  # tools from an implicit plugin must never become an explicit requirement.
+  defp remember_configured_mcp_tools(%{mcp_selection: %{"default" => "all"}} = agent, names) do
+    Map.put_new(agent, :configured_mcp_tools, Enum.filter(names, &mcp_name?/1))
+  end
+
+  defp remember_configured_mcp_tools(agent, _names), do: agent
 
   @doc "Read only the independent explicit resource UUID selection; omission selects none."
   def resource_source_ids(agent) when is_map(agent) do
@@ -141,7 +138,7 @@ defmodule Synapsis.Agent.Tools.MCPSources do
   def mcp_name?("mcp:" <> _), do: true
   def mcp_name?(_), do: false
 
-  defp rules(%{mcp_selection: policy}, configs) do
+  defp rules(%{mcp_selection: policy} = agent, configs) do
     with :ok <- policy_valid(policy) do
       defaults =
         Map.new(
@@ -149,18 +146,49 @@ defmodule Synapsis.Agent.Tools.MCPSources do
           &{&1.id, %{"mode" => policy["default"], "tools" => []}}
         )
 
-      {:ok, Map.merge(defaults, policy["sources"])}
+      rules = Map.merge(defaults, policy["sources"])
+
+      if policy["default"] == "all" do
+        plugins = PluginInventory.mcp_sources()
+
+        rules =
+          Map.new(rules, fn {id, rule} ->
+            if Map.has_key?(plugins, id) and not Map.has_key?(policy["sources"], id),
+              do: {id, Map.put(rule, :implicit_plugin, true)},
+              else: {id, rule}
+          end)
+
+        names = Map.get(agent, :configured_mcp_tools, agent.tools)
+        require_configured_tools(names, rules, configs, "all")
+      else
+        {:ok, rules}
+      end
     end
   end
 
-  defp rules(%{tools: names}, configs) do
+  defp rules(%{tools: names}, configs),
+    do: require_configured_tools(names, %{}, configs, "selected")
+
+  # An explicit none/selected policy still overrides saved tool names for its
+  # source. Under all, named tools must exist even for a dynamic plugin source.
+  defp require_configured_tools(names, rules, configs, default) do
     names
     |> Enum.filter(&mcp_name?/1)
-    |> Enum.reduce_while({:ok, %{}}, fn name, {:ok, rules} ->
+    |> Enum.reduce_while({:ok, rules}, fn name, {:ok, acc} ->
       case source_tool(name, configs) do
         {:ok, id, raw} ->
-          rule = Map.get(rules, id, %{"mode" => "selected", "tools" => []})
-          {:cont, {:ok, Map.put(rules, id, Map.update!(rule, "tools", &Enum.uniq(&1 ++ [raw])))}}
+          rule = Map.get(acc, id, %{"mode" => default})
+
+          if rule["mode"] == "all" or default == "selected" do
+            required =
+              rule
+              |> Map.delete(:implicit_plugin)
+              |> Map.update("tools", [raw], &Enum.uniq(&1 ++ [raw]))
+
+            {:cont, {:ok, Map.put(acc, id, required)}}
+          else
+            {:cont, {:ok, acc}}
+          end
 
         error ->
           {:halt, error}
@@ -188,9 +216,19 @@ defmodule Synapsis.Agent.Tools.MCPSources do
 
   defp rule_valid?(_), do: false
 
-  defp source_tool("mcp::" <> qualified, _configs) do
-    case String.split(qualified, "::", parts: 2) do
-      [id, raw] -> if uuid?(id) and name?(raw), do: {:ok, id, raw}, else: invalid()
+  defp source_tool("mcp::" <> qualified, configs) do
+    with [segment, raw] <- String.split(qualified, "::", parts: 2),
+         true <- name?(raw) do
+      if uuid?(segment) do
+        {:ok, segment, raw}
+      else
+        case Enum.filter(configs, &match?({:ok, ^segment}, MCPConfigs.flow_segment(&1))) do
+          [config] -> {:ok, config.id, raw}
+          [] -> unavailable(nil, "Selected MCP source no longer exists")
+          _ -> invalid()
+        end
+      end
+    else
       _ -> invalid()
     end
   end
@@ -235,7 +273,7 @@ defmodule Synapsis.Agent.Tools.MCPSources do
     with {:ok, snapshot} <- MCP.runtime_snapshot(id),
          raw_names = Enum.map(snapshot.tools, & &1.raw_name),
          selected = if(rule["mode"] == "all", do: raw_names, else: rule["tools"]),
-         [] <- selected -- raw_names,
+         [] <- (rule["tools"] || []) -- raw_names,
          {:ok, names} <- flow_names(id, selected) do
       {:ok, names, snapshot}
     else
@@ -244,6 +282,10 @@ defmodule Synapsis.Agent.Tools.MCPSources do
 
       {:error, :invalid_mcp_name} ->
         invalid()
+
+      {:error, :mcp_unavailable} when is_map_key(rule, :implicit_plugin) ->
+        Logger.debug("implicit_plugin_mcp_unavailable", source_id: id)
+        {:ok, [], nil}
 
       _ ->
         unavailable(id, "Selected MCP source is unavailable")

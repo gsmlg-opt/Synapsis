@@ -8,6 +8,8 @@ defmodule Synapsis.PluginMarketplace do
   `.synapsis-plugin/marketplace.json`; only plugins stored in that repository
   are installed.
   """
+  require Logger
+
   alias Backplane.PluginProtocol
   alias Backplane.PluginProtocol.{Archive, Client}
   alias HTTP.RequestError
@@ -241,15 +243,12 @@ defmodule Synapsis.PluginMarketplace do
         if updated == component do
           {:ok, record}
         else
-          clients = running_clients([component])
-
           components =
             Enum.map(record["mcp"], fn server ->
               if server["id"] == component_id, do: updated, else: server
             end)
 
-          with {:ok, saved} <- Store.put(:plugin, Map.put(record, "mcp", components)),
-               do: {:stop_clients, clients, {:ok, saved}}
+          save_installation(record, Map.put(record, "mcp", components))
         end
       else
         {:error, _} = error -> error
@@ -259,7 +258,7 @@ defmodule Synapsis.PluginMarketplace do
     end)
   end
 
-  defp retain_bindings(record, {:ok, previous}) do
+  defp retain_bindings(record, previous) do
     by_id = Map.new(previous["mcp"] || [], &{&1["id"], &1})
 
     Map.update!(record, "mcp", fn components ->
@@ -283,8 +282,6 @@ defmodule Synapsis.PluginMarketplace do
     end)
   end
 
-  defp retain_bindings(record, _), do: record
-
   defp put_binding(component, "") do
     Map.update!(
       component,
@@ -306,10 +303,8 @@ defmodule Synapsis.PluginMarketplace do
 
   def set_enabled(id, enabled) when is_boolean(enabled) do
     update_installation(fn ->
-      with {:ok, %{"kind" => "marketplace_installation"} = record} <- Store.get(:plugin, id),
-           clients = if(enabled, do: [], else: running_clients(record["mcp"])),
-           {:ok, saved} <- Store.put(:plugin, Map.put(record, "enabled", enabled)) do
-        {:stop_clients, clients, {:ok, saved}}
+      with {:ok, %{"kind" => "marketplace_installation"} = record} <- Store.get(:plugin, id) do
+        save_installation(record, Map.put(record, "enabled", enabled))
       else
         {:ok, _} -> {:error, :not_found}
         {:error, _} = error -> error
@@ -322,30 +317,61 @@ defmodule Synapsis.PluginMarketplace do
       with {:ok, %{"kind" => "marketplace_installation"} = record} <- Store.get(:plugin, id),
            clients = running_clients(record["mcp"]),
            :ok <- Store.delete(:plugin, id) do
-        {:stop_clients, clients, :ok}
+        {:sync_clients, clients, [], :ok}
       else
         _ -> {:error, :not_found}
       end
     end)
   end
 
+  defp save_installation(previous, updated) do
+    old = enabled_components(previous)
+    new = enabled_components(updated)
+    clients = running_clients(old -- new)
+
+    with {:ok, saved} <- Store.put(:plugin, updated),
+         do: {:sync_clients, clients, new -- old, {:ok, saved}}
+  end
+
+  defp enabled_components(nil), do: []
+  defp enabled_components(%{"enabled" => false}), do: []
+  defp enabled_components(record), do: Map.get(record, "mcp", [])
+
   defp running_clients(components) do
     for component <- components,
         {pid, _} <- Registry.lookup(Synapsis.MCP.Registry, component["name"]),
-        do: pid
+        do: {component["id"], pid}
   end
 
   # Starting an MCP under the DynamicSupervisor also takes the configuration write lock.
   # Snapshot old PIDs before publishing the receipt and await their shutdown outside the lock.
   defp update_installation(commit) do
     case Store.with_write_lock(commit) do
-      {:stop_clients, clients, result} ->
-        Enum.each(clients, &Synapsis.MCP.stop_pid/1)
+      {:sync_clients, clients, components, result} ->
+        Enum.each(clients, fn {_id, pid} -> Synapsis.MCP.stop_pid(pid) end)
+
+        # An overlapping enable may have seen a PID that we just stopped.
+        # Reconcile its current configuration as well as newly added components.
+        ids = Enum.map(clients, &elem(&1, 0)) ++ Enum.map(components, & &1["id"])
+        Enum.each(Enum.uniq(ids), &start_component/1)
         result
 
       result ->
         result
     end
+  end
+
+  defp start_component(id) do
+    Task.Supervisor.start_child(Synapsis.MCP.TaskSupervisor, fn ->
+      # A later disable or uninstall may already have withdrawn this component.
+      if config = Synapsis.MCPConfigs.get(id) do
+        case Synapsis.MCP.start(config) do
+          {:ok, _pid} -> :ok
+          {:error, {:already_started, _pid}} -> :ok
+          {:error, _reason} -> Logger.warning("plugin_mcp_start_failed", mcp_config_id: id)
+        end
+      end
+    end)
   end
 
   defp check_credential(""), do: :ok
@@ -544,6 +570,8 @@ defmodule Synapsis.PluginMarketplace do
     end
   end
 
+  # TODO(upstream): gsmlg-opt/backplane#207 and gsmlg-opt/backplane#209 — recheck native MCP
+  # declarations after the registry republishes corrected portable releases.
   defp install_registry(source, plugin_id, release_id, digest) do
     with {:ok, client} <- client(source),
          {:ok,
@@ -579,17 +607,11 @@ defmodule Synapsis.PluginMarketplace do
   defp commit_installation(source, record) do
     update_installation(fn ->
       if marketplace(source["id"]) == source do
-        previous = Store.get(:plugin, record["id"])
-        updated = retain_bindings(record, previous)
-
-        clients =
-          case previous do
-            {:ok, installed} when installed != updated -> running_clients(installed["mcp"])
-            _ -> []
-          end
-
-        with {:ok, saved} <- Store.put(:plugin, updated),
-             do: {:stop_clients, clients, {:ok, saved}}
+        case Store.get(:plugin, record["id"]) do
+          {:ok, installed} -> save_installation(installed, retain_bindings(record, installed))
+          {:error, :not_found} -> save_installation(nil, record)
+          error -> error
+        end
       else
         {:error, :marketplace_changed}
       end

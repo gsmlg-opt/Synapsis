@@ -27,6 +27,29 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
       release(plugin_id, "3.0.0", other_url)
     ]
 
+    owner = self()
+
+    Gaoxy.Test.stub(server, "POST", "/mcp", fn conn ->
+      {:ok, body, conn} = read_body(conn)
+      request = JSON.decode!(body)
+
+      case request["method"] do
+        "initialize" ->
+          rpc_reply(conn, request, %{
+            protocolVersion: request["params"]["protocolVersion"],
+            serverInfo: %{name: "receipt", version: "1"},
+            capabilities: %{tools: %{}}
+          })
+
+        "tools/list" ->
+          send(owner, {:discovered, conn.query_string, get_req_header(conn, "authorization")})
+          rpc_reply(conn, request, %{tools: []})
+
+        _notification ->
+          resp(conn, 202, "")
+      end
+    end)
+
     Gaoxy.Test.stub(server, "GET", @protocol <> "/resolve", fn conn ->
       assert get_req_header(conn, "authorization") == ["Bearer catalog-token"]
       id = fetch_query_params(conn).query_params["release_id"]
@@ -59,9 +82,12 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
 
     source = component(record, url)
     other = component(record, url <> "&second=1")
+    assert_receive {:discovered, "tenant=one", []}, 5_000
+    assert_receive {:discovered, "tenant=one&second=1", []}, 5_000
     assert authorization(source["id"]) == []
     assert {:error, :credential_unavailable} = bind(record, source, Ecto.UUID.generate())
     assert {:ok, _} = bind(record, source, mcp_key.id)
+    assert_receive {:discovered, "tenant=one", ["Bearer component-token"]}, 5_000
     assert :ok = Store.reload(:plugin)
     [installed] = PluginMarketplace.installed() |> Enum.filter(&(&1["id"] == record["id"]))
     assert component(installed, url)["config"]["plugin_credential_id"] == mcp_key.id
@@ -86,6 +112,7 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
     assert {:error, :credential_unavailable} = request_headers(opts)
     assert {:error, {:in_use, [%{kind: :plugin_mcp}]}} = Credentials.delete(mcp_key.id)
     {:ok, _} = PluginMarketplace.set_enabled(record["id"], true)
+    assert_receive {:discovered, "tenant=one", ["Bearer component-token"]}, 5_000
     {:ok, upgraded} = install(registry_url, two)
     assert component(upgraded, url)["id"] == source["id"]
     assert authorization(source["id"]) == ["Bearer component-token"]
@@ -118,6 +145,12 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
     refute MCPConfigs.get(source["id"])
     assert Credentials.references(mcp_key.id) == []
     assert {:ok, "rotated-component-token"} = Credentials.resolve(mcp_key.id)
+  end
+
+  defp rpc_reply(conn, request, result) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> resp(200, JSON.encode!(%{jsonrpc: "2.0", id: request["id"], result: result}))
   end
 
   defp bind(record, component, credential) do

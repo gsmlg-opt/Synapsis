@@ -50,15 +50,21 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
             %{}
         end
 
-      if Map.has_key?(request, "id"),
-        do:
+      cond do
+        Agent.get(state, & &1) == :offline ->
+          Plug.Conn.resp(conn, 503, "offline")
+
+        Map.has_key?(request, "id") ->
           conn
           |> Plug.Conn.put_resp_content_type("application/json")
           |> Plug.Conn.resp(
             200,
             Formata.JSON.encode!(%{"jsonrpc" => "2.0", "id" => request["id"], "result" => result})
-          ),
-        else: Plug.Conn.resp(conn, 202, "")
+          )
+
+        true ->
+          Plug.Conn.resp(conn, 202, "")
+      end
     end)
 
     for method <- ["GET", "DELETE"],
@@ -260,6 +266,77 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
     refute_received :unexpected_tool_call
   end
 
+  test "default all uses published plugin tools and skips an unavailable catalog on later captures",
+       ctx do
+    plugin = plugin_source(ctx.first.url)
+    agent = %{tools: ["synapsis::todo_read"], mcp_selection: policy(%{}, "all")}
+
+    assert {:ok, initial} = MCPSources.refresh(agent)
+    refute Map.has_key?(initial.mcp_sources, plugin.id)
+    assert Registry.lookup(Synapsis.MCP.Registry, {:config_id, plugin.id}) == []
+
+    pid =
+      start_supervised!(
+        Supervisor.child_spec({Server, plugin}, id: plugin.id, restart: :temporary)
+      )
+
+    assert :ok = Server.await_ready(pid)
+    assert {:ok, ready} = MCPSources.refresh(initial)
+    assert flow(plugin, "shared") in ready.tools
+    assert ready.mcp_sources[plugin.id].generation == 1
+
+    # An asynchronous discovery failure invalidates the published snapshot.
+    # The previously projected name must not become a required saved tool.
+    Agent.update(ctx.state, fn _ -> :offline end)
+    assert {:error, _} = Server.refresh(pid)
+    assert {:ok, captured} = MCPSources.capture(ready)
+    refute Map.has_key?(captured.mcp_sources, plugin.id)
+    refute flow(plugin, "shared") in captured.tools
+    assert flow(ctx.first, "shared") in captured.tools
+
+    # Ordinary sources are still mandatory under the same all policy.
+    assert {:error, %{details: %{source_id: id}}} = MCPSources.refresh(ready)
+    assert id in [ctx.first.id, ctx.second.id]
+  end
+
+  test "explicit plugin tools, sources and resources fail closed while none overrides saved tools",
+       ctx do
+    plugin = plugin_source(ctx.first.url, %{"plugin_credential_id" => Ecto.UUID.generate()})
+    source_id = plugin.id
+    dynamic = %{tools: [], mcp_selection: policy(%{}, "all")}
+    explicit = policy(%{source_id => %{"mode" => "all"}}, "all")
+
+    for operation <- [&MCPSources.refresh/1, &MCPSources.capture/1] do
+      for named <- [
+            native(plugin, "agent-note::get_note"),
+            flow(plugin, "agent-note::get_note"),
+            "mcp:#{plugin.name}:agent-note::get_note"
+          ] do
+        assert {:error, %{details: %{source_id: ^source_id}}} =
+                 operation.(%{dynamic | tools: [named]})
+      end
+
+      assert {:error, %{details: %{source_id: ^source_id}}} =
+               operation.(%{dynamic | mcp_selection: explicit})
+
+      assert {:error, %{details: %{source_id: ^source_id}}} =
+               operation.(Map.put(dynamic, :mcp_resource_source_ids, [source_id]))
+
+      assert {:ok, skipped} =
+               operation.(%{
+                 tools: [native(plugin, "shared")],
+                 mcp_selection: policy(%{source_id => %{"mode" => "none"}}, "all")
+               })
+
+      refute Map.has_key?(skipped.mcp_sources, source_id)
+    end
+
+    assert {:error, %{details: %{source_id: id, tools: ["missing"]}}} =
+             MCPSources.capture(%{dynamic | tools: [native(ctx.first, "missing")]})
+
+    assert id == ctx.first.id
+  end
+
   test "malformed and ambiguous policies fail instead of becoming an empty selection", ctx do
     for invalid <- [
           nil,
@@ -353,6 +430,32 @@ defmodule Synapsis.Agent.Tools.MCPSourcesTest do
 
     assert {:deny, :policy_denied} =
              Policy.prepare_tool(invocation, Map.put(sidecars, :input_kind, :function))
+  end
+
+  defp plugin_source(url, config \\ %{}) do
+    plugin_id = Ecto.UUID.generate()
+    id = Ecto.UUID.generate()
+
+    {:ok, _} =
+      Synapsis.Config.Store.put(:plugin, %{
+        "id" => plugin_id,
+        "kind" => "marketplace_installation",
+        "name" => "plugin-#{plugin_id}",
+        "enabled" => true,
+        "mcp" => [
+          %{
+            "id" => id,
+            "name" => "component-#{id}",
+            "enabled" => true,
+            "transport" => "streamable_http",
+            "url" => url,
+            "config" => Map.put(config, "plugin_release_id", plugin_id)
+          }
+        ]
+      })
+
+    on_exit(fn -> Synapsis.Config.Store.delete(:plugin, plugin_id) end)
+    MCPConfigs.get(id)
   end
 
   defp policy(sources, default \\ "selected"), do: %{"default" => default, "sources" => sources}
