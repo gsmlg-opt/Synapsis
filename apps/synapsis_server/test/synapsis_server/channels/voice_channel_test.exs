@@ -7,7 +7,7 @@ defmodule SynapsisServer.VoiceChannelTest do
 
   @endpoint SynapsisServer.Endpoint
 
-  test "the binary media channel requires a token for the exact saved voice session" do
+  setup do
     suffix = System.unique_integer([:positive])
 
     {:ok, agent} =
@@ -28,7 +28,13 @@ defmodule SynapsisServer.VoiceChannelTest do
     end)
 
     assert {:ok, socket} = connect(UserSocket, %{})
+    %{agent: agent, session: session, socket: socket}
+  end
 
+  test "the binary media channel requires a token for the exact saved voice session", %{
+    session: session,
+    socket: socket
+  } do
     assert {:error, %{reason: "voice_session_unavailable"}} =
              subscribe_and_join(socket, "voice:#{session.id}", %{"token" => "forged"})
 
@@ -65,5 +71,44 @@ defmodule SynapsisServer.VoiceChannelTest do
     )
 
     assert_push "status", %{phase: :reconnecting, device_call: true, muted: true, owned: true}
+  end
+
+  test "voice controls send serializable public reasons for configuration and runtime failures",
+       %{
+         agent: agent,
+         session: session,
+         socket: socket
+       } do
+    assert {:ok, _, channel} =
+             subscribe_and_join(socket, "voice:#{session.id}", %{
+               "token" => VoiceChannel.token(session.id)
+             })
+
+    {:ok, _} = AgentConfigs.update(agent, %{toolset_ids: [Ecto.UUID.generate()]})
+    ref = push(channel, "start", %{"mode" => "browser"})
+    assert_reply ref, :error, %{reason: :voice_toolsets_unavailable}, 5_000
+
+    error = %Backplane.AgentRuntime.Error{
+      class: :unsupported_capability,
+      message: "Selected MCP source refresh failed",
+      details: %{source_id: "private-marker"},
+      cause: {:transport, "private-marker"}
+    }
+
+    for {failure, code} <- [
+          {error, "voice_mcp_unavailable"},
+          {%{error | message: "private-marker"}, "voice_unavailable"},
+          {{:workspace_unavailable, "private-marker", :enoent}, "voice_workspace_unavailable"},
+          {"Could not connect to private-marker", "voice_unavailable"},
+          {"input_device_unavailable", "input_device_unavailable"}
+        ] do
+      generation = Ecto.UUID.generate()
+      event = %{phase: :reconnecting, generation: generation, reason: failure}
+      send(channel.channel_pid, {:voice_status, nil, event})
+      assert_push "status", %{generation: ^generation, phase: :reconnecting} = status
+      wire = JSON.encode!(status)
+      assert JSON.decode!(wire)["reason"] == code
+      refute wire =~ "private-marker"
+    end
   end
 end

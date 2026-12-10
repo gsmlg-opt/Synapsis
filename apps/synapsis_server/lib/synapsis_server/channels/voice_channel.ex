@@ -2,6 +2,7 @@ defmodule SynapsisServer.VoiceChannel do
   @moduledoc "Session-bound control and binary PCM transport for voice media."
   use Phoenix.Channel
 
+  alias Backplane.AgentRuntime.Error
   alias Synapsis.{Sessions, VoiceSession}
 
   @token_salt "voice-media"
@@ -134,16 +135,45 @@ defmodule SynapsisServer.VoiceChannel do
 
   defp endpoint_options(_), do: []
 
-  defp control_status(status, owned),
-    do: Map.put(status, :owned, owned or status[:device_call] == true)
+  defp control_status(status, owned) do
+    status
+    |> Map.update(:reason, nil, &public_reason/1)
+    |> Map.put(:owned, owned or status[:device_call] == true)
+  end
+
+  defp public_reason(%Error{message: "Selected toolsets are unavailable"}),
+    do: :voice_toolsets_unavailable
+
+  defp public_reason(%Error{message: message})
+       when message in [
+              "Invalid MCP resource source selection",
+              "Invalid MCP tool selection",
+              "MCP discovery is unavailable",
+              "Selected MCP resource source is unavailable",
+              "Selected MCP source is unavailable",
+              "Selected MCP source no longer exists",
+              "Selected MCP source refresh failed",
+              "Selected MCP tools are unavailable"
+            ],
+       do: :voice_mcp_unavailable
+
+  defp public_reason({:workspace_unavailable, _path, _cause}), do: :voice_workspace_unavailable
+  defp public_reason(nil), do: nil
+  defp public_reason(reason) when is_atom(reason) and not is_boolean(reason), do: reason
+
+  defp public_reason(reason) when is_binary(reason) and byte_size(reason) <= 128 do
+    if Regex.match?(~r/\A[A-Za-z][A-Za-z0-9_]*\z/, reason), do: reason, else: :voice_unavailable
+  end
+
+  defp public_reason(_), do: :voice_unavailable
 
   defp id(socket), do: socket.assigns.voice_session
 
   defp voice_reply(:ok, socket), do: {:reply, :ok, socket}
   defp voice_reply({:ok, info}, socket), do: {:reply, {:ok, info}, socket}
 
-  defp voice_reply({:error, reason}, socket) when is_atom(reason) or is_binary(reason),
-    do: {:reply, {:error, %{reason: reason}}, socket}
+  defp voice_reply({:error, reason}, socket),
+    do: {:reply, {:error, %{reason: public_reason(reason)}}, socket}
 
   defp voice_reply(_, socket), do: {:reply, {:error, %{reason: "voice_unavailable"}}, socket}
 end

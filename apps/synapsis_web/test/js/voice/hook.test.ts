@@ -109,12 +109,29 @@ test('the configured endpoint controls call startup', () => {
   assert.equal(element('[data-voice-devices]').textContent, 'Web audio on this device.')
 })
 
+test('a Device Voice call shows the host before its audio endpoint opens', () => {
+  const { start, element, update } = environment({ fixedHost: true })
+  start()
+  assert.equal(element('[data-voice-devices]').textContent, 'Host audio on audio-host.')
+
+  update({ phase: 'reconnecting', device_call: true, endpoint: null, reason: 'worker_limit' })
+  assert.equal(element('[data-voice-devices]').textContent, 'Host audio on audio-host.')
+  assert.match(element('[data-voice-error]').textContent, /Reconnecting automatically/)
+})
+
 test('a rejected Realtime policy is reported as a gateway failure', () => {
   const { element, update, start } = environment()
   start().replies.get('ok')!({ phase: 'connecting', owned: true })
   update({ phase: 'error', reason: 'realtime_policy_rejected' })
   assert.match(element('[data-voice-error]').textContent, /Realtime gateway rejected/)
   assert.equal(element('[data-action=start]').disabled, false)
+})
+
+test('a failed tool configuration names the settings to check during reconnect', () => {
+  const { update, element } = environment({ fixedHost: true })
+  update({ phase: 'reconnecting', device_call: true, reason: 'voice_mcp_unavailable' })
+  assert.match(element('[data-voice-error]').textContent, /selected MCP tools or resources/)
+  assert.match(element('[data-voice-error]').textContent, /Tools & delegation settings/)
 })
 
 test('voice call controls clear active devices and playback after a failed reply', () => {

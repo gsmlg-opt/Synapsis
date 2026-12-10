@@ -21,7 +21,7 @@ type Status = {
   manual?: boolean
   protocol?: string
   host?: string
-  endpoint?: Endpoint
+  endpoint?: Endpoint | null
   endpoint_info?: {
     input_device?: string
     output_device?: string
@@ -74,6 +74,12 @@ function mount(root: HTMLElement) {
       voice_channel_disconnected: 'Connection lost. Reconnecting to the voice controls…',
       voice_channel_unavailable:
         'Voice controls are unavailable. Reload this session to reconnect.',
+      voice_unavailable: 'The voice operation could not be completed.',
+      voice_mcp_unavailable:
+        'Could not load the selected MCP tools or resources. Check the agent’s Tools & delegation settings.',
+      voice_toolsets_unavailable:
+        'A selected toolset is unavailable. Check the agent’s Tools & delegation settings.',
+      voice_workspace_unavailable: 'The voice agent could not open its configured workspace.',
       media_owner_lost: 'The connection controlling this call ended. Start a new call to continue.',
       voice_runtime_failed: 'The voice runtime could not complete the reply.',
       voice_runtime_admission_failed: 'The voice runtime could not accept this turn.',
@@ -138,9 +144,9 @@ function mount(root: HTMLElement) {
   }
 
   function endpointIdentity(view: Status, active: boolean) {
-    const endpoint = active ? view.endpoint : { mode: root.dataset.mode }
+    const mode = active && view.endpoint ? view.endpoint.mode : root.dataset.mode
     const host = view.host || root.dataset.host || 'the Synapsis host'
-    const name = endpoint?.mode === 'host' ? 'Host' : 'Web'
+    const name = mode === 'host' ? 'Host' : 'Web'
     const identity = name === 'Host' ? host : 'this device'
     if (!active || !view.endpoint_info) return name + ' audio on ' + identity + '.'
     const info = view.endpoint_info
