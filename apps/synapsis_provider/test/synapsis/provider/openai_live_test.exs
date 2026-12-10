@@ -91,7 +91,31 @@ defmodule Synapsis.Provider.OpenAILiveTest do
     end
 
     assert {:error, :oauth_unsupported} = OpenAILive.connection(Map.put(gateway, :oauth, true))
-    assert {:error, :missing_api_key} = OpenAILive.connection(%{gateway | api_key: nil})
+
+    for key <- [" ", "invalid\r\nkey", false] do
+      assert {:error, :missing_api_key} = OpenAILive.connection(%{gateway | api_key: key})
+    end
+  end
+
+  test "connects to a Backplane gateway without a credential or authorization header" do
+    fixture = Gaoxy.Test.open()
+
+    gateway = %{
+      type: "openai",
+      preset: "backplane",
+      base_url: Gaoxy.Test.url(fixture, "/")
+    }
+
+    Gaoxy.Test.expect_once(fixture, "GET", "/v1/live/sessions", fn conn ->
+      assert Plug.Conn.get_req_header(conn, "authorization") == []
+      Gaoxy.Test.WebSocket.upgrade(conn, echo: false)
+    end)
+
+    assert {:ok, connection} = OpenAILive.connection(gateway, "openai/gpt-live-1.1")
+    assert {:ok, ^connection} = OpenAILive.connection(Map.put(gateway, :api_key, ""))
+    assert {:ok, socket} = Connection.open(connection)
+    assert_receive {HTTP.WebSocket, ^socket, %HTTP.WebSocket.Event.Open{}}, 5_000
+    close_gateway_socket(socket)
   end
 
   test "connects to the configured gateway and sends the qualified model in session.start" do
@@ -122,7 +146,13 @@ defmodule Synapsis.Provider.OpenAILiveTest do
                    5_000
 
     assert %{"type" => "session.start", "session" => %{"model" => ^model}} = JSON.decode!(payload)
+    close_gateway_socket(socket)
+  end
+
+  defp close_gateway_socket(socket) do
+    assert_receive {:gaoxy_test_event, _, _, %{type: :websocket_established}}, 5_000
     Connection.close(socket)
+    assert_receive {:gaoxy_test_event, _, _, %{type: :websocket_closed}}, 5_000
   end
 
   test "starts with client delegation and bounded, role-correct text history" do

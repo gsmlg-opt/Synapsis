@@ -18,13 +18,12 @@ defmodule Synapsis.Provider.OpenAILive do
 
   @doc "Resolve a server-side connection to OpenAI or an explicitly configured Backplane gateway."
   def connection(config) when is_map(config) do
-    key = value(config, :api_key)
+    gateway? = backplane?(config)
 
     with :ok <- authentication_mode(config),
-         {:ok, url} <- websocket_url(config) do
-      if is_binary(key) and Regex.match?(~r/\A[!-~]+\z/, key),
-        do: {:ok, %{websocket_url: url, headers: [{"authorization", "Bearer " <> key}]}},
-        else: {:error, :missing_api_key}
+         {:ok, url} <- websocket_url(config, gateway?),
+         {:ok, headers} <- authorization_headers(value(config, :api_key), gateway?) do
+      {:ok, %{websocket_url: url, headers: headers}}
     end
   end
 
@@ -48,9 +47,16 @@ defmodule Synapsis.Provider.OpenAILive do
     end
   end
 
-  defp websocket_url(config) do
+  defp authorization_headers(key, true) when key in [nil, ""], do: {:ok, []}
+
+  defp authorization_headers(key, _gateway?) do
+    if is_binary(key) and Regex.match?(~r/\A[!-~]+\z/, key),
+      do: {:ok, [{"authorization", "Bearer " <> key}]},
+      else: {:error, :missing_api_key}
+  end
+
+  defp websocket_url(config, gateway?) do
     with {:ok, uri} <- root_uri(value(config, :base_url)) do
-      gateway? = backplane?(config)
       host = String.downcase(uri.host, :ascii)
 
       cond do

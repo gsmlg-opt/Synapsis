@@ -29,7 +29,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
   @portrait_max_bytes 1_048_576
   @standard_model_fields ~w(provider model provider_model_state reasoning_effort)
   @voice_model_fields ~w(voice_api voice_provider voice_model replacement_voice)
-  @live_provider_prompt "Select an OpenAI or Backplane connection with an API key."
+  @live_provider_prompt "Select a Backplane connection or an OpenAI connection with an API key."
   @direct_live_model_error "Use a native model ID without a provider prefix for direct OpenAI, such as gpt-live-1.1."
   @tools_fields ~w(permission_mode toolset_id toolset_ids)
   @voice_fields [
@@ -1572,7 +1572,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
             role="status"
             class="mt-1 text-sm text-on-surface-variant"
           >
-            No OpenAI or Backplane connection with an API key is available.
+            No compatible Live connection is available.
             <.dm_link navigate={~p"/settings/providers"} class="link">
               Configure a connection in Providers
             </.dm_link>

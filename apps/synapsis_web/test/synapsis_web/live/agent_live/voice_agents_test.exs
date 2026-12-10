@@ -6,7 +6,7 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
   alias Synapsis.Provider.Registry
   alias Synapsis.Voice.History
 
-  test "OpenAI Live points to Providers when no API-key connection is available", %{conn: conn} do
+  test "OpenAI Live points to Providers when no compatible connection is available", %{conn: conn} do
     live_providers =
       Enum.filter(Registry.list(), fn {_name, config} ->
         match?({:ok, _}, Synapsis.Provider.OpenAILive.connection(config))
@@ -25,7 +25,7 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
     assert has_element?(
              view,
              "[data-voice-model-settings] [role='status']",
-             "No OpenAI or Backplane connection with an API key"
+             "No compatible Live connection is available."
            )
 
     assert has_element?(
@@ -86,10 +86,10 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
                  "voice_provider" => "missing-live-provider",
                  "voice_model" => "gpt-live-1.1"
                }
-             }) =~ "Select an OpenAI or Backplane connection with an API key"
+             }) =~ "Select a Backplane connection or an OpenAI connection with an API key."
 
       assert field_errors(view)["agent-voice-provider"] =~
-               "Select an OpenAI or Backplane connection"
+               "Select a Backplane connection or an OpenAI connection with an API key."
 
       react_form_submit(view, "agent-config-form", %{
         "agent" => %{"voice_provider" => provider.name, "voice_model" => "openai/gpt-live-1.1"}
@@ -196,6 +196,48 @@ defmodule SynapsisWeb.AgentLive.VoiceAgentsTest do
              } =
                AgentConfigs.get(agent.id)
     end
+  end
+
+  test "a Device Voice Agent can select and save a Backplane Live connection without an API key",
+       %{conn: conn} do
+    {:ok, gateway} =
+      Synapsis.Providers.create(%{
+        name: "local-backplane",
+        type: "openai_responses",
+        preset: "backplane",
+        base_url: "http://127.0.0.1:7042/v1"
+      })
+
+    on_exit(fn -> Synapsis.Providers.delete(gateway.id) end)
+
+    {:ok, agent} =
+      AgentConfigs.create(%{
+        name: "device-live",
+        kind: :host_voice,
+        provider: gateway.name,
+        voice_model: "openai/gpt-realtime"
+      })
+
+    cleanup_agent(agent)
+    path = ~p"/agent/agents/#{agent.id}/config/model"
+    {:ok, edit, _} = live(conn, path)
+    react_form_change(edit, "agent-config-form", %{"agent" => %{"voice_api" => "openai_live"}})
+
+    selected = "select[name='agent[voice_provider]'] option[value='local-backplane'][selected]"
+    assert has_element?(edit, selected)
+    assert field_errors(edit) == %{}
+
+    react_form_submit(edit, "agent-config-form", %{"agent" => %{"voice_provider" => gateway.name}})
+
+    assert %{voice_api: "openai_live", provider: "local-backplane"} = AgentConfigs.get(agent.id)
+    {:ok, reloaded, _} = live(conn, path)
+
+    assert has_element?(
+             reloaded,
+             "[name='agent[voice_api]'] option[value='openai_live'][selected]"
+           )
+
+    assert has_element?(reloaded, selected)
   end
 
   test "voice creation validates required fields in Voice setup and Model", %{conn: conn} do

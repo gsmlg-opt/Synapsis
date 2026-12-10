@@ -48,7 +48,7 @@
 
 在普通 Voice Agent 或 Device Voice Agent 的 **Model** 页选择 **OpenAI Live**，然后选择已在 **Settings → Providers** 配置的连接。
 
-- **通过 Backplane**，选择 Backplane 连接并填写网关中的模型名，例如 `openai/gpt-live-1.1`，其中 `openai` 是网关上配置的上游 Provider 名。网关需支持 `/v1/live/sessions`（Backplane v1.10.124 起提供），在 **Llama → Live** 启用对应服务，并给连接配置具备 `llm::invoke` 权限的 Backplane 凭据。网关负责注入上游 OpenAI Key。
+- **通过 Backplane**，选择 Backplane 连接并填写网关中的模型名，例如 `openai/gpt-live-1.1`，其中 `openai` 是网关上配置的上游 Provider 名。网关需支持 `/v1/live/sessions`（Backplane v1.10.124 起提供），并在 **Llama → Live** 启用对应服务。网关允许匿名访问时，连接可留空凭据。网关要求鉴权时，选择具备 `llm::invoke` 权限的 Backplane 凭据。网关负责注入上游 OpenAI Key。
 - **直连 OpenAI**，选择地址为 `https://api.openai.com/v1` 且已配置服务端 API Key 的连接，填写原生模型 ID，例如 `gpt-live-1.1`。
 
 选择音色并保存后，主动挂断并重新拨号即可切换。同一次通话的自动重连沿用该次配置，Device Voice Agent 继续使用原来的固定会话。
