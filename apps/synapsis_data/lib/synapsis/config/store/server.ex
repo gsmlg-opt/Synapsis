@@ -87,7 +87,10 @@ defmodule Synapsis.Config.Store.Server do
   @spec get(atom(), String.t()) :: {:ok, map()} | {:error, :not_found}
   def get(:memory, id), do: GenServer.call(via(:memory), {:memory_get, id})
 
-  def get(type, id) do
+  def get(type, id), do: get(type, id, fn -> Synapsis.PluginInventory.component(type, id) end)
+
+  @doc false
+  def get(type, id, on_missing) when is_function(on_missing, 0) do
     case :ets.info(table(type)) do
       :undefined ->
         {:error, :not_found}
@@ -95,7 +98,7 @@ defmodule Synapsis.Config.Store.Server do
       _ ->
         case :ets.lookup(table(type), id) do
           [{^id, entry}] -> {:ok, stringify_keys(entry)}
-          [] -> Synapsis.PluginInventory.component(type, id)
+          [] -> on_missing.()
         end
     end
   end

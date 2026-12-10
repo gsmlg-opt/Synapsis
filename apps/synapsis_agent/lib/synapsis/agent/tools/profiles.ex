@@ -359,7 +359,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
          true <-
            search.backend == Skills and
              search.backend_context.snapshot === snapshot.skill_snapshot,
-         {:ok, revision} <- current_skill_permission(projected) do
+         {:ok, check_permission} <- skill_permission_check(projected) do
       reader = Map.get(catalog.registry.tools, "synapsis::skills_read")
       paired = Map.get(snapshot.issued_descriptors, "synapsis::skills_read")
 
@@ -383,7 +383,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
              catalog_id: search.backend_context.catalog_id,
              availability: reader,
              targets: targets,
-             permission_revision: revision
+             check_permission: check_permission
            }}
         end
       else
@@ -392,7 +392,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
            catalog_id: search.backend_context.catalog_id,
            availability: :metadata_only,
            targets: %{},
-           permission_revision: revision
+           check_permission: check_permission
          }}
       end
     else
@@ -403,35 +403,41 @@ defmodule Synapsis.Agent.Tools.Profiles do
 
   def prepare_skill_search(_, _, _), do: {:error, :invalid_tool_snapshot}
 
-  defp current_skill_permission(%{
-         scope: scope,
+  defp skill_permission_check(%{
+         scope: %{session_id: session_id},
          permission: expected,
          permission_revision: revision
        })
        when is_integer(revision) do
-    with {:ok, %{value: raw, revision: ^revision}} <-
-           Store.value_snapshot(scope.session_id, "permission"),
-         true <- PermissionSnapshot.fingerprint(raw) === PermissionSnapshot.fingerprint(expected) do
-      {:ok, revision}
-    else
-      _ -> {:error, :freshness_changed}
+    fingerprint = PermissionSnapshot.fingerprint(expected)
+
+    check = fn ->
+      with {:ok, %{value: raw, revision: ^revision}} <-
+             Store.value_snapshot(session_id, "permission"),
+           true <- PermissionSnapshot.fingerprint(raw) === fingerprint do
+        :ok
+      else
+        _ -> {:error, :freshness_changed}
+      end
     end
+
+    with :ok <- check.(), do: {:ok, check}
   end
 
-  defp current_skill_permission(_), do: {:error, :invalid_tool_snapshot}
+  defp skill_permission_check(_), do: {:error, :invalid_tool_snapshot}
 
   defp skill_search_targets(snapshot, reader_binding) do
-    SkillReader.bindings(snapshot.skill_snapshot)
-    |> Enum.filter(&Skills.body_searchable?(&1.entry))
-    |> Enum.reduce_while({:ok, %{}}, fn assigned, {:ok, targets} ->
-      with {:ok, target} <- Skills.read_target(snapshot.skill_snapshot, assigned),
-           target =
-             Map.merge(target, %{
-               tool: "synapsis::skills_read",
-               binding: reader_binding,
-               permission_level: :read
-             }),
-           {:ok, policy} <-
+    snapshot.skill_snapshot
+    |> Skills.body_targets()
+    |> Enum.reduce_while({:ok, %{}}, fn {key, read_target}, {:ok, targets} ->
+      target =
+        Map.merge(read_target, %{
+          tool: "synapsis::skills_read",
+          binding: reader_binding,
+          permission_level: :read
+        })
+
+      with {:ok, policy} <-
              PermissionSnapshot.compile_invocation(
                snapshot.permission,
                snapshot.scope,
@@ -440,7 +446,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
              ),
            decision when decision in [:allow, :ask, :deny] <-
              Map.get(policy.decisions, {target.tool, target.action, target.resource}) do
-        {:cont, {:ok, Map.put(targets, SkillReader.binding_key(assigned), decision)}}
+        {:cont, {:ok, Map.put(targets, key, decision)}}
       else
         {:needs_review, reason} -> {:halt, {:error, reason}}
         {:error, _} = error -> {:halt, error}

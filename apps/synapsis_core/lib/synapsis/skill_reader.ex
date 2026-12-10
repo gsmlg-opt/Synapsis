@@ -27,6 +27,11 @@ defmodule Synapsis.SkillReader do
   alias Synapsis.Config.Store
   alias Synapsis.SkillCatalog.Entry
 
+  defmodule BodySearch do
+    @moduledoc false
+    defstruct [:agent_id, :workshop_scope, :bindings]
+  end
+
   @max_document 2 * 1_024 * 1_024
   @non_prompt_instruction_bytes 256 * 1_024
   @timeout 1_000
@@ -75,36 +80,37 @@ defmodule Synapsis.SkillReader do
   defdelegate binding_key(binding), to: SkillDiscovery
 
   def search(snapshot, query, opts \\ []) do
-    with true <- valid_snapshot?(snapshot),
-         :ok <- options(opts, [:limit, :deadline, :body_view]),
+    with :ok <- options(opts, [:limit, :deadline, :body_view]),
+         {:ok, end_time} <- deadline(opts),
+         true <- valid_snapshot?(snapshot),
          true <- is_binary(query) and String.valid?(query) and byte_size(query) in 1..2048,
          limit = Keyword.get(opts, :limit, 5),
          true <- is_integer(limit) and limit in 1..20,
-         :ok <- validate_body_view(snapshot, Keyword.get(opts, :body_view)) do
-      bounded(opts, fn _ ->
-        with :ok <- current(snapshot) do
-          matches =
-            bindings(snapshot)
-            |> Enum.filter(&eligible?(&1.entry))
-            |> Enum.map(fn %{entry: entry} = binding ->
-              %{name: entry.name, description: entry.description, binding: binding}
-            end)
-            |> rank(query, Keyword.get(opts, :body_view))
-            |> Enum.map(& &1.binding)
+         view = Keyword.get(opts, :body_view),
+         :ok <- validate_body_view(snapshot, view) do
+      # Rank only public metadata. Copying both the assigned snapshot and the full
+      # prepared body corpus into the heap-limited worker exhausts it on large catalogs.
+      entries = snapshot |> bindings() |> Enum.filter(&eligible?(&1.entry)) |> Enum.map(&public/1)
+      evidence = freshness(snapshot)
 
-          result = %{
-            results: Enum.take(matches, limit) |> Enum.map(&public/1),
-            truncated: length(matches) > limit
-          }
-
-          output(search_coverage(result, Keyword.get(opts, :body_view)))
-        end
-      end)
+      with {:ok, index} <- query_index(view, query, end_time),
+           :ok <- current(evidence, end_time),
+           {:ok, result} <-
+             bounded([deadline: end_time], fn _ ->
+               matches = rank(entries, query, index)
+               output(%{results: Enum.take(matches, limit), truncated: length(matches) > limit})
+             end) do
+        output(search_coverage(result, view))
+      end
     else
       false -> {:error, :invalid_input}
       error -> error
     end
   end
+
+  defp query_index(nil, _query, _deadline), do: {:ok, nil}
+  defp query_index(_view, "*", _deadline), do: {:ok, nil}
+  defp query_index(view, query, deadline), do: SkillSearch.for_query(view.index, query, deadline)
 
   @doc false
   def validate_body_view(_snapshot, nil), do: :ok
@@ -125,31 +131,73 @@ defmodule Synapsis.SkillReader do
 
   def validate_body_view(_, _), do: {:error, :invalid_input}
 
-  defp rank(entries, "*", _view), do: Enum.sort_by(entries, &{&1.name, &1.binding.entry.locator})
+  defp rank(entries, "*", _view), do: Enum.sort_by(entries, &{&1.name, &1.locator})
   defp rank(entries, query, nil), do: SkillSearch.rank(entries, query)
-  defp rank(entries, query, %{index: index}), do: SkillSearch.rank(entries, query, index)
+  defp rank(entries, query, index), do: SkillSearch.rank(entries, query, index)
 
   defp search_coverage(result, %{coverage: %{metadataOnly: 0, truncatedBodies: 0}}), do: result
   defp search_coverage(result, %{coverage: coverage}), do: Map.put(result, :coverage, coverage)
   defp search_coverage(result, nil), do: result
 
-  @doc "Read a search prefix after the selected source's required content verification."
-  def search_body(snapshot, binding, max_bytes, opts \\ []) do
+  @doc "Pin exact eligible bindings for a batch of authorized body reads."
+  def prepare_body_search(snapshot) do
     with true <- valid_snapshot?(snapshot),
-         true <- binding in bindings(snapshot) and eligible?(binding.entry),
-         true <- is_integer(max_bytes) and max_bytes in 1..16_384,
-         :ok <- options(opts, [:deadline, :recheck]),
-         recheck = Keyword.get(opts, :recheck, fn -> :ok end),
-         true <- is_function(recheck, 0) do
-      bounded(
-        opts,
-        fn context ->
-          context = source_context(snapshot, context)
+         {:ok, end_time} <- deadline([]),
+         :ok <- current(freshness(snapshot), end_time) do
+      scope = source_context(snapshot, %{})
+      allowed = snapshot |> bindings() |> Enum.filter(&eligible?(&1.entry)) |> MapSet.new()
+      {:ok, struct!(BodySearch, Map.put(scope, :bindings, allowed))}
+    else
+      false -> {:error, :invalid_input}
+      error -> error
+    end
+  end
 
-          with :ok <- body_current(snapshot, context, recheck) do
+  @doc "Read a search prefix after the selected source's required content verification."
+  def search_body(snapshot, binding, max_bytes, opts \\ [])
+
+  def search_body(%BodySearch{} = batch, binding, max_bytes, opts) do
+    with :ok <- options(opts, [:deadline, :recheck]),
+         {:ok, end_time} <- deadline(opts),
+         true <- MapSet.member?(batch.bindings, binding) do
+      scope = Map.take(batch, [:agent_id, :workshop_scope])
+      read_prefix(scope, binding, max_bytes, opts, end_time)
+    else
+      false -> {:error, :invalid_input}
+      error -> error
+    end
+  end
+
+  def search_body(snapshot, binding, max_bytes, opts) do
+    with :ok <- options(opts, [:deadline, :recheck]),
+         {:ok, end_time} <- deadline(opts),
+         true <-
+           valid_snapshot?(snapshot) and binding in bindings(snapshot) and
+             eligible?(binding.entry),
+         evidence = freshness(snapshot),
+         :ok <- current(evidence, end_time),
+         result = read_prefix(source_context(snapshot, %{}), binding, max_bytes, opts, end_time),
+         :ok <- current(evidence, end_time) do
+      result
+    else
+      false -> {:error, :invalid_input}
+      error -> error
+    end
+  end
+
+  defp read_prefix(scope, binding, max_bytes, opts, end_time) do
+    recheck = Keyword.get(opts, :recheck, fn -> :ok end)
+
+    if is_integer(max_bytes) and max_bytes in 1..16_384 and is_function(recheck, 0) do
+      bounded(
+        [deadline: end_time],
+        fn context ->
+          context = Map.merge(context, scope)
+
+          with :ok <- body_current(binding, context, recheck) do
             result = source_prefix(binding.entry, max_bytes, context)
 
-            with :ok <- body_current(snapshot, context, recheck) do
+            with :ok <- body_current(binding, context, recheck) do
               case result do
                 {:error, reason} -> {:metadata_only, reason}
                 other -> other
@@ -160,17 +208,30 @@ defmodule Synapsis.SkillReader do
         true
       )
     else
-      false -> {:error, :invalid_input}
-      error -> error
+      {:error, :invalid_input}
     end
   end
 
-  defp body_current(snapshot, context, recheck) do
+  defp body_current(binding, context, recheck) do
     with :ok <- body_alive(context),
          :ok <- recheck.(),
-         :ok <- current(snapshot),
-         :ok <- body_alive(context),
-         do: :ok
+         :ok <- scope_current(context),
+         :ok <- binding_current(binding),
+         do: body_alive(context)
+  end
+
+  # Workshop reads verify the selected tree and its revision in the workshop owner.
+  defp binding_current(%{kind: :workshop}), do: :ok
+
+  defp binding_current(%{entry: entry, record_id: id, fingerprint: expected}) do
+    with %Synapsis.Skill{} = skill <- Skills.get(id, entry.source_id),
+         true <- Skills.runtime_available?(skill),
+         [^entry] <- SkillCatalog.snapshot([skill]),
+         {^expected, _} <- fingerprint(skill, entry, %{}) do
+      :ok
+    else
+      _ -> {:error, :stale_snapshot}
+    end
   end
 
   defp body_alive(context),
@@ -417,25 +478,28 @@ defmodule Synapsis.SkillReader do
   end
 
   defp read_selected(snapshot, binding, trigger, opts) do
-    with :ok <- options(opts, [:deadline, :resource]) do
-      bounded(opts, fn context ->
-        context = source_context(snapshot, context)
+    with :ok <- options(opts, [:deadline, :resource]),
+         {:ok, end_time} <- deadline(opts),
+         evidence = freshness(snapshot),
+         :ok <- current(evidence, end_time) do
+      scope = source_context(snapshot, %{})
+      resource = Keyword.get(opts, :resource, "SKILL.md")
 
-        with :ok <- current(snapshot),
-             {:ok, content} <-
-               read_content(binding.entry, context, trigger, Keyword.get(opts, :resource)),
-             :ok <- current(snapshot) do
-          output(
-            Map.merge(public(binding), %{
-              content: content,
-              document_digest: digest(content),
-              citation: binding.entry.locator,
-              resource: Keyword.get(opts, :resource, "SKILL.md"),
-              location_note: resource_guidance(binding.entry)
-            })
-          )
-        end
-      end)
+      with {:ok, content} <-
+             bounded([deadline: end_time], fn context ->
+               read_content(binding.entry, Map.merge(context, scope), trigger, resource)
+             end),
+           :ok <- current(evidence, end_time) do
+        output(
+          Map.merge(public(binding), %{
+            content: content,
+            document_digest: digest(content),
+            citation: binding.entry.locator,
+            resource: resource,
+            location_note: resource_guidance(binding.entry)
+          })
+        )
+      end
     end
   end
 
@@ -482,6 +546,10 @@ defmodule Synapsis.SkillReader do
   defp source_context(snapshot, context), do: Map.put(context, :agent_id, agent_id(snapshot))
 
   defp capture(agent_id) do
+    # The bindings survive the fold, while decoded config records do not. Reclaim
+    # both heap generations before the bounded worker reserves its next heap.
+    :erlang.process_flag(:fullsweep_after, 0)
+
     with true <- valid_id?(agent_id),
          %{enabled: true} <- AgentConfigs.get(agent_id) do
       {rows, _sources} =
@@ -505,13 +573,38 @@ defmodule Synapsis.SkillReader do
     end
   end
 
-  defp current(%{schema: 2} = snapshot), do: SkillDiscovery.assigned_current(snapshot)
+  # Compare the complete captured assignment without copying the old and current
+  # copies into the same bounded heap. Workshop scope is checked independently.
+  defp freshness(%{schema: 2, assigned: assigned} = snapshot),
+    do: {source_context(snapshot, %{}), hash(assigned)}
 
-  defp current(snapshot) do
-    case snapshot(agent_id(snapshot)) do
-      {:ok, fresh} when fresh === snapshot -> :ok
-      _ -> {:error, :stale_snapshot}
+  defp freshness(snapshot), do: {source_context(snapshot, %{}), hash(snapshot)}
+
+  defp current({scope, expected}, end_time) do
+    bounded([deadline: end_time], fn _ ->
+      with :ok <- scope_current(scope),
+           {:ok, fresh} <- capture(scope.agent_id),
+           true <- hash(fresh) == expected,
+           :ok <- scope_current(scope) do
+        :ok
+      else
+        false -> {:error, :stale_snapshot}
+        {:error, :unavailable} -> {:error, :stale_snapshot}
+        error -> error
+      end
+    end)
+  end
+
+  defp scope_current(%{agent_id: id, workshop_scope: scope}) when not is_nil(scope) do
+    case SkillWorkshop.capture(id) do
+      {:ok, ^scope} -> :ok
+      {:ok, _} -> {:error, :stale_snapshot}
+      error -> error
     end
+  end
+
+  defp scope_current(%{agent_id: id}) do
+    if match?(%{enabled: true}, AgentConfigs.get(id)), do: :ok, else: {:error, :stale_snapshot}
   end
 
   defp fingerprint(skill, %Entry{authority: :backplane, source_id: id}, sources) do
@@ -816,33 +909,33 @@ defmodule Synapsis.SkillReader do
 
   defp output(public), do: {:ok, public}
 
-  defp bounded(opts, fun, join_cleanup? \\ false) do
+  defp deadline(opts) do
     now = System.monotonic_time(:millisecond)
-    deadline = Keyword.get(opts, :deadline, now + @timeout)
+    value = Keyword.get(opts, :deadline, now + @timeout)
 
-    if is_integer(deadline) do
-      deadline = min(deadline, now + @timeout)
+    cond do
+      not is_integer(value) -> {:error, :invalid_input}
+      value <= now -> {:error, :timeout}
+      true -> {:ok, min(value, now + @timeout)}
+    end
+  end
 
-      if deadline <= now do
-        {:error, :timeout}
-      else
-        owner = self()
-        ref = make_ref()
+  defp bounded(opts, fun, join_cleanup? \\ false) do
+    with {:ok, end_time} <- deadline(opts) do
+      owner = self()
+      ref = make_ref()
 
-        {guardian, monitor} =
-          spawn_monitor(fn -> guard(owner, ref, deadline, fun, join_cleanup?) end)
+      {guardian, monitor} =
+        spawn_monitor(fn -> guard(owner, ref, end_time, fun, join_cleanup?) end)
 
-        receive do
-          {^ref, result} ->
-            Process.demonitor(monitor, [:flush])
-            result
+      receive do
+        {^ref, result} ->
+          Process.demonitor(monitor, [:flush])
+          result
 
-          {:DOWN, ^monitor, :process, ^guardian, _} ->
-            {:error, :worker_limit}
-        end
+        {:DOWN, ^monitor, :process, ^guardian, _} ->
+          {:error, :worker_limit}
       end
-    else
-      {:error, :invalid_input}
     end
   end
 

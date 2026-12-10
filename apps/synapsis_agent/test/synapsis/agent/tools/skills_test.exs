@@ -120,12 +120,36 @@ defmodule Synapsis.Agent.Tools.SkillsTest do
        ctx do
     catalog_id = make_ref()
     cache = start_supervised!({Synapsis.Agent.Tools.SkillBodyCache, catalog_id: catalog_id})
-    [binding] = SkillReader.bindings(ctx.context.snapshot)
+
+    for index <- 1..8 do
+      {:ok, record} =
+        Synapsis.Skills.create(%{
+          name: "body-probe-#{index}",
+          scope: "global",
+          description: "Additional document",
+          system_prompt_fragment: "Additional document"
+        })
+
+      on_exit(fn -> Store.delete(:skill, record.id) end)
+    end
+
+    {:ok, snapshot} = SkillReader.snapshot(ctx.agent.id)
+    ctx = put_in(ctx.context.snapshot, snapshot)
+    targets = Map.new(Skills.body_targets(snapshot), fn {key, _} -> {key, :allow} end)
+
+    checks =
+      start_supervised!({Agent, fn -> %{preparations: 0, permissions: 0, revoked: false} end})
 
     prepared = %{
       catalog_id: catalog_id,
       availability: :reader,
-      targets: %{SkillReader.binding_key(binding) => :allow}
+      targets: targets,
+      check_permission: fn ->
+        Agent.get_and_update(checks, fn state ->
+          result = if state.revoked, do: {:error, :freshness_changed}, else: :ok
+          {result, %{state | permissions: state.permissions + 1}}
+        end)
+      end
     }
 
     context =
@@ -133,6 +157,7 @@ defmodule Synapsis.Agent.Tools.SkillsTest do
         catalog_id: catalog_id,
         body_cache: %{pid: cache, catalog_id: catalog_id},
         prepare_search: fn _, _ ->
+          Agent.update(checks, &%{&1 | preparations: &1.preparations + 1})
           :erlang.garbage_collect()
           {:ok, prepared}
         end
@@ -163,6 +188,14 @@ defmodule Synapsis.Agent.Tools.SkillsTest do
              Skills.execute(%{op | backend_context: native})
 
     assert hit.record_id == ctx.record.id
+    counts = Agent.get(checks, & &1)
+    assert counts.preparations < map_size(targets)
+    assert counts.permissions >= 2 * map_size(targets)
+
+    Agent.update(checks, &%{&1 | revoked: true})
+
+    assert {:error, %Error{details: %{code: "freshness_changed"}}} =
+             Skills.execute(%{op | backend_context: native})
   end
 
   test "search publishes metadata and read publishes inert text plus citation", ctx do

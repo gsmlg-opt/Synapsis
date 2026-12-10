@@ -20,6 +20,26 @@ defmodule Synapsis.Skills do
     end
   end
 
+  @doc "Read a stored skill or a component from its captured, enabled installation."
+  def get(id, source_id) do
+    result =
+      Store.Server.get(@store_type, id, fn ->
+        with {:ok, %{"kind" => "marketplace_installation"} = receipt} <-
+               Store.get(:plugin, source_id),
+             true <- Synapsis.PluginInventory.enabled?(receipt),
+             %{} = skill <- Enum.find(receipt["skill"] || [], &(&1["id"] == id)) do
+          {:ok, skill}
+        else
+          _ -> {:error, :not_found}
+        end
+      end)
+
+    case result do
+      {:ok, map} -> to_struct(map)
+      _ -> nil
+    end
+  end
+
   @doc "Create a skill."
   def create(attrs) when is_map(attrs), do: persist(Skill.changeset(%Skill{}, attrs))
 

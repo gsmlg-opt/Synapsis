@@ -26,6 +26,32 @@ defmodule Synapsis.SkillSearch do
     |> corpus()
   end
 
+  @doc "Retain the body statistics needed to rank one query in the bounded search worker."
+  def for_query(index, query, deadline) do
+    terms = query |> then(&Regex.replace(@trim, &1, "")) |> tokenize() |> Enum.uniq()
+
+    documents =
+      Enum.reduce_while(index.documents, [], fn document, acc ->
+        if System.monotonic_time(:millisecond) < deadline do
+          row = %{document | frequencies: Map.take(document.frequencies, terms)}
+          {:cont, [row | acc]}
+        else
+          {:halt, :timeout}
+        end
+      end)
+
+    case documents do
+      :timeout ->
+        {:error, :timeout}
+
+      rows ->
+        {:ok,
+         %{index | documents: Enum.reverse(rows), frequencies: Map.take(index.frequencies, terms)}}
+    end
+  rescue
+    _ -> {:error, :invalid_input}
+  end
+
   @doc "Rank metadata entries, preserving every returned input map or struct unchanged."
   def rank(entries, query), do: rank(entries, query, prepare_bodies([]))
 

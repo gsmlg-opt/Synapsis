@@ -47,6 +47,7 @@ defmodule Synapsis.Provider.MessageMapper do
              },
              limits: @limits
            ),
+         # TODO(upstream): gsmlg-opt/backplane#208 — preserve optional function arguments on Responses.
          {:ok, wire_request} <-
            Codec.encode_request(protocol, request, codec_opts(protocol, model, opts)) do
       {:ok, ToolName.put_aliases(wire_request, Map.take(wire_names, tool_names))}

@@ -62,6 +62,60 @@ defmodule Synapsis.SkillReaderTest do
     assert {:ok, snapshot} = SkillReader.snapshot(ctx.agent.id)
     assert Enum.sort(snapshot.assignment_ids) == expected_ids
     assert Enum.sort(Enum.map(snapshot.bindings, & &1.record_id)) == expected_ids
+
+    # Agent tool settings affect transient allocations but never the shared skill catalog.
+    tools = Enum.map(1..34, &"tool-#{&1}")
+    assert {:ok, _agent} = AgentConfigs.update(ctx.agent, %{tools: tools})
+
+    for _ <- 1..3 do
+      assert {:ok, ^snapshot} = SkillReader.snapshot(ctx.agent.id)
+    end
+
+    assert {:ok, %{results: [hit | _]}} = SkillReader.search(snapshot, "plugin-1-skill-1")
+    assert hit.name == "plugin-1-skill-1"
+
+    document = "---\nname: plugin-1-skill-1\ndescription: Plugin fixture\n---\nlocal receipt\n"
+    dir = Path.join([ctx.tmp_dir, "plugin-1", hit.name])
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "SKILL.md"), document)
+
+    assert {:ok, %{content: ^document}} = SkillReader.read(snapshot, hit.locator)
+
+    # A search for one term must not copy every term of every indexed body
+    # into the bounded ranker. This view represents documents with the same text.
+    content = Enum.map_join(1..750, " ", &("catalogword" <> Integer.to_string(&1)))
+    index = Synapsis.SkillSearch.prepare_bodies([%{position: 0, content: content}])
+    [doc] = index.documents
+    count = length(snapshot.bindings)
+    documents = Enum.map(0..(count - 1), &%{doc | position: &1})
+    frequencies = Map.new(index.frequencies, fn {term, _} -> {term, count} end)
+
+    view = %{
+      snapshot: snapshot,
+      index: %{index | documents: documents, total: count, frequencies: frequencies},
+      coverage: %{bodyIndexed: count, metadataOnly: 0, truncatedBodies: 0}
+    }
+
+    assert {:ok, %{results: [^hit | _]}} =
+             SkillReader.search(snapshot, hit.name, body_view: view)
+
+    assert {:ok, batch} = SkillReader.prepare_body_search(snapshot)
+    binding = Enum.find(snapshot.bindings, &(&1.record_id == hit.record_id))
+    assert {:ok, %{content: ^document}} = SkillReader.search_body(batch, binding, 16_384)
+
+    {:ok, original} = Store.get(:plugin, hit.source_id)
+    assert {:ok, _} = Store.put(:plugin, Map.put(original, "enabled", false))
+    assert {:error, :stale_snapshot} = SkillReader.search_body(batch, binding, 16_384)
+
+    changed =
+      Enum.map(original["skill"], fn component ->
+        if component["id"] == hit.record_id,
+          do: Map.put(component, "description", "Replacement record"),
+          else: component
+      end)
+
+    assert {:ok, _} = Store.put(:plugin, Map.put(original, "skill", changed))
+    assert {:error, :stale_snapshot} = SkillReader.search_body(batch, binding, 16_384)
   end
 
   test "metadata search preserves persisted UUIDs and distinct source-qualified duplicate names",

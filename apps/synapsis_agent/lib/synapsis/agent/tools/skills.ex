@@ -51,23 +51,34 @@ defmodule Synapsis.Agent.Tools.Skills do
   @doc "Pure source-qualified target shared by real reads and trusted search preparation."
   def read_target(snapshot, binding) do
     if binding in SkillReader.bindings(snapshot) do
-      entry = binding.entry
-
-      identity =
-        case SkillReader.binding_key(binding) do
-          {:assigned, id} -> "record:" <> id
-          {:workshop, _, name} -> "skill:" <> URI.encode(name, &URI.char_unreserved?/1)
-        end
-
-      {:ok,
-       %{
-         action: "skill.read",
-         resource:
-           "skill:agent:#{SkillReader.agent_id(snapshot)}:source:#{entry.authority}:#{entry.source_id}:#{identity}"
-       }}
+      {:ok, binding_target(SkillReader.agent_id(snapshot), binding)}
     else
       {:error, :scope_mismatch}
     end
+  end
+
+  @doc false
+  def body_targets(snapshot) do
+    agent_id = SkillReader.agent_id(snapshot)
+
+    for binding <- SkillReader.bindings(snapshot), body_searchable?(binding.entry) do
+      {SkillReader.binding_key(binding), binding_target(agent_id, binding)}
+    end
+  end
+
+  defp binding_target(agent_id, binding) do
+    entry = binding.entry
+
+    identity =
+      case SkillReader.binding_key(binding) do
+        {:assigned, id} -> "record:" <> id
+        {:workshop, _, name} -> "skill:" <> URI.encode(name, &URI.char_unreserved?/1)
+      end
+
+    %{
+      action: "skill.read",
+      resource: "skill:agent:#{agent_id}:source:#{entry.authority}:#{entry.source_id}:#{identity}"
+    }
   end
 
   @impl true
@@ -263,8 +274,15 @@ defmodule Synapsis.Agent.Tools.Skills do
     with {:ok, deadline} <- effect_deadline(native),
          {:ok, prepared} <- prepare.(operation, catalog),
          true <- prepared.catalog_id === context.catalog_id do
+      deadline_context = Map.take(native, [:effect_deadline])
+      check_permission = prepared.check_permission
+
+      check_body = fn ->
+        with {:ok, _} <- effect_deadline(deadline_context), do: check_permission.()
+      end
+
       recheck = fn ->
-        with {:ok, _} <- effect_deadline(native),
+        with :ok <- check_body.(),
              {:ok, current} <- prepare.(operation, catalog),
              true <- current === prepared do
           :ok
@@ -274,8 +292,8 @@ defmodule Synapsis.Agent.Tools.Skills do
         end
       end
 
-      with {:ok, view} <- search_view(args["query"], context, prepared, deadline, recheck),
-           :ok <- recheck.(),
+      with {:ok, view} <-
+             search_view(args["query"], context, prepared, deadline, check_body, recheck),
            {:ok, result} <-
              SkillReader.search(context.snapshot, args["query"],
                limit: Map.get(args, "limit", 5),
@@ -306,45 +324,48 @@ defmodule Synapsis.Agent.Tools.Skills do
 
   defp effect_deadline(_), do: {:error, :invalid_context}
 
-  defp search_view("*", _context, _prepared, _deadline, _recheck), do: {:ok, nil}
+  defp search_view("*", _context, _prepared, _deadline, _check_body, _recheck), do: {:ok, nil}
 
-  defp search_view(_query, context, %{availability: :metadata_only}, _deadline, recheck) do
-    with :ok <- recheck.() do
-      {:ok, finished_view(context.snapshot, [], 0)}
-    end
-  end
+  defp search_view(
+         _query,
+         context,
+         %{availability: :metadata_only},
+         _deadline,
+         _check_body,
+         _recheck
+       ),
+       do: {:ok, finished_view(context.snapshot, [], 0)}
 
-  defp search_view(_query, context, prepared, deadline, recheck) do
-    with :ok <- recheck.() do
-      case SkillBodyCache.claim(context.body_cache, context.catalog_id) do
-        {:ready, view} ->
+  defp search_view(_query, context, prepared, deadline, check_body, recheck) do
+    case SkillBodyCache.claim(context.body_cache, context.catalog_id) do
+      {:ready, view} ->
+        checked_view(context, view, recheck)
+
+      {:join, ref} ->
+        with {:ok, view} <-
+               SkillBodyCache.await(
+                 context.body_cache,
+                 ref,
+                 max(1, deadline - System.monotonic_time(:millisecond))
+               ) do
           checked_view(context, view, recheck)
+        end
 
-        {:join, ref} ->
-          with {:ok, view} <-
-                 SkillBodyCache.await(
-                   context.body_cache,
-                   ref,
-                   max(1, deadline - System.monotonic_time(:millisecond))
-                 ) do
-            checked_view(context, view, recheck)
+      {:owner, claim} ->
+        try do
+          with {:ok, reader} <- SkillReader.prepare_body_search(context.snapshot),
+               {:ok, view} <-
+                 build_view(context.snapshot, reader, prepared.targets, deadline, check_body),
+               :ok <- recheck.(),
+               :ok <- SkillBodyCache.complete(context.body_cache, claim, view) do
+            {:ok, view}
           end
+        after
+          abandon(context.body_cache, claim)
+        end
 
-        {:owner, claim} ->
-          try do
-            with {:ok, view} <-
-                   build_authorized_view(context.snapshot, prepared.targets, deadline, recheck),
-                 :ok <- recheck.(),
-                 :ok <- SkillBodyCache.complete(context.body_cache, claim, view) do
-              {:ok, view}
-            end
-          after
-            abandon(context.body_cache, claim)
-          end
-
-        error ->
-          error
-      end
+      error ->
+        error
     end
   end
 
@@ -378,32 +399,9 @@ defmodule Synapsis.Agent.Tools.Skills do
     end)
   end
 
-  # Keep the pinned runtime catalog in the effect's linked checker. Copying its
-  # recheck closure into each heap-limited body reader can exhaust the reader
-  # before it even examines the selected skill.
-  defp build_authorized_view(snapshot, targets, deadline, recheck) do
-    {:ok, checker} = Agent.start_link(fn -> recheck end)
-
-    try do
-      build_view(snapshot, targets, deadline, fn ->
-        remaining = deadline - System.monotonic_time(:millisecond)
-
-        if remaining > 0 do
-          try do
-            Agent.get(checker, fn check -> check.() end, remaining)
-          catch
-            :exit, {:timeout, _} -> {:error, :timeout}
-          end
-        else
-          {:error, :timeout}
-        end
-      end)
-    after
-      Agent.stop(checker, :normal, 5_000)
-    end
-  end
-
-  defp build_view(snapshot, targets, deadline, recheck) do
+  # Readers receive the frozen body context and the short permission/deadline
+  # check. The full pinned catalog stays in the effect that publishes the index.
+  defp build_view(snapshot, reader, targets, deadline, recheck) do
     selected =
       snapshot
       |> search_bindings()
@@ -427,7 +425,7 @@ defmodule Synapsis.Agent.Tools.Skills do
             Task.async(fn ->
               try do
                 if Map.get(targets, SkillReader.binding_key(binding)) == :allow do
-                  case SkillReader.search_body(snapshot, binding, body_bytes,
+                  case SkillReader.search_body(reader, binding, body_bytes,
                          deadline: deadline,
                          recheck: recheck
                        ) do
