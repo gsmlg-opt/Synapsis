@@ -102,6 +102,8 @@ defmodule Synapsis.Session.NativeSkillSearchFunctionalTest do
              Map.merge(public_metadata(relevant), %{
                "content" => relevant.system_prompt_fragment,
                "citation" => locator,
+               "resource" => "SKILL.md",
+               "location_note" => nil,
                "document_digest" =>
                  "sha256:" <>
                    Base.encode16(:crypto.hash(:sha256, relevant.system_prompt_fragment),

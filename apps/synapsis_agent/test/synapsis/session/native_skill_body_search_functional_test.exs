@@ -61,8 +61,10 @@ defmodule Synapsis.Session.NativeSkillBodySearchFunctionalTest do
 
     for name <- [@search, @read] do
       assert descriptors[name].backend == NativeSkills
-      assert descriptors[name].tool_revision == 1
-      assert descriptors[name].backend_context.snapshot.agent_id == harness.agent_config.id
+      assert descriptors[name].tool_revision == 2
+
+      assert descriptors[name].backend_context.snapshot.assigned.agent_id ==
+               harness.agent_config.id
     end
 
     assert Enum.map(hd(requests)["tools"], &ToolName.decode(&1["name"]))
@@ -108,10 +110,15 @@ defmodule Synapsis.Session.NativeSkillBodySearchFunctionalTest do
              Map.merge(public_metadata(local), %{
                "content" => local_content,
                "citation" => locator,
+               "resource" => "SKILL.md",
+               "location_note" => nil,
                "document_digest" => digest(local_content)
              })
 
-    assert read.content == local_content <> "\nSource: " <> locator
+    assert read.content ==
+             "Skill location: #{locator}\n" <>
+               "Resolve relative resource paths from the directory containing this SKILL.md.\n\n" <>
+               local_content
 
     for {req, count} <- Enum.with_index(requests) do
       assert_wire(req, Enum.take(calls, count), Enum.take(results, count))
@@ -288,7 +295,7 @@ defmodule Synapsis.Session.NativeSkillBodySearchFunctionalTest do
     assert published.revision == 2
     assert published.registry.tools[@read] === issued_reader
     assert issued_reader.backend == NativeSkills
-    assert issued_reader.backend_context.snapshot.agent_id == selected.id
+    assert issued_reader.backend_context.snapshot.assigned.agent_id == selected.id
     assert issued_reader.backend_context.catalog_revision == 1
 
     for request <- tl(requests) do
@@ -333,10 +340,15 @@ defmodule Synapsis.Session.NativeSkillBodySearchFunctionalTest do
              Map.merge(public_metadata(inline), %{
                "content" => content,
                "citation" => locator,
+               "resource" => "SKILL.md",
+               "location_note" => nil,
                "document_digest" => digest(content)
              })
 
-    assert read.content == content <> "\nSource: " <> locator
+    assert read.content ==
+             "Skill location: #{locator}\n" <>
+               "Resolve relative resource paths from the directory containing this SKILL.md.\n\n" <>
+               content
 
     for {request, count} <- Enum.with_index(requests) do
       assert_wire(request, Enum.take(calls, count), Enum.take(results, count))
@@ -358,8 +370,8 @@ defmodule Synapsis.Session.NativeSkillBodySearchFunctionalTest do
     assert Enum.all?(effects, &(&1.catalog_revision == 2))
     body_reads = observed_bodies(trace, selected.id)
 
-    assert Enum.map(body_reads, fn {binding, bytes} -> {binding.record_id, bytes} end)
-           |> Enum.sort() == Enum.sort([{inline.id, 16_384}, {opaque.id, 16_384}])
+    assert Enum.map(body_reads, fn {binding, bytes} -> {binding.record_id, bytes} end) ==
+             [{inline.id, 16_384}]
 
     assert Enum.map(observed_whole_loads(trace, selected.id), fn {module, entry} ->
              {module, entry.authority, entry.skill_id}
@@ -597,7 +609,7 @@ defmodule Synapsis.Session.NativeSkillBodySearchFunctionalTest do
     receive do
       {:trace, _, :call,
        {NativeSkills, :execute,
-        [%{backend_context: %{snapshot: %{agent_id: ^agent_id}}} = operation]}} ->
+        [%{backend_context: %{snapshot: %{assigned: %{agent_id: ^agent_id}}}} = operation]}} ->
         drain_effects(agent_id, [operation | calls])
     after
       0 -> Enum.reverse(calls)
