@@ -220,10 +220,13 @@ export const VoiceAudioTest = {
       delete status.dataset.state
       status.textContent =
         kind === 'microphone' ? 'Speak now to test the microphone…' : 'Playing a test tone…'
-      timer = setTimeout(() => {
-        controller?.abort()
-        finish({ request, status: 'error' })
-      }, host && kind === 'microphone' ? 65_000 : 18_000)
+      timer = setTimeout(
+        () => {
+          controller?.abort()
+          finish({ request, status: 'error' })
+        },
+        host && kind === 'microphone' ? 65_000 : 18_000
+      )
 
       if (host) {
         this.pushEvent('test_voice_audio', { request, kind, device, volume }, (reply) => {
