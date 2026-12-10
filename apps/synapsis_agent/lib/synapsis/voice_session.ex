@@ -230,6 +230,7 @@ defmodule Synapsis.VoiceSession do
          options: nil,
          phase: :offline,
          reason: nil,
+         usage_unconfirmed: false,
          muted: device_call != nil and device_call.muted,
          input_seq: 0,
          capture_bytes: 0,
@@ -406,6 +407,7 @@ defmodule Synapsis.VoiceSession do
           controller_ref: if(owner, do: Process.monitor(owner)),
           phase: :connecting,
           reason: nil,
+          usage_unconfirmed: false,
           connection_generation: generation,
           generation: Ecto.UUID.generate(),
           context: context,
@@ -859,7 +861,7 @@ defmodule Synapsis.VoiceSession do
         {:live_close_timeout, generation},
         %{connection_generation: generation, phase: :ending, live: %LiveCall{}} = state
       ),
-      do: {:noreply, disconnect(state, :live_finalization_unconfirmed)}
+      do: {:noreply, finish_live_close(state, :timeout)}
 
   def handle_info(
         {:timeout, timer, {:live_append, generation, key}},
@@ -914,7 +916,7 @@ defmodule Synapsis.VoiceSession do
         {:DOWN, ref, :process, _, _},
         %{socket_ref: ref, live: %LiveCall{}, phase: :ending} = state
       ),
-      do: {:noreply, disconnect(state, :live_finalization_unconfirmed)}
+      do: {:noreply, finish_live_close(state, :socket_down)}
 
   def handle_info({:DOWN, ref, :process, _, _}, %{socket_ref: ref} = state),
     do: {:noreply, disconnect(state, :realtime_disconnected)}
@@ -1067,8 +1069,8 @@ defmodule Synapsis.VoiceSession do
         when state.phase == :ending and not is_nil(state.live) and state.live.closed ->
           close_when_settled(state)
 
-        {:error, _reason} when state.phase == :ending and not is_nil(state.live) ->
-          disconnect(state, :live_finalization_unconfirmed)
+        {:error, reason} when state.phase == :ending and not is_nil(state.live) ->
+          finish_live_close(state, reason)
 
         {:error, reason} ->
           disconnect(state, reason)
@@ -1309,6 +1311,9 @@ defmodule Synapsis.VoiceSession do
 
   defp receive_live(state, {:usage, seconds}), do: put_in(state.live.usage, seconds)
   defp receive_live(state, {:error, reason}), do: disconnect(state, reason)
+
+  defp receive_live(%{session_ready: false, phase: :ending} = state, {:rejected, _, _}),
+    do: finish_live_close(state, :live_setup_rejected)
 
   defp receive_live(%{session_ready: false} = state, {:rejected, _, _}),
     do: disconnect(state, :live_setup_rejected)
@@ -2295,7 +2300,7 @@ defmodule Synapsis.VoiceSession do
 
   defp close_when_settled(%{phase: :ending, attempt: nil, flush: nil} = state) do
     if MapSet.size(state.truncation_writes) == 0,
-      do: disconnect(state, state.reason),
+      do: disconnect(state, media_reason(state, state.reason)),
       else: state
   end
 
@@ -2307,6 +2312,8 @@ defmodule Synapsis.VoiceSession do
     do: disconnect(state, reason)
 
   defp hangup(%{live: %LiveCall{}} = state, reason) do
+    state = put_in(state.live.hangup_reason, reason)
+
     next =
       %{state | phase: :ending, reason: reason} |> release_live_audio() |> flush_endpoint(true)
 
@@ -2330,13 +2337,42 @@ defmodule Synapsis.VoiceSession do
   defp send_live_close(state) do
     case wire(state, OpenAILive.close()) do
       :ok -> publish(state)
-      _ -> disconnect(state, :live_finalization_unconfirmed)
+      _ -> finish_live_close(state, :close_write_failed)
     end
   end
 
-  defp disconnect(state, reason) do
+  defp finish_live_close(state, cause), do: disconnect(state, state.live.hangup_reason, cause)
+
+  # A late command rejection can update the call status during shutdown.
+  # The media result belongs to the operation that initiated the hangup.
+  defp media_reason(%{phase: :ending, live: %LiveCall{hangup_reason: reason}}, _), do: reason
+  defp media_reason(_, reason), do: reason
+
+  defp usage_unconfirmed?(%{live: %LiveCall{start_sent: true, closed: false}} = state, cause) do
+    state.session_ready or
+      cause not in [
+        :live_setup_rejected,
+        :realtime_gateway_unavailable,
+        :realtime_policy_rejected,
+        :realtime_budget_exceeded
+      ]
+  end
+
+  defp usage_unconfirmed?(_, _), do: false
+
+  defp disconnect(state, reason, close_cause \\ nil) do
+    unconfirmed = usage_unconfirmed?(state, close_cause || reason)
+
+    if close_cause && unconfirmed do
+      Logger.warning("voice_live_usage_unconfirmed",
+        session_id: state.session.id,
+        connection_generation: state.connection_generation,
+        reason: close_cause
+      )
+    end
+
     state =
-      if state.live && state.connection_generation && not state.live.closed do
+      if unconfirmed do
         record_fact(state, :live_usage, state.connection_generation, %{
           seconds: state.live.usage,
           final: false
@@ -2384,6 +2420,7 @@ defmodule Synapsis.VoiceSession do
       state
       | phase: if(reason, do: :error, else: :offline),
         reason: reason,
+        usage_unconfirmed: state.usage_unconfirmed or unconfirmed,
         endpoint: nil,
         endpoint_info: nil,
         controller: nil,
@@ -2551,7 +2588,8 @@ defmodule Synapsis.VoiceSession do
     %{
       session_id: state.session.id,
       phase: state.phase,
-      reason: state.reason,
+      reason: media_reason(state, state.reason),
+      usage_unconfirmed: state.usage_unconfirmed,
       endpoint: state.options,
       endpoint_info: state.endpoint_info,
       generation: state.generation,

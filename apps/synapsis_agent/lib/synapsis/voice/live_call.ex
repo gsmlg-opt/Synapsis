@@ -12,6 +12,7 @@ defmodule Synapsis.Voice.LiveCall do
             suppress_audio: false,
             mute_event: nil,
             start_sent: false,
+            hangup_reason: nil,
             closed: false,
             usage: nil
 

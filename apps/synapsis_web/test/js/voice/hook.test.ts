@@ -127,6 +127,31 @@ test('a rejected Realtime policy is reported as a gateway failure', () => {
   assert.equal(element('[data-action=start]').disabled, false)
 })
 
+test('unconfirmed final usage leaves the call ready to redial and clears on start', () => {
+  const { element, update, start } = environment({ fixedHost: true })
+  update({ phase: 'offline', device_call: false, usage_unconfirmed: true })
+
+  assert.match(element('[data-voice-status]').textContent, /Ready to call/)
+  assert.match(element('[data-voice-status]').textContent, /Final usage.*unconfirmed/)
+  assert.equal(element('[data-voice-error]').hidden, true)
+  assert.equal(element('[data-action=start]').hidden, false)
+  assert.equal(element('[data-action=start]').disabled, false)
+
+  start()
+  assert.equal(element('[data-voice-status]').textContent, 'Connecting audio…')
+})
+
+test('a gateway failure remains visible alongside a final usage notice during reconnect', () => {
+  const { element, update } = environment({ fixedHost: true })
+  update({ phase: 'reconnecting', device_call: true, protocol: 'openai_live',
+    reason: 'realtime_gateway_unavailable', usage_unconfirmed: true })
+
+  assert.match(element('[data-voice-status]').textContent, /Final usage.*unconfirmed/)
+  assert.equal(element('[data-voice-error]').hidden, false)
+  assert.match(element('[data-voice-error]').textContent, /voice gateway is temporarily unavailable/)
+  assert.match(element('[data-voice-error]').textContent, /Reconnecting automatically/)
+})
+
 test('a failed tool configuration names the settings to check during reconnect', () => {
   const { update, element } = environment({ fixedHost: true })
   update({ phase: 'reconnecting', device_call: true, reason: 'voice_mcp_unavailable' })

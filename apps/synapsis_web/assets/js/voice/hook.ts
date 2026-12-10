@@ -14,6 +14,7 @@ type Status = {
   phase: string
   owned?: boolean
   device_call?: boolean
+  usage_unconfirmed?: boolean
   reason?: string
   generation?: string
   playback?: { played_ms: number | null }
@@ -110,6 +111,7 @@ function mount(root: HTMLElement) {
         : 'The Realtime connection ended. Start a call to continue here.',
       realtime_policy_rejected:
         'The Realtime gateway rejected the call. Check the selected Backplane connection.',
+      realtime_gateway_unavailable: 'The voice gateway is temporarily unavailable.',
       realtime_not_configured: 'Realtime is unavailable on the selected connection.',
       realtime_unauthorized: 'The Realtime connection needs authentication.',
       realtime_forbidden: 'The selected connection cannot access Realtime.',
@@ -176,7 +178,11 @@ function mount(root: HTMLElement) {
     statusUpdated(
       latestStatus.device_call
         ? { ...latestStatus, owned: false, reason: 'voice_channel_disconnected' }
-        : { phase: 'offline', reason: 'voice_channel_disconnected' }
+        : {
+            phase: 'offline',
+            reason: 'voice_channel_disconnected',
+            usage_unconfirmed: latestStatus.usage_unconfirmed
+          }
     )
   }
 
@@ -220,6 +226,9 @@ function mount(root: HTMLElement) {
     } else {
       status.textContent =
         view.reason && ended ? 'Call stopped' : phases[view.phase] || 'Ready to call'
+    }
+    if (view.usage_unconfirmed) {
+      status.textContent += ' · Final usage for the last call is unconfirmed.'
     }
     errorNotice.hidden = !view.reason
     errorNotice.textContent = ''
@@ -417,7 +426,13 @@ function mount(root: HTMLElement) {
     const action = element?.dataset.action
     if (!action) return
     if (action === 'start') {
-      statusUpdated({ ...latestStatus, phase: 'connecting', owned: true, reason: undefined })
+      statusUpdated({
+        ...latestStatus,
+        phase: 'connecting',
+        owned: true,
+        reason: undefined,
+        usage_unconfirmed: false
+      })
       channel
         .push('start', { mode: root.dataset.mode || 'browser' }, 15_000)
         .receive('ok', statusUpdated)

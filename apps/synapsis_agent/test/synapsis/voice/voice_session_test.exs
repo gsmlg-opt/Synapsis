@@ -26,6 +26,9 @@ defmodule Synapsis.VoiceSessionTest do
     def handle_info({:server_event, event}, state),
       do: {:push, {:text, JSON.encode!(event)}, state}
 
+    def handle_info(:upstream_unavailable, state),
+      do: {:stop, :normal, {1011, "Live upstream unavailable"}, state}
+
     def handle_info(:sever, state), do: {:stop, :normal, {1000, "fixture close"}, state}
     def handle_info(_, state), do: {:ok, state}
     def gaoxy_close(_, state), do: {:ok, state}
@@ -313,6 +316,121 @@ defmodule Synapsis.VoiceSessionTest do
     refute_receive {:voice_pcm, _, _, _, _}, 50
   end
 
+  @tag :openai_live
+  test "a dropped Live close preserves provisional usage and the next call clears its warning",
+       ctx do
+    %{socket: socket} = live_call(ctx.id)
+    [{owner, _}] = Elixir.Registry.lookup(Synapsis.Voice.Registry, ctx.id)
+    previous = :sys.get_state(owner).connection_generation
+    event(socket, %{"type" => "session.usage.updated", "usage" => %{"seconds" => 2.5}})
+
+    assert :ok = VoiceSession.stop(ctx.id)
+    assert_receive {:client_event, %{"type" => "session.close"}}, @wait
+    send(socket, :sever)
+
+    wait_for(fn ->
+      assert {:ok, %{phase: :offline, reason: nil, usage_unconfirmed: true}} =
+               VoiceSession.status(ctx.id)
+
+      assert {:ok, [%{seconds: 2.5, final: false}]} =
+               Synapsis.Runtime.Store.list_facts(ctx.id, :live_usage)
+    end)
+
+    %{socket: next} = live_call(ctx.id)
+    assert {:ok, %{phase: :listening, usage_unconfirmed: false}} = VoiceSession.status(ctx.id)
+    current = :sys.get_state(owner).connection_generation
+    assert :ok = VoiceSession.stop(ctx.id)
+    assert_receive {:client_event, %{"type" => "session.close"}}, @wait
+    send(owner, {:live_close_timeout, previous})
+    assert {:ok, %{phase: :ending, usage_unconfirmed: false}} = VoiceSession.status(ctx.id)
+
+    event(next, %{
+      "type" => "session.closed",
+      "reason" => "close_requested",
+      "usage" => %{"seconds" => 1.5}
+    })
+
+    wait_for(fn ->
+      assert %{final: true, seconds: 1.5} = :sys.get_state(owner).confirmed.live_usage[current]
+    end)
+
+    send(owner, {:live_close_timeout, current})
+
+    assert {:ok, %{phase: :offline, reason: nil, usage_unconfirmed: false}} =
+             VoiceSession.status(ctx.id)
+  end
+
+  @tag :openai_live
+  test "a Live close timeout preserves the endpoint failure across a late command rejection",
+       ctx do
+    %{socket: socket, generation: generation} = live_call(ctx.id)
+    [{owner, _}] = Elixir.Registry.lookup(Synapsis.Voice.Registry, ctx.id)
+    connection = :sys.get_state(owner).connection_generation
+    assert :ok = VoiceSession.submit(ctx.id, "Call test", [])
+
+    assert_receive {:client_event, %{"type" => "session.thinking.append", "event_id" => pending}},
+                   @wait
+
+    VoiceSession.browser_error(ctx.id, generation, "device_open_timeout")
+    assert_receive {:client_event, %{"type" => "session.close"}}, @wait
+
+    event(socket, %{
+      "type" => "error",
+      "error" => %{"client_event_id" => pending, "code" => "rejected"}
+    })
+
+    event(socket, %{"type" => "session.usage.updated", "usage" => %{"seconds" => 3}})
+    wait_for(fn -> assert :sys.get_state(owner).live.usage == 3 end)
+
+    assert {:ok, %{phase: :ending, reason: "device_open_timeout"}} = VoiceSession.status(ctx.id)
+    send(owner, {:live_close_timeout, connection})
+
+    assert {:ok, %{phase: :error, reason: "device_open_timeout", usage_unconfirmed: true}} =
+             VoiceSession.status(ctx.id)
+
+    wait_for(fn ->
+      assert {:ok, [%{seconds: 3, final: false}]} =
+               Synapsis.Runtime.Store.list_facts(ctx.id, :live_usage)
+    end)
+  end
+
+  @tag :openai_live
+  test "explicit gateway and setup rejections before session.started have no usage warning",
+       ctx do
+    %{socket: first} = dial_live_call(ctx.id)
+    send(first, :upstream_unavailable)
+
+    wait_for(fn ->
+      assert {:ok,
+              %{phase: :error, reason: :realtime_gateway_unavailable, usage_unconfirmed: false}} =
+               VoiceSession.status(ctx.id)
+    end)
+
+    %{socket: next} = dial_live_call(ctx.id)
+    event(next, %{"type" => "error", "error" => %{"code" => "model_not_found"}})
+
+    wait_for(fn ->
+      assert {:ok, %{phase: :error, reason: :live_setup_rejected, usage_unconfirmed: false}} =
+               VoiceSession.status(ctx.id)
+    end)
+
+    assert {:ok, []} = Synapsis.Runtime.Store.list_facts(ctx.id, :live_usage)
+  end
+
+  @tag :openai_live
+  test "a runtime failure during a requested Live hangup remains visible", ctx do
+    live_call(ctx.id)
+    assert :ok = VoiceSession.stop(ctx.id)
+    assert_receive {:client_event, %{"type" => "session.close"}}, @wait
+
+    [{owner, _}] = Elixir.Registry.lookup(Synapsis.Voice.Registry, ctx.id)
+    send(owner, {:runtime_admission_failed, ctx.id, :recovery_required})
+
+    assert {:ok,
+            %{phase: :error, reason: :voice_runtime_requires_recovery, usage_unconfirmed: true}} =
+             VoiceSession.status(ctx.id)
+  end
+
   defp await_pending_live_audio(id) do
     [{owner, _}] = Elixir.Registry.lookup(Synapsis.Voice.Registry, id)
     wait_for(fn -> assert match?({_, _}, :sys.get_state(owner).live.pending_audio) end)
@@ -488,7 +606,8 @@ defmodule Synapsis.VoiceSessionTest do
     })
 
     wait_for(fn ->
-      assert {:ok, %{device_call: false, phase: :offline}} = VoiceSession.status(session.id)
+      assert {:ok, %{device_call: false, phase: :offline, usage_unconfirmed: false}} =
+               VoiceSession.status(session.id)
     end)
 
     refute_receive {:live_upgrade, _, _}, 200
@@ -528,6 +647,14 @@ defmodule Synapsis.VoiceSessionTest do
   end
 
   defp open_live_call(id) do
+    call = dial_live_call(id)
+    refute_receive {:voice_browser_open, _, _}, 15
+    event(call.socket, %{"type" => "session.started", "session" => %{"id" => "live_first"}})
+    assert_receive {:voice_browser_open, generation, _}, @wait
+    Map.put(call, :generation, generation)
+  end
+
+  defp dial_live_call(id) do
     assert {:ok, %{phase: :connecting, protocol: "openai_live", manual: false}} =
              VoiceSession.start(id)
 
@@ -536,10 +663,7 @@ defmodule Synapsis.VoiceSessionTest do
     assert_receive {:client_event, %{"type" => "session.start", "session" => settings}}, @wait
     assert settings["model"] == "gpt-live-1"
     assert settings["delegation"]["type"] == "client"
-    refute_receive {:voice_browser_open, _, _}, 15
-    event(socket, %{"type" => "session.started", "session" => %{"id" => "live_first"}})
-    assert_receive {:voice_browser_open, generation, _}, @wait
-    %{socket: socket, generation: generation, settings: settings}
+    %{socket: socket, settings: settings}
   end
 
   defp create_host_agent(agent, name) do
