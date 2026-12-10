@@ -23,6 +23,7 @@ defmodule Synapsis.PluginPackage do
          "name" => package.manifest["name"],
          "version" => package.manifest["version"] || "",
          "mcp" => servers,
+         # TODO(upstream): gsmlg-opt/backplane#210 — recheck native skills in republished releases.
          "skill" => Enum.map(package.skills, &skill(&1, id, root)),
          "diagnostics" => Enum.map(package.diagnostics, &to_string(&1.code))
        }}
