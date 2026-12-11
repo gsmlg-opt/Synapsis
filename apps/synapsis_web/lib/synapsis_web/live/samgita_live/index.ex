@@ -9,7 +9,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
 
   alias Synapsis.SamgitaConfig
   alias Synapsis.Samgita.{Devices, Inbox}
-  alias SynapsisSamgita.{Events, Inbound}
+  alias SynapsisSamgita.{Events, Execution, Inbound}
 
   @event_limit 100
   @secret_labels %{
@@ -38,6 +38,8 @@ defmodule SynapsisWeb.SamgitaLive.Index do
        device_statuses: %{},
        identity_options: [],
        executions: [],
+       execution_request: nil,
+       execution_observation: nil,
        execution_error: false,
        coordinations: [],
        coordination_error: false,
@@ -70,7 +72,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   def handle_event("connect", _params, socket) do
     {:noreply,
      socket
-     |> assign(device_id: nil, projects: [], stepping: nil)
+     |> assign(device_id: nil, projects: [], stepping: nil, execution_observation: nil)
      |> load_connection()
      |> run(:connect, fn -> SynapsisSamgita.connect() end)}
   end
@@ -82,6 +84,29 @@ defmodule SynapsisWeb.SamgitaLive.Index do
 
   def handle_event("refresh_executions", _params, socket),
     do: {:noreply, load_connection(socket)}
+
+  def handle_event(action, %{"id" => id}, socket)
+      when action in ["rebind_attempt", "reconcile_execution"] do
+    %{device_id: device_id, status: status, executions: entries} = socket.assigns
+    entry = Enum.find(entries, &(&1["id"] == id and &1["device_id"] == device_id))
+
+    if is_nil(socket.assigns.execution_request) and recovery_action?(action, entry, status) do
+      request = {:execution, device_id, id, action}
+      %{"project_id" => project_id, "task_id" => task_id} = entry
+
+      {:noreply,
+       socket
+       |> assign(execution_request: request, execution_observation: nil)
+       |> start_async(request, fn ->
+         case action do
+           "rebind_attempt" -> Execution.rebind(device_id, project_id, task_id)
+           "reconcile_execution" -> Execution.reconcile(device_id, project_id, task_id)
+         end
+       end)}
+    else
+      {:noreply, socket |> load_connection() |> put_flash(:error, "Execution action unavailable")}
+    end
+  end
 
   def handle_event("select_identity", %{"identity" => identity}, socket) do
     case String.split(identity, ":", parts: 2) do
@@ -111,7 +136,13 @@ defmodule SynapsisWeb.SamgitaLive.Index do
     if is_nil(id) or Enum.any?(socket.assigns.devices, &(&1["id"] == id)) do
       socket =
         socket
-        |> assign(device_id: id, projects: [], marking: nil, stepping: nil)
+        |> assign(
+          device_id: id,
+          projects: [],
+          marking: nil,
+          stepping: nil,
+          execution_observation: nil
+        )
         |> load_connection()
 
       {:noreply, run(socket, :tasks, fn -> load_tasks(id) end)}
@@ -185,6 +216,14 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   end
 
   @impl true
+  def handle_async({:execution, device_id, id, action}, result, socket) do
+    socket = assign(socket, execution_request: nil)
+
+    if socket.assigns.device_id == device_id,
+      do: {:noreply, socket |> load_connection() |> recovery_feedback(id, action, result)},
+      else: {:noreply, socket}
+  end
+
   def handle_async(:select_identity, {:ok, {:ok, _device}}, socket),
     do:
       {:noreply,
@@ -269,6 +308,34 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp run(socket, name, fun), do: socket |> assign(busy: true) |> start_async(name, fun)
+
+  defp recovery_action?(
+         action,
+         %{"phase" => "recovery_required", "device_id" => id} = entry,
+         %{state: :connected, device_id: id} = status
+       ) do
+    action == "reconcile_execution" or Execution.rebindable?(entry, status)
+  end
+
+  defp recovery_action?(_, _, _), do: false
+
+  defp recovery_feedback(socket, _id, "rebind_attempt", {:ok, {:ok, _entry}}),
+    do: put_flash(socket, :info, "Attempt rebound. The execution outcome still needs review.")
+
+  defp recovery_feedback(socket, id, "reconcile_execution", {:ok, {:ok, %{task: task} = result}}) do
+    assign(socket,
+      execution_observation: %{id: id, task_state: task["state"], operation: result[:operation]}
+    )
+  end
+
+  defp recovery_feedback(socket, _, _, {:ok, {:error, :rebind_uncertain}}),
+    do: put_flash(socket, :error, "Rebind outcome is uncertain. Check the operation status.")
+
+  defp recovery_feedback(socket, _, _, {:ok, {:error, :rebind_rejected}}),
+    do: put_flash(socket, :error, "Samgita rejected the Attempt rebind.")
+
+  defp recovery_feedback(socket, _, _, _),
+    do: put_flash(socket, :error, "Could not confirm the execution state. Check its status.")
 
   defp load_tasks(device_id) do
     with {:ok, projects} <- SynapsisSamgita.list_projects(device_id) do
@@ -837,9 +904,53 @@ defmodule SynapsisWeb.SamgitaLive.Index do
             <code class="text-xs">{execution["task_id"]}</code>
             <.dm_badge size="xs" soft>{execution["phase"]}</.dm_badge>
             <span :if={execution["last_error"]} class="text-error">{execution["last_error"]}</span>
+            <span :if={execution["rebind"]} class="text-xs">
+              Attempt rebind: {execution["rebind"]["status"]}
+            </span>
+            <span
+              :if={
+                match?(%{"status" => "confirmed", "proof_refreshed" => false}, execution["rebind"])
+              }
+              class="text-xs"
+            >
+              Lease proof refresh pending.
+            </span>
             <p :if={execution["phase"] == "recovery_required"} class="text-xs text-on-surface-variant">
               Outcome needs reconciliation. This execution will not restart automatically.
             </p>
+            <.dm_btn
+              :if={recovery_action?("rebind_attempt", execution, @status)}
+              variant="ghost"
+              size="xs"
+              phx-click="rebind_attempt"
+              phx-value-id={execution["id"]}
+              disabled={@execution_request != nil}
+            >
+              Rebind Attempt to this connection
+            </.dm_btn>
+            <.dm_btn
+              :if={recovery_action?("reconcile_execution", execution, @status)}
+              variant="ghost"
+              size="xs"
+              phx-click="reconcile_execution"
+              phx-value-id={execution["id"]}
+              disabled={@execution_request != nil}
+            >
+              Check operation status
+            </.dm_btn>
+            <div
+              :if={@execution_observation && @execution_observation.id == execution["id"]}
+              class="text-xs"
+              role="status"
+            >
+              <p>Samgita reports Task state: {@execution_observation.task_state || "unknown"}</p>
+              <p :if={@execution_observation.operation}>
+                {@execution_observation.operation.operation} operation: {@execution_observation.operation.status}
+                <span :if={@execution_observation.operation[:attempt_id]}>
+                  · Attempt <code>{@execution_observation.operation.attempt_id}</code>
+                </span>
+              </p>
+            </div>
           </div>
         </div>
 

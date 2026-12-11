@@ -189,6 +189,149 @@ defmodule SynapsisWeb.SamgitaLiveTest do
 
     assert has_element?(view, "#samgita-executions", "will not restart automatically")
     refute has_element?(view, "#samgita-executions [data-task-id='task-hidden']")
+    refute has_element?(view, "[phx-click='rebind_attempt']")
+  end
+
+  test "recovery actions use the selected identity's journal row and show the observed Task state",
+       %{conn: conn} do
+    alias Synapsis.Samgita.Executions
+    alias SynapsisSamgita.{Events, Inbound}
+    alias SynapsisSamgita.Test.SamgitaStub
+
+    server = Gaoxy.Test.open()
+    owner = self()
+
+    Gaoxy.Test.expect_once(
+      server,
+      "GET",
+      "/app-server",
+      &Gaoxy.Test.WebSocket.upgrade(&1, echo: false)
+    )
+
+    Gaoxy.Test.stub(server, "GET", "/api/agent/projects", fn conn ->
+      SamgitaStub.json(conn, 200, %{"data" => []})
+    end)
+
+    Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/tasks/task-1", fn conn ->
+      send(owner, {:observed_task, Plug.Conn.get_req_header(conn, "x-agent-connection")})
+      SamgitaStub.json(conn, 200, %{"data" => %{"id" => "task-1", "state" => "in_progress"}})
+    end)
+
+    Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/events", fn conn ->
+      SamgitaStub.json(conn, 200, %{"data" => []})
+    end)
+
+    Gaoxy.Test.expect_once(
+      server,
+      "POST",
+      "/api/agent/projects/project-1/attempts/attempt-1/rebind",
+      fn conn ->
+        send(owner, {:rebind, Plug.Conn.get_req_header(conn, "x-agent-connection")})
+        SamgitaStub.json(conn, 409, %{"errors" => %{"code" => "ownership_lost"}})
+      end
+    )
+
+    {:ok, device} = Devices.select("agent", "local", "Local", "synapsis", Gaoxy.Test.url(server))
+    device_id = device["id"]
+
+    on_exit(fn ->
+      Synapsis.DataCase.clear_coord("coord/samgita/executions/")
+      Inbound.disconnect(device_id)
+    end)
+
+    Events.subscribe_devices()
+    {:ok, _} = Inbound.connect(device_id)
+    socket = confirm_recovery_device(server)
+    assert_receive {:samgita_device_status, %{state: :connected, device_id: ^device_id}}, 3_000
+
+    event = Map.merge(@event, %{"project_ref" => "project-1", "task_ref" => "task-1"})
+    {:ok, :new, entry} = Executions.enqueue(device_id, event)
+    {:ok, :new, foreign} = Executions.enqueue("another-device", event)
+    {:ok, owned} = Executions.start(entry["id"])
+    :ok = Executions.save_proof(entry["id"], "fixture-lease-proof", owned["owner_token"])
+
+    {:ok, _} =
+      Executions.update_owned(entry["id"], owned["owner_token"], "progress_requested", %{
+        "attempt_id" => "attempt-1",
+        "attempt_version" => 3,
+        "connection_id" => "previous",
+        "connection_generation" => 1,
+        "agent_id" => "agent-1",
+        "session_id" => "session-1"
+      })
+
+    {:ok, _} = Executions.revoke(entry["id"], "connection_changed")
+    {:ok, view, _} = live(conn, ~p"/samgita")
+    view |> element("#samgita-device-#{device_id} [phx-click='use_device']") |> render_click()
+    render_async(view)
+    assert has_element?(view, "[phx-click='rebind_attempt'][phx-value-id='#{entry["id"]}']")
+
+    assert render_click(view, "rebind_attempt", %{"id" => foreign["id"]}) =~
+             "Execution action unavailable"
+
+    view |> element("[phx-click='reconcile_execution']") |> render_click()
+    render_async(view)
+    assert_received {:observed_task, ["current"]}
+    assert has_element?(view, "#samgita-executions", "Samgita reports Task state: in_progress")
+    assert has_element?(view, "#samgita-executions", "progress operation: unconfirmed")
+
+    {:ok, _} =
+      Executions.update(entry["id"], "recovery_required", %{"connection_id" => "current"})
+
+    view |> element("[phx-click='refresh_executions']") |> render_click()
+    refute has_element?(view, "[phx-click='rebind_attempt']")
+
+    {:ok, _} =
+      Executions.update(entry["id"], "recovery_required", %{"connection_id" => "previous"})
+
+    view |> element("[phx-click='refresh_executions']") |> render_click()
+    view |> element("[phx-click='rebind_attempt']") |> render_click()
+    render_async(view)
+    assert_received {:rebind, ["current"]}
+    assert has_element?(view, "#samgita-executions", "Attempt rebind: rejected")
+    refute has_element?(view, "[phx-click='rebind_attempt']")
+
+    Gaoxy.Test.WebSocket.close(socket, 1008, "test complete")
+    assert_receive {:samgita_device_status, %{state: :error, device_id: ^device_id}}, 3_000
+    assert_receive {:gaoxy_test_event, _, _, %{type: :websocket_closed}}, 3_000
+  end
+
+  defp confirm_recovery_device(server) do
+    fixture = Gaoxy.Test.info(server).fixture_id
+
+    assert_receive {:gaoxy_test_event, ^fixture, request,
+                    %{type: :websocket_established, session: socket}},
+                   3_000
+
+    assert_receive {:gaoxy_test_event, ^fixture, ^request,
+                    %{type: :websocket_received, payload: bootstrap}},
+                   3_000
+
+    assert %{"type" => "agent/connect"} = JSON.decode!(bootstrap)
+
+    connection = %{"id" => "current", "agent_id" => "agent-1", "generation" => 2}
+
+    Gaoxy.Test.WebSocket.send(
+      socket,
+      :text,
+      JSON.encode!(%{"type" => "agent/connected", "connection" => connection})
+    )
+
+    assert_receive {:gaoxy_test_event, ^fixture, ^request,
+                    %{type: :websocket_received, payload: wire}},
+                   3_000
+
+    assert %{"method" => "connection/initialize"} = initialize = JSON.decode!(wire)
+
+    result = %{
+      "version" => "1.0",
+      "capabilities" => ["project_events.v1"],
+      "connection_id" => "current"
+    }
+
+    {:ok, response} = SamgitaProtocol.Client.response_to(initialize, {:ok, result})
+    Gaoxy.Test.WebSocket.send(socket, :text, JSON.encode!(response))
+    socket
   end
 
   test "a generated token is revealed once and never rendered again", %{conn: conn} do

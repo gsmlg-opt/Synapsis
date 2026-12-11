@@ -23,13 +23,18 @@ UI state and logs exclude the plaintext token.
 
 `SynapsisSamgita.Inbound` supervises a separate client for each selected identity.
 New devices wait for confirmation before native initialization; management APIs
-become available only after initialization completes. Socket loss triggers bounded
-backoff. Disconnection disables automatic restoration while preserving the token.
-A policy close stops automatic reconnect. Samgita v0.4.4 uses the same close code
-for device rejection, ingress restart and connection expiry, so Synapsis cannot
-classify that close as revocation. Automatic recovery for that branch is blocked
-by [Samgita#6](https://github.com/gsmlg-opt/Samgita/issues/6). Forgetting removes
-the token and retires that device record; reconnect cannot silently replace it.
+become available only after initialization completes. Network loss triggers
+bounded backoff. Since Samgita v0.4.5, ingress restart (`1012`) and connection
+expiry (`1013`) also reconnect automatically with the saved token. If a newer
+generation replaces the socket (`4001`), Synapsis disables automatic reconnect
+for that identity so the replacement keeps its connection. A policy rejection
+(`1008`) also disables automatic reconnect. Samgita v0.4.4 uses `1008` for some
+transient failures, which require manual reconnect on that version.
+
+Disconnect preserves the device token. An explicit Reconnect uses the same token
+and Agent mapping, including after a terminal close. A revoked token remains
+subject to Samgita's rejection. Forget removes the token and retires the local
+device record.
 
 ## Events and operator actions
 
@@ -46,11 +51,13 @@ owned by Synapsis through their existing adapters.
 
 ## Assigned Task execution
 
-`task.assigned` events reserve a durable execution record in
-`Synapsis.Samgita.Executions` before dispatch. The handler checks this reservation
-on first and duplicate deliveries, so losing a receive response does not authorize
-another execution. The runtime checks the current Task assignment, then performs
-session creation, claim, start, progress and report with persisted command IDs.
+`task.assigned` events commit the device's inbox receipt and Task execution
+reservation in one Concord transaction. Redeliveries retain the original
+command IDs and execution phase. Samgita can query the receipt after a lost
+response without triggering dispatch. On upgrade, Synapsis checks older pending
+device assignments and fills in missing reservations. Before dispatch, the
+runtime checks the current Task assignment, then performs session creation,
+claim, start, progress and report with persisted command IDs.
 Local thread/turn acknowledgments are only dispatch acknowledgments; successful
 reporting requires an observed terminal runtime result.
 
@@ -64,9 +71,33 @@ local runtime handle and revokes the journal owner token on owner loss. Stale
 workers cannot checkpoint with that token, and runtime cleanup does not depend
 only on the failed worker's termination callback. A successful internal Agent
 result also requires its child roster to have settled.
-`SynapsisSamgita.Execution.reconcile/3` reads the local journal and current server
-Task without sending another mutation. It does not resolve every lost command
-response or automatically rebind an Attempt.
+
+### Checking an interrupted operation
+
+Use **Check operation status** on the selected device's execution row to read
+the current Task and look up the interrupted command in Samgita's project
+events. A matching command ID, actor, project and resource identifies the
+committed operation. For example, a lost claim reply can be matched to its
+original Attempt UUID. If the event is missing or the read fails, the operation
+remains unconfirmed. The lookup sends only reads to Samgita.
+
+**Rebind Attempt to this connection** is an explicit action for a known
+Attempt on a newer connection of the same device. It requires a released local
+worker, the previously recorded Attempt version and a saved owner proof.
+Synapsis records the command ID and target connection before sending the
+versioned request. Samgita checks ownership, the lease and the execution
+deadline. After success, Synapsis records the new fence and refreshes the proof.
+The local execution stays in `recovery_required`.
+
+Lease renewal also rotates the proof. Synapsis marks the previous proof stale
+before sending the renewal, then saves the new version and refreshed proof
+together. An uncertain renewal or failed proof refresh leaves rebind unavailable.
+
+If the rebind reply is lost, use **Check operation status**. Synapsis can
+confirm the rebind from its exact `attempt.rebound` event and proof of current
+ownership on the target connection. Finding an Attempt UUID after a lost claim
+does not recover a proof that was never saved. A replacement connection cannot
+fetch that former owner's proof.
 
 ## Verification limits
 
