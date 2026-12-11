@@ -14,7 +14,7 @@ defmodule Synapsis.BackplaneContractCapture do
     Tools
   }
 
-  @version "1.10.128"
+  @version "1.10.133"
   @root Path.expand("../..", __DIR__)
   @default_out "apps/synapsis_agent/test/fixtures/backplane/#{@version}/contracts.json"
   @families [
