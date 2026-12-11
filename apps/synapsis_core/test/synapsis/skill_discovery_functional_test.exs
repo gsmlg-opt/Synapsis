@@ -15,18 +15,19 @@ defmodule Synapsis.SkillDiscoveryFunctionalTest do
     {".draft", <<0, 255, 128, 10>>},
     {".notes/雪.bin", <<1, 0, 254, 240, 159, 152, 128>>},
     {"assets/é.bin", <<9, 8, 7>>},
-    {"assets/e\u0301.bin", <<6, 5>>},
+    # A combining acute on q stays distinct from é on normalization-insensitive filesystems.
+    {"assets/q\u0301.bin", <<6, 5>>},
     {"assets/雪.bin", <<4, 3, 2, 1>>}
   ]
 
-  # Independent Python hashlib/struct.pack(">Q", length) vectors, frozen before
-  # production: prefix b"synapsis-workshop-tree-v1\0", then UTF-8-byte-sorted
+  # Independent Python hashlib/struct.pack(">Q", length) vectors use the
+  # prefix b"synapsis-workshop-tree-v1\0", then UTF-8-byte-sorted
   # relative paths and raw content, each preceded by its unsigned 64-bit length.
   @document_digest "sha256:15ccd9ef94874b6276e15f6d66e6bf7af2c5ef10289041a2486184c3f7e24b7b"
   @document_tree "sha256:34d2c93bda4df9d28782d7af5720c8de73e6690be7b00f9aac618d563072040b"
-  @complete_tree "sha256:4fed85157f5229ef1e2707478b5294f48b8669c9f58fb5333cf0ab8010d56d4c"
-  @support_changed_tree "sha256:60f295b3c4bf00907ac550085429469334e99fd8a77bb8459fc3300b1c962734"
-  @main_changed_tree "sha256:7337ede68d74d18400b474e19fe62c0cb54022e05bc92788048ae9fd3a8ee5e2"
+  @complete_tree "sha256:cd3b2a4f8617fa02fab475390b44fcef7663e944b3ed15aba249cce76641885a"
+  @support_changed_tree "sha256:baae26991bce7d2c147283b1c320d7b3620d14a548effcd681fd86179953f109"
+  @main_changed_tree "sha256:902da30dce9fcc960eef490330bf4081bf691b25cf480631f1a3c8f4f76fb452"
   @main_changed_digest "sha256:77de4b21c64021672b2dc41e4b059ec920a0a14ca534b3edbc989020beff9ecc"
   @alpha_digest "sha256:a8a46cbc1ffdce321091f2a7663c62189bbb03b051aadc8c49b66b8378a271a2"
   @alpha_tree "sha256:2ce0ab7732ca15d6e811023de45a6a333579ef1a3356b82d5307dcc512088f0c"
@@ -226,7 +227,7 @@ defmodule Synapsis.SkillDiscoveryFunctionalTest do
              ".draft",
              ".notes/雪.bin",
              "SKILL.md",
-             "assets/e\u0301.bin",
+             "assets/q\u0301.bin",
              "assets/é.bin",
              "assets/雪.bin",
              "references/notes.txt"
