@@ -1909,10 +1909,7 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
            ) do
       adapter = self_host(state)
 
-      tool_context_resolver = fn subject, catalog ->
-        identity = Map.take(subject, [:run_id, :incarnation, :catalog_revision, :caller, :tools])
-        GenServer.call(adapter, {:tool_context, identity, catalog}, 5_000)
-      end
+      tool_context_resolver = &tool_context(adapter, &1, &2)
 
       provider_context =
         provider_context
@@ -2079,11 +2076,15 @@ defmodule Synapsis.Agent.Runtime.SessionAdapter do
 
   defp skill_execution(_), do: {:error, :invalid_execution}
 
+  defp tool_context(adapter, subject, catalog) do
+    identity = Map.take(subject, [:run_id, :incarnation, :catalog_revision, :caller, :tools])
+    GenServer.call(adapter, {:tool_context, identity, catalog}, 5_000)
+  end
+
   defp skill_search_preparation(adapter, run_id, incarnation) do
     fn operation, catalog ->
       if operation[:run_id] === run_id and operation[:incarnation] === incarnation do
-        with {:ok, snapshot} <-
-               GenServer.call(adapter, {:tool_context, operation, catalog}, 5_000),
+        with {:ok, snapshot} <- tool_context(adapter, operation, catalog),
              do: Profiles.prepare_skill_search(operation, catalog, snapshot)
       else
         {:error, :scope_mismatch}
