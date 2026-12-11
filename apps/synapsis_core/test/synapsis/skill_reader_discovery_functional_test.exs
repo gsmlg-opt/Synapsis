@@ -12,7 +12,7 @@ defmodule Synapsis.SkillReaderDiscoveryFunctionalTest do
   # Ordinary consumer acceptance, frozen independently of reader implementation.
   # Each test owns a fresh partition-qualified root; no ExUnit :tmp_dir is used.
   setup do
-    partition = System.fetch_env!("MIX_TEST_PARTITION")
+    partition = System.get_env("MIX_TEST_PARTITION", "default")
     previous = System.get_env("SYNAPSIS_CONFIG_DIR")
 
     previous_entries =
@@ -84,7 +84,13 @@ defmodule Synapsis.SkillReaderDiscoveryFunctionalTest do
     assert {:ok, agent} = Skills.assign_skills(agent, [assigned.id])
     assert {:ok, legacy} = SkillReader.snapshot(agent.id)
     assert {:ok, scope} = SkillWorkshop.capture(agent.id)
-    assert scope.root == Path.join([config_dir, "agents", agent.id, "workshop-skills"])
+    assert File.stat!(scope.config_root) == File.stat!(config_dir)
+    assert scope.root == Path.join([scope.config_root, "agents", agent.id, "workshop-skills"])
+
+    config_alias = Path.join(tmp_root, "config-alias")
+    File.ln_s!(config_dir, config_alias)
+    System.put_env("SYNAPSIS_CONFIG_DIR", config_alias)
+    assert {:ok, ^scope} = SkillWorkshop.capture(agent.id)
 
     %{
       agent: agent,
@@ -313,7 +319,9 @@ defmodule Synapsis.SkillReaderDiscoveryFunctionalTest do
       Map.merge(public(binding), %{
         content: document,
         document_digest: digest(document),
-        citation: binding.entry.locator
+        citation: binding.entry.locator,
+        resource: "SKILL.md",
+        location_note: nil
       })
 
   defp public(%{entry: entry} = binding) do

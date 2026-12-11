@@ -2,6 +2,7 @@ defmodule Synapsis.SkillWorkshop.Scope do
   @moduledoc "A captured, persisted Agent's private workshop location and authoring limit."
 
   alias Synapsis.Config.Store
+  alias Synapsis.Filesystem.Local
 
   @enforce_keys [:agent_id, :config_root, :relative_root, :root, :max_skill_bytes]
   defstruct @enforce_keys
@@ -10,7 +11,7 @@ defmodule Synapsis.SkillWorkshop.Scope do
     with {:ok, ^agent_id} <- Ecto.UUID.cast(agent_id),
          {:ok, %{"id" => ^agent_id, "enabled" => true} = agent} <- Store.get(:agent, agent_id),
          {:ok, config} <- decode_config(Map.get(agent, "config")),
-         config_root = Path.expand(Store.config_dir()),
+         {:ok, config_root, _} <- Local.resolve(Path.expand(Store.config_dir()), "."),
          :ok <- existing_directory(config_root),
          relative_root = Path.join(["agents", agent_id, "workshop-skills"]) do
       {:ok,
