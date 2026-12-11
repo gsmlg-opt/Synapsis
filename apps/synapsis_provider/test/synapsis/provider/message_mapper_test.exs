@@ -115,6 +115,22 @@ defmodule Synapsis.Provider.MessageMapperTest do
            } = message
   end
 
+  test "Responses preserves required and optional function arguments" do
+    schema = %{
+      "type" => "object",
+      "properties" => %{"query" => %{"type" => "string"}, "limit" => %{"type" => "integer"}},
+      "required" => ["query"],
+      "additionalProperties" => false
+    }
+
+    tool = %{@tool | parameters: schema}
+
+    assert {:ok, %{"tools" => [%{"strict" => false, "parameters" => ^schema}]}} =
+             MessageMapper.build_request(:openai_responses, [@text_message], [tool], %{
+               model: "fixture"
+             })
+  end
+
   test "encodes OpenAI tool names and parallel tool results" do
     messages = [
       %{
