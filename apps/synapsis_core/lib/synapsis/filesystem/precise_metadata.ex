@@ -5,8 +5,6 @@ defmodule Synapsis.Filesystem.PreciseMetadata do
   alias Synapsis.Filesystem.PreciseMetadata.PortSession
 
   # Called only after Local.scoped has checked the exact admitted path key.
-  # The generic guardian bookkeeping names are historical; no pure-planner
-  # protocol or executable is reused for this filesystem-reading child.
   def capture(context, root, admitted_path, files, names, opts) do
     scope = [lease: context.lease, deadline: context.deadline]
 
@@ -14,31 +12,15 @@ defmodule Synapsis.Filesystem.PreciseMetadata do
          {:ok, directory, _} <- Local.resolve(root, admitted_path),
          {:ok, before} <- capture_files(root, directory, files, scope),
          {:ok, node} <- node_executable(),
-         {:ok, broker} <-
-           PortSession.start_link(
-             owner_pid: context.guardian,
-             caller_pid: self(),
-             node_executable: node,
-             helper_path:
-               Application.app_dir(:synapsis_core, "priv/filesystem_metadata/stdio.mjs"),
-             notification: {context.guardian, context.ref},
-             observer_pid: Keyword.get(opts, :observer_pid)
-           ) do
+         {:ok, broker} <- start_broker(context, node, opts) do
       monitor = Process.monitor(broker)
-      ack = make_ref()
-      send(context.guardian, {context.ref, :planner_register, self(), broker, ack})
 
       captured =
-        receive do
-          {:planner_registered, ^ack} ->
-            PortSession.capture(
-              broker,
-              %{"root" => directory, "files" => files, "names" => names},
-              context.deadline
-            )
-        after
-          remaining(context.deadline) -> {:error, :timeout}
-        end
+        PortSession.capture(
+          broker,
+          %{"root" => directory, "files" => files, "names" => names},
+          context.deadline
+        )
 
       retired = retire(broker, monitor, context.deadline)
 
@@ -53,6 +35,26 @@ defmodule Synapsis.Filesystem.PreciseMetadata do
         {:ok, _, _} -> {:error, :conflict}
         error -> error
       end
+    end
+  end
+
+  defp start_broker(context, node, opts) do
+    ref = context.ref
+
+    options = [
+      owner_pid: context.guardian,
+      caller_pid: self(),
+      node_executable: node,
+      helper_path: Application.app_dir(:synapsis_core, "priv/filesystem_metadata/stdio.mjs"),
+      observer_pid: Keyword.get(opts, :observer_pid)
+    ]
+
+    send(context.guardian, {ref, :start_metadata, self(), options})
+
+    receive do
+      {^ref, :metadata_started, result} -> result
+    after
+      remaining(context.deadline) -> {:error, :timeout}
     end
   end
 

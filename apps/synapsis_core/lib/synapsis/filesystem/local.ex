@@ -31,6 +31,7 @@ defmodule Synapsis.Filesystem.Local do
   alias Synapsis.Filesystem.SnapshotMatcher
   alias Synapsis.Filesystem.StateFile
   alias Synapsis.Filesystem.Planner
+  alias Synapsis.Filesystem.PreciseMetadata.PortSession
 
   @actions ~w(file_read file_write file_edit multi_edit file_delete file_move list_dir grep glob)a
   @max_file 10 * 1_024 * 1_024
@@ -1415,6 +1416,7 @@ defmodule Synapsis.Filesystem.Local do
     end
   end
 
+  defp remaining(:infinity), do: :infinity
   defp remaining(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
 
   defp replace(content, args) do
@@ -2575,6 +2577,8 @@ defmodule Synapsis.Filesystem.Local do
         result: nil,
         result_received: false,
         mutation: mutation,
+        metadata_brokers: MapSet.new(),
+        metadata_cleanup_confirmed: true,
         worker_down: false,
         worker_reason: nil,
         access_server: access_server,
@@ -2590,9 +2594,7 @@ defmodule Synapsis.Filesystem.Local do
           # Returning unknown does not retire or transfer this operation. Keep
           # the existing guardian alive with its links/monitors until all actual
           # exits arrive, even when file IO delays the worker's pending kill.
-          receive do
-            {:DOWN, ^monitor, :process, ^worker, _} -> :ok
-          end
+          cleanup_await(worker, monitor, owner_monitor, result_ref, :infinity, pending, reason)
 
         :owner_gone ->
           :ok
@@ -2606,12 +2608,29 @@ defmodule Synapsis.Filesystem.Local do
   end
 
   defp await(worker, monitor, owner_monitor, ref, deadline, state) do
-    case finished(state) do
+    case finished(state, deadline) do
       {:done, result} ->
-        if remaining(deadline) > 0, do: result, else: interrupted(:timeout, state.mutation)
+        result
 
       :pending ->
         receive do
+          {^ref, :start_metadata, ^worker, options} ->
+            # Link before replying: the worker can open Node only once the
+            # guardian owns the broker and can wait for its actual exit.
+            result = PortSession.start_link(options)
+
+            state =
+              case result do
+                {:ok, broker} ->
+                  %{state | metadata_brokers: MapSet.put(state.metadata_brokers, broker)}
+
+                {:error, _} ->
+                  state
+              end
+
+            send(worker, {ref, :metadata_started, result})
+            await(worker, monitor, owner_monitor, ref, deadline, state)
+
           {^ref, :completed_file, file} ->
             state = %{state | mutation: completed_file(state.mutation, file)}
             await(worker, monitor, owner_monitor, ref, deadline, state)
@@ -2647,6 +2666,10 @@ defmodule Synapsis.Filesystem.Local do
 
           {:EXIT, ^worker, _} ->
             await(worker, monitor, owner_monitor, ref, deadline, state)
+
+          {:EXIT, broker, reason} ->
+            state = metadata_retired(state, broker, reason)
+            await(worker, monitor, owner_monitor, ref, deadline, state)
         after
           remaining(deadline) ->
             cleanup(worker, monitor, owner_monitor, ref, deadline, state, :timeout)
@@ -2654,10 +2677,30 @@ defmodule Synapsis.Filesystem.Local do
     end
   end
 
-  defp finished(state) do
-    if state.worker_down do
+  defp metadata_retired(state, pid, reason) do
+    if MapSet.member?(state.metadata_brokers, pid) do
+      %{
+        state
+        | metadata_brokers: MapSet.delete(state.metadata_brokers, pid),
+          metadata_cleanup_confirmed: state.metadata_cleanup_confirmed and reason == :normal
+      }
+    else
+      state
+    end
+  end
+
+  defp retired?(state), do: state.worker_down and MapSet.size(state.metadata_brokers) == 0
+
+  defp finished(state, deadline) do
+    if retired?(state) do
       result =
         cond do
+          not state.metadata_cleanup_confirmed ->
+            unknown_cleanup(:metadata_failed, state.mutation)
+
+          remaining(deadline) == 0 ->
+            interrupted(:timeout, state.mutation)
+
           is_pid(state.access_server) and not Process.alive?(state.access_server) ->
             # Coordinator DOWN may still be queued behind the worker's result.
             # Preserve possible/confirmed mutations rather than returning a clean
@@ -2684,8 +2727,10 @@ defmodule Synapsis.Filesystem.Local do
   end
 
   defp cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason) do
-    if state.worker_down do
-      cleanup_result(reason, state.mutation)
+    if retired?(state) do
+      if state.metadata_cleanup_confirmed,
+        do: cleanup_result(reason, state.mutation),
+        else: unknown_cleanup(reason, state.mutation)
     else
       receive do
         {^ref, :completed_file, file} ->
@@ -2708,10 +2753,14 @@ defmodule Synapsis.Filesystem.Local do
 
         {:EXIT, ^worker, _} ->
           cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason)
+
+        {:EXIT, broker, broker_reason} ->
+          state = metadata_retired(state, broker, broker_reason)
+          cleanup_await(worker, monitor, owner_monitor, ref, deadline, state, reason)
       after
         remaining(deadline) ->
-          # The kill can be delayed in file IO. The guardian still owns the lease
-          # and waits for the real worker exit after reporting unknown cleanup.
+          # Keep the lease until worker and metadata broker exits are observed.
+          Enum.each(state.metadata_brokers, &Process.exit(&1, :kill))
           {:cleanup_pending, state, reason}
       end
     end

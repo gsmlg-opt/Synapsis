@@ -10,6 +10,38 @@ defmodule Synapsis.Filesystem.LocalTest do
     :ok
   end
 
+  test "a metadata timeout waits for the helper and broker to exit", %{tmp_dir: root} do
+    helper = Path.join(root, "wait-for-cancel")
+
+    File.write!(helper, """
+    #!/bin/sh
+    IFS= read -r request && IFS= read -r control && [ "$control" = cancel ]
+    """)
+
+    File.chmod!(helper, 0o700)
+
+    previous = Application.fetch_env(:synapsis_agent, :filesystem_node)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, node} -> Application.put_env(:synapsis_agent, :filesystem_node, node)
+        :error -> Application.delete_env(:synapsis_agent, :filesystem_node)
+      end
+    end)
+
+    Application.put_env(:synapsis_agent, :filesystem_node, helper)
+    deadline = System.monotonic_time(:millisecond) + 500
+
+    assert {:error, :timeout} =
+             Local.precise_metadata(root, ".", [], [], deadline: deadline, observer_pid: self())
+
+    assert_received {:filesystem_metadata, broker,
+                     %{cleanup_confirmed: true, exit_status: 0, port: port, port_released: true}}
+
+    refute Process.alive?(broker)
+    assert Port.info(port) == nil
+  end
+
   test "reads zero-based line pages with truthful continuation", %{tmp_dir: root} do
     put(root, "nested/note.txt", "one\n第二行\nthree\n")
 

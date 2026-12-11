@@ -2,7 +2,7 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
   @moduledoc """
   Dormant invocation broker for precise, read-only filesystem metadata.
 
-  The participating Filesystem guardian registers this broker before it opens
+  The filesystem guardian starts this broker before the scoped worker opens
   Node. Actual Node exit and Port release precede completion; owner/caller loss
   uses the same cancellation and unknown-cleanup discipline as Local's brokers.
   This module is separate from the pure content planner and owns no writes.
@@ -42,10 +42,9 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
     node = Keyword.fetch!(opts, :node_executable)
     helper = Keyword.fetch!(opts, :helper_path)
     observer = Keyword.get(opts, :observer_pid)
-    notification = Keyword.get(opts, :notification)
 
     if live?(owner) and live?(caller) and absolute?(node) and absolute?(helper) and
-         (is_nil(observer) or is_pid(observer)) and valid_notification?(notification, owner) do
+         (is_nil(observer) or is_pid(observer)) do
       {:ok,
        %{
          owner: owner,
@@ -55,7 +54,6 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
          node: node,
          helper: helper,
          observer: observer,
-         notification: notification,
          port: nil,
          os_pid: nil,
          port_released: true,
@@ -129,7 +127,7 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
     do: {:reply, {:error, :unavailable}, state}
 
   def handle_call(:close, _from, %{phase: :settled} = state),
-    do: {:stop, :normal, {:ok, public_status(state)}, state}
+    do: {:stop, retirement_reason(state), {:ok, public_status(state)}, state}
 
   def handle_call(:close, _from, %{phase: :dormant} = state) do
     state = settle(state, :closed, true)
@@ -250,8 +248,6 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
       when phase in [:running, :cancelling],
       do: finish(begin_cancel(state, :transport_error))
 
-  # Monitors above own guardian/caller loss. Trapping links lets cleanup finish
-  # even when the worker that started this broker exits first.
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
@@ -431,11 +427,6 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
     status = public_status(state)
     if state.observer, do: send(state.observer, {:filesystem_metadata, self(), status})
 
-    if state.notification do
-      {owner, ref} = state.notification
-      send(owner, {ref, :planner_settled, self(), status})
-    end
-
     if state.capture_from do
       reply = if outcome == :completed, do: {:ok, result}, else: {:error, outcome}
       GenServer.reply(state.capture_from, reply)
@@ -457,8 +448,13 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
         :port_released
       ])
 
-  defp finish(%{phase: :settled, retire: true} = state), do: {:stop, :normal, state}
+  defp finish(%{phase: :settled, retire: true} = state),
+    do: {:stop, retirement_reason(state), state}
+
   defp finish(state), do: {:noreply, state}
+
+  defp retirement_reason(%{cleanup_confirmed: true}), do: :normal
+  defp retirement_reason(_), do: {:shutdown, :metadata_cleanup_unconfirmed}
 
   defp release_port(%{port: nil} = state), do: %{state | port_released: true}
 
@@ -482,8 +478,5 @@ defmodule Synapsis.Filesystem.PreciseMetadata.PortSession do
   defp allowed_keys?(value, keys), do: Enum.all?(Map.keys(value), &(&1 in keys))
   defp absolute?(path), do: is_binary(path) and Path.type(path) == :absolute
   defp live?(pid), do: is_pid(pid) and Process.alive?(pid)
-  defp valid_notification?(nil, _owner), do: true
-  defp valid_notification?({owner, ref}, owner), do: is_reference(ref)
-  defp valid_notification?(_, _owner), do: false
   defp now, do: System.monotonic_time(:millisecond)
 end
