@@ -87,26 +87,33 @@ defmodule SynapsisSamgita.InboundTest do
     assert_receive {:bootstrap, first, %{"device_token" => token}}, 3_000
     approve(first, "agent-one", 1)
     assert_receive {:samgita_device_status, %{device_id: ^id, state: :connected}}, 3_000
-    send(first, {:close, 1001})
-    assert_receive {:bootstrap, second, %{"device_token" => ^token}}, 4_000
-    refute second == first
-    approve(second, "agent-one", 2)
 
-    assert_receive {:samgita_device_status, %{device_id: ^id, state: :connected, generation: 2}},
-                   3_000
+    Enum.reduce([{1001, 2}, {1012, 3}, {1013, 4}], first, fn {code, generation}, previous ->
+      send(previous, {:close, code})
+      assert_receive {:bootstrap, socket, %{"device_token" => ^token}}, 4_000
+      refute socket == previous
+      approve(socket, "agent-one", generation)
+
+      assert_receive {:samgita_device_status,
+                      %{device_id: ^id, state: :connected, generation: ^generation}},
+                     3_000
+
+      socket
+    end)
 
     assert {:ok, %{"agent_id" => "agent-one"}} = Devices.get(id)
-    assert {:ok, %{state: :disconnected}} = Inbound.disconnect(id)
+    [{pid, _}] = Registry.lookup(SynapsisSamgita.DeviceRegistry, id)
+    assert :ok = DynamicSupervisor.terminate_child(SynapsisSamgita.DeviceSupervisor, pid)
     assert :ok = Synapsis.Config.Store.reload(:samgita)
-    assert {:ok, _} = Inbound.connect(id)
-    assert_receive {:bootstrap, third, %{"device_token" => ^token}}, 3_000
-    approve(third, "agent-one", 3)
+    start_supervised!(%{id: :restore, start: {GenServer, :start_link, [Inbound, []]}})
+    assert_receive {:bootstrap, restored, %{"device_token" => ^token}}, 3_000
+    approve(restored, "agent-one", 5)
 
-    assert_receive {:samgita_device_status, %{device_id: ^id, state: :connected, generation: 3}},
+    assert_receive {:samgita_device_status, %{device_id: ^id, state: :connected, generation: 5}},
                    3_000
   end
 
-  test "identities remain independent and ambiguous policy close stops automatic reconnect", %{
+  test "policy and replacement closes disable only that identity until an explicit reconnect", %{
     url: url
   } do
     {:ok, one} = Devices.select("agent", "one", "One", "synapsis", url)
@@ -122,15 +129,35 @@ defmodule SynapsisSamgita.InboundTest do
     two_id = two["id"]
     assert_receive {:samgita_device_status, %{device_id: ^one_id, state: :connected}}, 3_000
     assert_receive {:samgita_device_status, %{device_id: ^two_id, state: :connected}}, 3_000
-    send(first, {:close, 1008})
 
-    assert_receive {:samgita_device_status,
-                    %{device_id: ^one_id, state: :error, last_error: "policy_closed"}},
-                   3_000
+    Enum.reduce(
+      [{4001, "connection_replaced", 2}, {1008, "policy_closed", 3}],
+      first,
+      fn {code, reason, generation}, previous ->
+        send(previous, {:close, code})
 
-    assert %{state: :connected} = Inbound.status(two_id)
-    assert {:ok, %{"enabled" => false}} = Devices.get(one_id)
-    refute_receive {:bootstrap, _, _}, 1_200
+        assert_receive {:samgita_device_status,
+                        %{device_id: ^one_id, state: :error, last_error: ^reason}},
+                       3_000
+
+        assert %{state: :connected} = Inbound.status(two_id)
+        assert {:error, %{code: "not_connected"}} = Inbound.api_conn(one_id)
+        assert {:ok, %{"enabled" => false, "agent_id" => "agent-one"}} = Devices.get(one_id)
+        refute_receive {:bootstrap, _, _}, 1_200
+
+        assert {:ok, %{state: phase}} = Inbound.connect(one_id)
+        assert phase in [:connecting, :pending]
+        assert_receive {:bootstrap, socket, %{"device_token" => ^token_one}}, 3_000
+        approve(socket, "agent-one", generation)
+
+        assert_receive {:samgita_device_status,
+                        %{device_id: ^one_id, state: :connected, generation: ^generation}},
+                       3_000
+
+        socket
+      end
+    )
+
     assert {:ok, %{state: :forgotten}} = Inbound.forget(one_id)
     assert {:error, :device_forgotten} = Inbound.connect(one_id)
   end

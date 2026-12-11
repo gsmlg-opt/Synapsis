@@ -26,9 +26,15 @@ defmodule SynapsisSamgita.Inbound do
              SynapsisSamgita.DeviceSupervisor,
              {Client, device_id: id}
            ) do
-        {:ok, _pid} -> {:ok, status(id)}
-        {:error, {:already_started, _pid}} -> {:ok, status(id)}
-        error -> error
+        {:ok, _pid} ->
+          {:ok, status(id)}
+
+        {:error, {:already_started, pid}} ->
+          GenServer.cast(pid, :connect)
+          {:ok, client_status(id, pid)}
+
+        error ->
+          error
       end
     end
   end
@@ -57,7 +63,13 @@ defmodule SynapsisSamgita.Inbound do
   end
 
   def api_conn(id) do
-    with %{state: :connected, connection_id: connection_id, agent_id: agent_id} <- status(id),
+    with %{
+           state: :connected,
+           connection_id: connection_id,
+           agent_id: agent_id,
+           generation: generation
+         } <-
+           status(id),
          {:ok, device} <- Devices.get(id),
          {:ok, token} <- Devices.resolve_token(id) do
       {:ok,
@@ -66,7 +78,8 @@ defmodule SynapsisSamgita.Inbound do
          agent_id: agent_id,
          base_url: device["base_url"],
          credential: token,
-         connection_id: connection_id
+         connection_id: connection_id,
+         generation: generation
        }}
     else
       _ -> {:error, %{status: nil, code: "not_connected", detail: nil}}

@@ -57,6 +57,10 @@ defmodule SynapsisSamgita.Inbound.Client do
   def handle_call(:status, _from, state), do: {:reply, state.status, state}
 
   @impl true
+  def handle_cast(:connect, %{status: %{state: :error}} = state), do: open(state)
+  def handle_cast(:connect, state), do: {:noreply, state}
+
+  @impl true
   def handle_info({:reconnect, token}, %{reconnect_token: token} = state),
     do: open(%{state | timer: nil, reconnect_token: nil})
 
@@ -95,10 +99,14 @@ defmodule SynapsisSamgita.Inbound.Client do
     {:noreply, state}
   end
 
-  # TODO(upstream): gsmlg-opt/Samgita#6 - temporary closes and permanent rejection share 1008.
-  def handle_info({Socket, socket, %Close{code: 1008}}, %{socket: socket} = state) do
-    Devices.disable(state.id)
-    {:noreply, state |> close() |> publish(:error, "policy_closed")}
+  def handle_info({Socket, socket, %Close{code: code}}, %{socket: socket} = state)
+      when code in [1008, 4001] do
+    reason = if code == 4001, do: "connection_replaced", else: "policy_closed"
+
+    case Devices.disable(state.id) do
+      {:ok, _} -> {:noreply, state |> close() |> publish(:error, reason)}
+      {:error, _} -> {:noreply, state |> close() |> publish(:error, "device_disable_failed")}
+    end
   end
 
   def handle_info({Socket, socket, event}, %{socket: socket} = state)
