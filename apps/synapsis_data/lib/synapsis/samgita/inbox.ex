@@ -16,11 +16,14 @@ defmodule Synapsis.Samgita.Inbox do
 
   Data only — callers broadcast changes.
   """
+  alias Synapsis.Samgita.Executions
 
   @prefix "coord/samgita/inbox/"
   # `~` is outside the base64url alphabet of entry keys, so these never collide.
   @index_prefix @prefix <> "~at/"
   @indexed_marker @prefix <> "~indexed"
+  @device_prefix @prefix <> "~device/"
+  @assignments_restored @prefix <> "~task-reservations-v1"
   @timeout 5_000
   @write_budget_ms 4_000
   @cas_attempts 3
@@ -63,6 +66,59 @@ defmodule Synapsis.Samgita.Inbox do
       {:ok, entry} -> {:ok, entry}
       {:error, :not_found} -> {:error, :not_found}
       {:error, _} = error -> error
+    end
+  end
+
+  @doc "Backfill pending device assignments accepted before atomic Task reservation."
+  def restore_assignment_reservations do
+    case Concord.Turso.get(@assignments_restored, timeout: @timeout) do
+      {:ok, true} ->
+        :ok
+
+      {:error, :not_found} ->
+        with :ok <- restore_page(prefix: @device_prefix),
+             do: Concord.Turso.put(@assignments_restored, true, timeout: @timeout)
+
+      error ->
+        error
+    end
+  end
+
+  defp restore_page(selection) do
+    opts = selection ++ [order: :desc, limit: 100, timeout: @timeout, queue: true]
+
+    with {:ok, records, page} <- Concord.Turso.list(opts),
+         :ok <- Enum.reduce_while(records, :ok, &restore_record/2) do
+      if page.has_more, do: restore_page(range: {@device_prefix, page.last_key}), else: :ok
+    end
+  end
+
+  defp restore_record(record, :ok) do
+    case Concord.Compression.decompress(record.value) do
+      %{
+        "processing_status" => "pending",
+        "device_id" => id,
+        "event" =>
+          %{"type" => "task.assigned", "task_ref" => task, "project_ref" => project} = event
+      }
+      when is_binary(id) and is_binary(task) and is_binary(project) ->
+        # A concurrent completion or removal must not resurrect this assignment.
+        receipt = %{
+          compare: [{:mod_revision, record.key, :==, record.mod_revision}],
+          success: [],
+          failure: []
+        }
+
+        deadline = System.monotonic_time(:millisecond) + @write_budget_ms
+
+        case Executions.reserve_with_receipt(id, event, receipt, deadline) do
+          {:ok, %{succeeded: true}} -> {:cont, :ok}
+          {:ok, %{succeeded: false}} -> {:halt, {:error, :resource_conflict}}
+          error -> {:halt, error}
+        end
+
+      _ ->
+        {:cont, :ok}
     end
   end
 
@@ -213,7 +269,17 @@ defmodule Synapsis.Samgita.Inbox do
         failure: []
       }
 
-      case Concord.Turso.txn(spec, timeout: timeout) do
+      result =
+        case entry do
+          %{"device_id" => id, "event" => %{"type" => "task.assigned"} = event}
+          when is_binary(id) ->
+            Executions.reserve_with_receipt(id, event, spec, deadline)
+
+          _ ->
+            Concord.Turso.txn(spec, timeout: timeout)
+        end
+
+      case result do
         {:ok, %{succeeded: succeeded}} -> {:ok, succeeded}
         {:error, _} = error -> error
       end

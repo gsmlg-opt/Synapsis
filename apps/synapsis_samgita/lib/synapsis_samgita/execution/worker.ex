@@ -67,7 +67,9 @@ defmodule SynapsisSamgita.Execution.Worker do
            checkpoint(entry, "start_requested", %{
              "attempt_id" => attempt["id"],
              "attempt_version" => attempt["version"],
-             "connection_id" => conn.connection_id
+             "connection_id" => conn.connection_id,
+             "connection_generation" => Map.get(conn, :generation),
+             "agent_id" => conn.agent_id
            }),
          {:ok, proof} <- proof(api, conn, entry),
          {:ok, attempt} <-
@@ -107,7 +109,7 @@ defmodule SynapsisSamgita.Execution.Worker do
         handle,
         api,
         runtime,
-        Keyword.get(opts, :renew_ms, @renew_ms),
+        opts,
         System.monotonic_time(:millisecond) + Keyword.get(opts, :renew_ms, @renew_ms)
       )
     else
@@ -130,7 +132,7 @@ defmodule SynapsisSamgita.Execution.Worker do
     end
   end
 
-  defp wait(entry, device, conn, handle, api, runtime, interval, deadline) do
+  defp wait(entry, device, conn, handle, api, runtime, opts, deadline) do
     device_id = device["id"]
     connection_id = conn.connection_id
 
@@ -164,17 +166,21 @@ defmodule SynapsisSamgita.Execution.Worker do
             finish(entry, conn, api, outcome, resolved)
 
           :pending ->
-            wait(entry, device, conn, handle, api, runtime, interval, deadline)
+            wait(entry, device, conn, handle, api, runtime, opts, deadline)
         end
     after
       max(deadline - System.monotonic_time(:millisecond), 0) ->
-        with {:ok, %{connection_id: connection}} <- Inbound.api_conn(device["id"]),
+        with {:ok, %{connection_id: connection}} <- connection(device, opts),
              true <- connection == conn.connection_id,
              {:ok, proof} <- proof(api, conn, entry),
              command_id = Ecto.UUID.generate(),
              {:ok, entry} <-
-               checkpoint(entry, "renew_requested", %{"renew_command_id" => command_id}),
-             {:ok, attempt} <-
+               checkpoint(entry, "renew_requested", %{
+                 "renew_command_id" => command_id,
+                 "renew_expected_version" => entry["attempt_version"],
+                 "proof_current" => false
+               }),
+             {:ok, %{"id" => attempt_id, "version" => version}} <-
                api.renew(
                  conn,
                  entry["project_id"],
@@ -183,8 +189,9 @@ defmodule SynapsisSamgita.Execution.Worker do
                  proof,
                  command_id: command_id
                ),
-             {:ok, entry} <-
-               checkpoint(entry, "running", %{"attempt_version" => attempt["version"]}) do
+             true <-
+               attempt_id == entry["attempt_id"] and version == entry["attempt_version"] + 1,
+             {:ok, entry} <- renewed(entry, api, conn, version) do
           wait(
             entry,
             device,
@@ -192,13 +199,34 @@ defmodule SynapsisSamgita.Execution.Worker do
             handle,
             api,
             runtime,
-            interval,
-            System.monotonic_time(:millisecond) + interval
+            opts,
+            System.monotonic_time(:millisecond) + Keyword.get(opts, :renew_ms, @renew_ms)
           )
         else
           _ ->
             runtime.cancel(handle)
             checkpoint(entry, "recovery_required", %{"last_error" => "lease_or_connection_lost"})
+        end
+    end
+  end
+
+  # Renewal changes the signed lease expiry. Until both the new version and its
+  # proof are committed, the old proof is valid only as historical evidence.
+  defp renewed(entry, api, conn, version) do
+    case api.proof(conn, entry["project_id"], entry["attempt_id"]) do
+      {:ok, proof} when is_binary(proof) and proof != "" ->
+        with {:ok, encrypted} <- Executions.encrypted_proof(proof) do
+          checkpoint(entry, "running", %{
+            "attempt_version" => version,
+            "proof_encrypted" => encrypted,
+            "proof_current" => true
+          })
+        end
+
+      _ ->
+        with {:ok, _entry} <-
+               checkpoint(entry, "renew_requested", %{"attempt_version" => version}) do
+          {:error, :renewed_proof_unavailable}
         end
     end
   end

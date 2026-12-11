@@ -116,6 +116,34 @@ defmodule SynapsisSamgita.APITest do
     assert {:ok, "v1.k.p"} = API.proof(%{c | connection_id: "conn-1"}, "p-1", "a-1")
   end
 
+  test "rebind sends the retained proof and expected version through the current device connection",
+       %{server: server, conn: conn} do
+    command = Ecto.UUID.generate()
+
+    Gaoxy.Test.expect_once(
+      server,
+      "POST",
+      "/api/agent/projects/p/attempts/a/rebind",
+      fn request ->
+        assert Map.new(request.req_headers)["x-agent-connection"] == "replacement"
+        {attrs, request} = body(request)
+
+        assert attrs == %{
+                 "expected_version" => 3,
+                 "proof" => "old-proof",
+                 "command_id" => command
+               }
+
+        json(request, 200, %{"data" => %{"id" => "a", "version" => 4}})
+      end
+    )
+
+    assert {:ok, %{"id" => "a", "version" => 4}} =
+             API.rebind(%{conn | connection_id: "replacement"}, "p", "a", 3, "old-proof",
+               command_id: command
+             )
+  end
+
   test "a caller-supplied command_id is reused verbatim", %{server: s, conn: c} do
     id = Ecto.UUID.generate()
 

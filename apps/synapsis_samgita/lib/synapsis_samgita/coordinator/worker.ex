@@ -297,45 +297,12 @@ defmodule SynapsisSamgita.Coordinator.Worker do
   end
 
   defp receipt(api, conn, project_id, command_id, type) do
-    receipt(
-      api,
+    SynapsisSamgita.Execution.Receipts.find(
       conn,
       project_id,
-      command_id,
-      type,
-      0,
-      System.monotonic_time(:millisecond) + 20_000
+      &(&1["command_id"] == command_id and &1["type"] == type),
+      api
     )
-  end
-
-  defp receipt(api, conn, project_id, command_id, type, after_sequence, deadline) do
-    remaining = deadline - System.monotonic_time(:millisecond)
-
-    with true <- remaining > 0,
-         {:ok, events} when is_list(events) <-
-           api.list_events(
-             Map.put(conn, :receive_timeout, min(remaining, 10_000)),
-             project_id,
-             after_sequence
-           ) do
-      case Enum.find(events, &(&1["command_id"] == command_id && &1["type"] == type)) do
-        %{} = event ->
-          {:ok, event}
-
-        nil ->
-          next_sequence =
-            events
-            |> Enum.map(& &1["sequence"])
-            |> Enum.filter(&is_integer/1)
-            |> Enum.max(fn -> after_sequence end)
-
-          if length(events) == 100 and next_sequence > after_sequence,
-            do: receipt(api, conn, project_id, command_id, type, next_sequence, deadline),
-            else: {:error, :receipt_not_observed}
-      end
-    else
-      _ -> {:error, :receipt_not_observed}
-    end
   end
 
   defp confirm(entry, name, result) do

@@ -2,7 +2,7 @@ defmodule SynapsisSamgita.AppServer.HandlerTest do
   use ExUnit.Case, async: false
 
   alias SamgitaProtocol.Server
-  alias Synapsis.Samgita.Inbox
+  alias Synapsis.Samgita.{Executions, Inbox}
   alias SynapsisSamgita.AppServer.Handler
 
   @event %{
@@ -79,6 +79,79 @@ defmodule SynapsisSamgita.AppServer.HandlerTest do
     {result, _} = call(server, "project/event.status", %{"event_id" => "evt-h1"}, nil)
 
     assert %{"acceptance" => "durable", "processing_status" => "completed"} = result
+  end
+
+  test "a lost assignment reply leaves a durable reservation before any dispatch", %{
+    server: server
+  } do
+    device_id = Ecto.UUID.generate()
+    prefix = "coord/samgita/executions/" <> Base.url_encode64(device_id, padding: false) <> "/"
+    on_exit(fn -> Synapsis.DataCase.clear_coord(prefix) end)
+    server = %{server | handler_state: %{device_id: device_id}}
+    event = Map.merge(@event, %{"type" => "task.assigned", "task_ref" => "task-1"})
+    id = device_id <> "/p-1/task-1"
+
+    # Stop at the durable commit, before the handler can wake the execution manager or reply.
+    assert {:ok, :new, _} = Inbox.record(event, device_id)
+    assert {:ok, %{"phase" => "queued"} = queued} = Executions.get(id)
+    assert [^queued] = Executions.recoverable(device_id)
+
+    operation = Ecto.UUID.generate()
+
+    status =
+      Map.put(
+        request("status", "project/event.status", %{"event_id" => event["event_id"]}),
+        "correlation_id",
+        operation
+      )
+
+    assert {:ok, [%{"result" => %{"acceptance" => "durable"}}], server} =
+             Server.receive(server, status)
+
+    assert {:ok, ^queued} = Executions.get(id)
+
+    assert {:ok, started} = Executions.start(id)
+    assert {:ok, [response], _} = Server.receive(server, %{status | "id" => "status-again"})
+    assert response["correlation_id"] == operation
+    assert response["result"]["processing_status"] == "pending"
+    assert {:ok, ^started} = Executions.get(id)
+
+    # Duplicate and distinct notifications for the same Task preserve the started operation.
+    assert {:ok, :duplicate, _} =
+             Inbox.record(%{event | "delivery_attempt_id" => "att-2"}, device_id)
+
+    assert {:ok, :new, _} = Inbox.record(%{event | "event_id" => "event-2"}, device_id)
+    assert {:ok, ^started} = Executions.get(id)
+    assert {:error, :conflict} = Inbox.record(%{event | "task_ref" => "wrong-task"}, device_id)
+    assert {:error, :not_found} = Executions.get(device_id <> "/p-1/wrong-task")
+  end
+
+  test "older inbox receipts restore only pending device assignments" do
+    device_id = Ecto.UUID.generate()
+    prefix = "coord/samgita/executions/" <> Base.url_encode64(device_id, padding: false) <> "/"
+    on_exit(fn -> Synapsis.DataCase.clear_coord(prefix) end)
+    event = Map.merge(@event, %{"type" => "task.assigned", "task_ref" => "task-1"})
+    completed = %{event | "event_id" => "event-2", "task_ref" => "finished"}
+
+    assert {:ok, :new, _} = Inbox.record(event)
+    assert {:ok, :new, pending} = Inbox.record(event, device_id)
+
+    device_prefix =
+      "coord/samgita/inbox/~device/" <> Base.url_encode64(device_id, padding: false) <> "/"
+
+    assert {:ok, [record], _} = Concord.Turso.list(prefix: device_prefix, keys_only: true)
+    assert :ok = Concord.Turso.put(record.key, pending, compress: true)
+    assert {:ok, :new, _} = Inbox.record(completed, device_id)
+    assert {:ok, _} = Inbox.mark_processed("event-2", "completed", nil, device_id)
+
+    # Older clients wrote inbox rows without a Task reservation.
+    Synapsis.DataCase.clear_coord(prefix)
+    assert [] = Executions.list(device_id)
+    assert :ok = Inbox.restore_assignment_reservations()
+    assert [%{"task_id" => "task-1", "event_id" => "evt-h1"} = entry] = Executions.list(device_id)
+    assert {:ok, started} = Executions.start(entry["id"])
+    assert :ok = Inbox.restore_assignment_reservations()
+    assert [^started] = Executions.list(device_id)
   end
 
   test "report is recorded and visible through status", %{server: server} do

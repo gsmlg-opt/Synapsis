@@ -5,9 +5,9 @@ defmodule SynapsisSamgita.Execution do
   """
   use GenServer
   require Logger
-  alias Synapsis.Samgita.{Devices, Executions}
+  alias Synapsis.Samgita.{Devices, Executions, Inbox}
   alias SynapsisSamgita.{API, Events, Inbound}
-  alias SynapsisSamgita.Execution.Worker
+  alias SynapsisSamgita.Execution.{Rebind, Receipts, Worker}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -29,16 +29,47 @@ defmodule SynapsisSamgita.Execution do
 
   def active?(device_id), do: Executions.active?(device_id)
 
-  @doc "Read current server Task and durable local operation identities without retrying effects."
-  def reconcile(device_id, project_id, task_id) do
-    id = device_id <> "/" <> project_id <> "/" <> task_id
+  defdelegate rebindable?(entry, status), to: Rebind, as: :eligible?
 
-    with {:ok, entry} <- Executions.get(id),
-         {:ok, conn} <- Inbound.api_conn(device_id),
-         {:ok, task} <- API.get_task(conn, project_id, task_id) do
-      {:ok, %{execution: Executions.public(entry), task: task}}
+  @doc "Explicitly bind an interrupted Attempt to its remembered device's current connection."
+  def rebind(device_id, project_id, task_id) do
+    with {:ok, entry} <- scoped_entry(device_id, project_id, task_id),
+         {:ok, conn} <- Inbound.api_conn(device_id) do
+      Rebind.run(entry, conn)
+    else
+      _ -> {:error, :rebind_unavailable}
     end
   end
+
+  @doc "Read the Task and observe a recorded operation without replaying a remote write."
+  def reconcile(device_id, project_id, task_id) do
+    with {:ok, entry} <- scoped_entry(device_id, project_id, task_id),
+         {:ok, conn} <- Inbound.api_conn(device_id),
+         {:ok, task} <- API.get_task(conn, project_id, task_id) do
+      {entry, operation} =
+        cond do
+          entry["rebind"] -> {Rebind.observe(entry, conn), nil}
+          entry["phase"] == "recovery_required" -> {entry, Receipts.observe(conn, entry)}
+          true -> {entry, nil}
+        end
+
+      {:ok, %{execution: Executions.public(entry), task: task, operation: operation}}
+    end
+  end
+
+  defp scoped_entry(device_id, project_id, task_id)
+       when is_binary(device_id) and is_binary(project_id) and is_binary(task_id) do
+    case Executions.get(device_id <> "/" <> project_id <> "/" <> task_id) do
+      {:ok, %{"device_id" => ^device_id, "project_id" => ^project_id, "task_id" => ^task_id}} =
+          result ->
+        result
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  defp scoped_entry(_, _, _), do: {:error, :not_found}
 
   @impl true
   def init(_opts) do
@@ -49,12 +80,19 @@ defmodule SynapsisSamgita.Execution do
 
   @impl true
   def handle_continue(:restore, state) do
-    for entry <- entries(nil),
-        entry["phase"] not in ~w(queued completed failed ignored recovery_required) do
-      Executions.revoke(entry["id"], "execution_interrupted")
-    end
+    restore_assignments()
 
-    {:noreply, state}
+    restored =
+      Enum.reduce(entries(nil), state, fn entry, state ->
+        if entry["phase"] == "queued" do
+          launch(entry, state)
+        else
+          Executions.revoke(entry["id"], "execution_interrupted")
+          state
+        end
+      end)
+
+    {:noreply, restored}
   end
 
   @impl true
@@ -62,6 +100,7 @@ defmodule SynapsisSamgita.Execution do
 
   @impl true
   def handle_info({:samgita_device_status, %{state: :connected, device_id: id}}, state) do
+    restore_assignments()
     next = Enum.reduce(entries(id), state, &launch/2)
     {:noreply, next}
   end
@@ -105,8 +144,18 @@ defmodule SynapsisSamgita.Execution do
 
   defp launch(_, state), do: state
 
+  defp restore_assignments do
+    case Inbox.restore_assignment_reservations() do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("samgita_assignment_restore_failed", reason: inspect(reason))
+    end
+  end
+
   defp entries(device_id) do
-    case Executions.list(device_id) do
+    case Executions.recoverable(device_id) do
       list when is_list(list) ->
         list
 

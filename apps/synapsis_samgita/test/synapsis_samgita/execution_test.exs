@@ -20,7 +20,26 @@ defmodule SynapsisSamgita.ExecutionTest do
     def claim(_, _, _, _, _, opts),
       do: action(:claim, opts, %{"id" => "attempt-1", "version" => 1})
 
-    def proof(_, _, _), do: {:ok, "secret-owner-proof"}
+    def proof(_, _, _) do
+      case Process.get(:renew_result) do
+        :missing_proof -> {:error, :unavailable}
+        :rotated -> {:ok, "rotated-owner-proof"}
+        _ -> {:ok, "secret-owner-proof"}
+      end
+    end
+
+    def renew(_, _, id, version, "secret-owner-proof", opts) do
+      Process.put(:renew_result, Process.get(:renew_scenario))
+      # A socket loss immediately after renewal exercises the proof available for rebind.
+      if Process.get(:renew_scenario) == :rotated do
+        send(
+          self(),
+          {:samgita_device_status, %{device_id: "device-1", state: :offline, connection_id: nil}}
+        )
+      end
+
+      action(:renew, opts, %{"id" => id, "version" => version + 1})
+    end
 
     def start(_, _, _, _, _, opts),
       do: action(:start, opts, %{"id" => "attempt-1", "version" => 2})
@@ -213,16 +232,57 @@ defmodule SynapsisSamgita.ExecutionTest do
     Process.put(:fail_action, :claim)
     {:ok, :new, entry} = enqueue()
 
-    assert {:ok, %{"phase" => "recovery_required"}} =
+    assert {:ok, %{"phase" => "recovery_required", "recovery_from" => "claim_requested"}} =
              Worker.run(entry, %{"id" => "device-1"}, opts())
 
     refute Process.get(:runtime_started, false)
     assert Enum.count(Process.get(:calls), &(elem(&1, 0) == :claim)) == 1
     assert {:ok, :existing, current} = enqueue()
+    assert current["recovery_from"] == "claim_requested"
     assert :ok = Worker.run(current, %{"id" => "device-1"}, opts())
     assert :ok = Worker.run(entry, %{"id" => "device-1"}, opts())
     assert Enum.count(Process.get(:calls), &(elem(&1, 0) == :claim)) == 1
     assert Executions.active?("device-1")
+  end
+
+  test "connection loss after renewal leaves the rotated proof paired with the new version" do
+    Process.put(:finish, false)
+    Process.put(:renew_scenario, :rotated)
+    {:ok, :new, entry} = enqueue()
+    Worker.run(entry, %{"id" => "device-1"}, Keyword.put(opts(), :renew_ms, 1))
+
+    assert {:ok, stored} = Executions.get(entry["id"])
+    assert stored["phase"] == "recovery_required"
+    assert stored["recovery_from"] == "running"
+    assert stored["attempt_version"] == 4
+    assert stored["renew_expected_version"] == 3
+    assert {:ok, "rotated-owner-proof"} = Executions.read_proof(stored)
+    assert Executions.public(stored)["has_owner_proof"]
+  end
+
+  test "a lost renewal reply or proof read fences the old proof and keeps the renew command" do
+    Process.put(:finish, false)
+
+    for {failure, version} <- [renew: 3, missing_proof: 4] do
+      Process.put(:calls, [])
+      Process.delete(:renew_result)
+      Process.put(:fail_action, failure)
+      Process.put(:renew_scenario, failure)
+      {:ok, :new, entry} = enqueue("device-1", Atom.to_string(failure))
+      Worker.run(entry, %{"id" => "device-1"}, Keyword.put(opts(), :renew_ms, 1))
+
+      assert {:ok, stored} = Executions.get(entry["id"])
+      assert stored["recovery_from"] == "renew_requested"
+      assert stored["attempt_version"] == version
+
+      assert [{:renew, [command_id: command]}] =
+               Enum.filter(Process.get(:calls), &(elem(&1, 0) == :renew))
+
+      assert stored["renew_command_id"] == command
+      assert stored["renew_expected_version"] == 3
+      assert {:error, :proof_unavailable} = Executions.read_proof(stored)
+      refute Executions.public(stored)["has_owner_proof"]
+    end
   end
 
   test "a thread and turn acknowledgement cannot complete a Task before a terminal event" do
@@ -684,6 +744,8 @@ defmodule SynapsisSamgita.ExecutionTest do
     for number <- 1..1_001, do: enqueue("many", "task-#{number}")
     assert {:error, :journal_truncated} = Executions.list("many")
     assert Executions.active?("many")
+    recovered = Executions.recoverable("many")
+    assert MapSet.new(recovered, & &1["task_id"]) == MapSet.new(1..1_001, &"task-#{&1}")
   end
 
   test "one selected device cannot deduplicate or read another device's execution" do

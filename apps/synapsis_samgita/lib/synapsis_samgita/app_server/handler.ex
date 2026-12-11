@@ -25,21 +25,20 @@ defmodule SynapsisSamgita.AppServer.Handler do
   def handle_request("project/event.receive", %{"event" => event}, _context, state) do
     device_id = device_id(state)
 
-    case Inbox.record(event, device_id) do
-      {:ok, tag, entry} ->
-        :ok = enqueue(device_id, event)
-        if tag == :new, do: Logger.info("samgita_event_received", event_id: event["event_id"])
-        Events.broadcast_inbox_changed(event["event_id"])
-        if tag == :new and device_id, do: Events.broadcast_device_event(device_id, event)
+    with {:ok, tag, entry} <- Inbox.record(event, device_id),
+         :ok <- enqueue(device_id, entry) do
+      if tag == :new, do: Logger.info("samgita_event_received", event_id: event["event_id"])
+      Events.broadcast_inbox_changed(event["event_id"])
+      if tag == :new and device_id, do: Events.broadcast_device_event(device_id, event)
 
-        {:ok,
-         %{
-           "event_id" => event["event_id"],
-           "delivery_attempt_id" => event["delivery_attempt_id"],
-           "acceptance" => entry["acceptance"],
-           "processing_status" => entry["processing_status"]
-         }, state}
-
+      {:ok,
+       %{
+         "event_id" => event["event_id"],
+         "delivery_attempt_id" => event["delivery_attempt_id"],
+         "acceptance" => entry["acceptance"],
+         "processing_status" => entry["processing_status"]
+       }, state}
+    else
       error ->
         {:error, to_error(error), state}
     end
@@ -84,12 +83,14 @@ defmodule SynapsisSamgita.AppServer.Handler do
   defp device_id(%{device_id: id}), do: id
   defp device_id(_), do: nil
 
-  defp enqueue(nil, _event), do: :ok
+  defp enqueue(nil, _entry), do: :ok
 
-  defp enqueue(id, event) do
+  defp enqueue(id, %{"processing_status" => "pending", "event" => event}) do
     with :ok <- SynapsisSamgita.Execution.enqueue(id, event),
          do: SynapsisSamgita.Coordinator.enqueue(id, event)
   end
+
+  defp enqueue(_id, _entry), do: :ok
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)

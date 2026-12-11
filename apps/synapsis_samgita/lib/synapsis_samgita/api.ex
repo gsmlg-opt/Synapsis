@@ -86,17 +86,22 @@ defmodule SynapsisSamgita.API do
 
   @spec proof(conn, String.t(), String.t()) :: {:ok, String.t()} | {:error, error}
   def proof(conn, project_id, attempt_id) do
-    with {:ok, %{"proof" => proof}} <-
-           read(conn, "/projects/#{project_id}/attempts/#{attempt_id}/proof", []) do
+    with {:ok, %{"proof" => proof}} <- owner_proof(conn, project_id, attempt_id) do
       {:ok, proof}
     end
   end
+
+  def owner_proof(conn, project_id, attempt_id),
+    do: read(conn, "/projects/#{project_id}/attempts/#{attempt_id}/proof", [])
 
   def start(conn, project_id, attempt_id, version, proof, opts \\ []),
     do: attempt(conn, project_id, attempt_id, "start", version, proof, %{}, opts)
 
   def renew(conn, project_id, attempt_id, version, proof, opts \\ []),
     do: attempt(conn, project_id, attempt_id, "renew", version, proof, %{}, opts)
+
+  def rebind(conn, project_id, attempt_id, version, proof, opts),
+    do: attempt(conn, project_id, attempt_id, "rebind", version, proof, %{}, opts)
 
   def progress(conn, project_id, attempt_id, version, proof, summary, opts \\ []) do
     attempt(
