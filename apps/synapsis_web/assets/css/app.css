@@ -389,6 +389,8 @@
 
 .synapsis-session-chat [data-chat-messages] {
   grid-area: 1 / 1 / 2 / -1;
+  /* The wrapper above uses display: contents. Keep positioned message content inside the scroller. */
+  position: relative;
 }
 
 .synapsis-session-chat .chat-scroll-body {
