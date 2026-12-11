@@ -239,8 +239,12 @@ jobs:
           name: synapsis-${{ inputs.version }}-linux-amd64
           path: dist
 
-      - name: Install host audio runtime libraries
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libspeexdsp1
+      - name: Start headless audio service for device enumeration
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 libspeexdsp1 pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl info
 
       - name: Boot installed release on loopback
         env:
