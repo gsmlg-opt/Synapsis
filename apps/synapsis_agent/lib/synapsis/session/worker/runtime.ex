@@ -783,7 +783,8 @@ defmodule Synapsis.Session.Worker.Runtime do
 
     Persistence.broadcast(data.session_id, "runtime_permissions", [])
     Persistence.update_session_status(data.session_id, "error")
-    Emitter.emit_session_failed(data.session_id, error_text(reason))
+    message = error_text(reason)
+    Emitter.emit_session_failed(data.session_id, message)
 
     %{
       data
@@ -791,7 +792,7 @@ defmodule Synapsis.Session.Worker.Runtime do
         runtime_task: nil,
         runtime_phase: nil,
         runtime_permissions: [],
-        runtime_history_error: reason
+        runtime_history_error: message
     }
   end
 
@@ -800,6 +801,11 @@ defmodule Synapsis.Session.Worker.Runtime do
 
   defp error_text(%Backplane.AiProtocol.Error{} = reason),
     do: Synapsis.Agent.Nodes.ProviderError.message(reason)
+
+  defp error_text({:runtime_stopped, _exit}), do: "The agent runtime stopped unexpectedly."
+
+  defp error_text({:runtime_task_failed, _exit}),
+    do: "The session runtime task exited unexpectedly."
 
   defp error_text(%{message: message}) when is_binary(message), do: message
   defp error_text(message) when is_binary(message), do: message

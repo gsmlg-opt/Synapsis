@@ -43,6 +43,22 @@ defmodule Synapsis.Session.WorkerRuntimeTest do
     end
   end
 
+  test "runtime monitor failures publish and retain bounded messages" do
+    id = Ecto.UUID.generate()
+    Phoenix.PubSub.subscribe(Synapsis.PubSub, "session:#{id}")
+    exit_reason = {:undef, [{Worker, :handle_call, [%{private: "runtime state"}], []}]}
+
+    for {tag, expected} <- [
+          {:runtime_stopped, "The agent runtime stopped unexpectedly."},
+          {:runtime_task_failed, "The session runtime task exited unexpectedly."}
+        ] do
+      data = Runtime.fail(%Worker{session_id: id}, {tag, exit_reason})
+      assert data.runtime_history_error == expected
+      assert Runtime.error_message(data) == expected
+      assert_receive {"error", %{message: ^expected}}
+    end
+  end
+
   test "a rejected approval operation reports the error and retains its pending interaction" do
     session_id = Ecto.UUID.generate()
     Phoenix.PubSub.subscribe(Synapsis.PubSub, "session:#{session_id}")
