@@ -1,4 +1,5 @@
 Code.require_file("rel/filesystem_runtime.exs", __DIR__)
+Code.require_file("scripts/icons/local_candidate.exs", __DIR__)
 
 defmodule Synapsis.MixProject do
   use Mix.Project
@@ -11,7 +12,7 @@ defmodule Synapsis.MixProject do
       version: @version,
       start_permanent: Mix.env() == :prod,
       listeners: [Phoenix.CodeReloader],
-      deps: deps(),
+      deps: deps() ++ DuskmoonIconsCandidate.deps(),
       aliases: aliases(),
       releases: releases()
     ]
