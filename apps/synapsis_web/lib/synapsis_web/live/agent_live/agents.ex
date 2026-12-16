@@ -1243,8 +1243,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
                   <div class="font-medium">Delete Agent</div>
                   <p class="text-sm mt-1">
                     Permanently remove this agent configuration. Type
-                    <span class="font-mono">{@delete_confirmation}</span>
-                    to confirm.
+                    <span class="font-mono">{@delete_confirmation}</span> to confirm.
                   </p>
                 </div>
 
