@@ -41,7 +41,7 @@ defmodule SynapsisCore.MixProject do
       {:tzdata, "~> 1.2.2"},
       {:file_system, "~> 1.0"},
       {:encoding_rs, "~> 0.5.0"},
-      {:vix, "~> 0.44.1"},
+      {:vix, "~> 0.45.0"},
       {:rasterling, "~> 0.1.0"},
       {:gaoxy_test, "~> 0.16.6", only: :test},
       {:formata, "~> 0.4"},
