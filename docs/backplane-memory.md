@@ -58,10 +58,10 @@ failure, timeout or an uncertain reservation. A reservation is not delivery proo
 Disabled or changed sources prevent dispatch. Capture failure never controls a
 turn's result, and abnormal exits do not invent a normal session-end event.
 
-The upstream start/end idempotency keys currently identify the durable session,
-so this client currently captures only the first start/end pair per durable
-session. Repeated Worker lifecycles need an upstream identity correction before
-each new boot can be captured distinctly. See
-[backplane#176](https://github.com/gsmlg-opt/backplane/issues/176). Real Host Agent
-capture visibility and the cross-agent search/remember round trip remain separate
-acceptance for [Synapsis#25](https://github.com/gsmlg-opt/Synapsis/issues/25).
+Reopening a durable session keeps its session UUID. Each successful Worker boot
+gets a local UUID for its start and end reservations. Repeated callbacks within
+that Worker reuse the same reservation. The local UUID stays out of the hook
+payload. Backplane Host Agent 1.10.83 and later use each start or end event's
+own UUID for idempotency ([backplane#176](https://github.com/gsmlg-opt/backplane/issues/176)).
+To verify delivery, POST the event UUIDs as `{"event_ids": [...]}` to
+`/capture/v1/status` and check each item's `canonical_committed` status.

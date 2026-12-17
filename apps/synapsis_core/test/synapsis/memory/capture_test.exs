@@ -28,7 +28,14 @@ defmodule Synapsis.Memory.CaptureTest do
     }
 
     assert {:ok, _} = Settings.save(config)
-    context = %{session_id: Ecto.UUID.generate(), cwd: root, agent_id: "selected-agent"}
+
+    context = %{
+      session_id: Ecto.UUID.generate(),
+      lifecycle_id: Ecto.UUID.generate(),
+      cwd: root,
+      agent_id: "selected-agent"
+    }
+
     start_supervised!({Capture, name: @server})
 
     on_exit(fn ->
@@ -72,7 +79,7 @@ defmodule Synapsis.Memory.CaptureTest do
             case hook do
               "user-prompt-submit" -> payload["message_id"]
               "post-tool-use" -> payload["tool_call_id"]
-              _ -> "session"
+              _ -> ctx.context.lifecycle_id
             end
 
           suffix =
@@ -90,6 +97,7 @@ defmodule Synapsis.Memory.CaptureTest do
       assert :ok = Capture.emit(ctx.context, hook, payload, @server)
       assert_receive {:captured, ^hook, event, headers}, 2_000
       assert event["schema_version"] == "1.0"
+      refute Map.has_key?(event, "lifecycle_id")
       assert Ecto.UUID.cast(event["event_id"]) == {:ok, event["event_id"]}
       assert event["session_id"] == ctx.context.session_id
       assert event["cwd"] == ctx.context.cwd
@@ -98,7 +106,11 @@ defmodule Synapsis.Memory.CaptureTest do
       assert event["payload"] == payload
       refute Enum.any?(headers, fn {name, _} -> name in ~w(authorization cookie x-api-key) end)
       settle()
+      Capture.emit(ctx.context, hook, payload, @server)
+      settle()
     end
+
+    assert length(Gaoxy.Test.requests(ctx.fixture).entries) == length(hooks)
   end
 
   test "durable reservation prevents duplicate prompt sends across capture-process restart",
@@ -124,7 +136,8 @@ defmodule Synapsis.Memory.CaptureTest do
     assert length(Gaoxy.Test.requests(ctx.fixture).entries) == 1
     stop_supervised!(Capture)
     start_supervised!({Capture, name: @server})
-    Capture.emit(ctx.context, "user-prompt-submit", payload, @server)
+    reopened = %{ctx.context | lifecycle_id: Ecto.UUID.generate()}
+    Capture.emit(reopened, "user-prompt-submit", payload, @server)
     settle()
     assert length(Gaoxy.Test.requests(ctx.fixture).entries) == 1
 

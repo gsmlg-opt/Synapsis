@@ -46,6 +46,7 @@ defmodule Synapsis.Session.Worker do
     :engine_state,
     :engine_ctx,
     :epoch,
+    :memory_lifecycle_id,
     # I/O state
     :stream_ref,
     :project_path,
@@ -318,6 +319,8 @@ defmodule Synapsis.Session.Worker do
             # New monotonic epoch each (re)boot — fences stale task results and
             # satisfies the ADR-006 "bump epoch on rehydrate" rule.
             epoch: new_epoch(),
+            # Unlike the epoch, this survives cancellation until the Worker exits.
+            memory_lifecycle_id: Ecto.UUID.generate(),
             project_path: project_path,
             runtime_roster: RuntimeSession.initial_roster(session.id),
             pending_inputs: PendingInputs.new()

@@ -123,7 +123,7 @@ defmodule Synapsis.Memory.Capture do
   defp deliver({context, hook, payload, deadline}) do
     with {:ok, source} <- Settings.host_source(),
          {:ok, remaining} <- remaining(deadline),
-         suffix = receipt_key(hook, payload),
+         suffix = receipt_key(context, hook, payload),
          :not_found <- Store.value_snapshot(context.session_id, suffix, timeout: remaining),
          envelope = envelope(context, payload),
          {:ok, remaining} <- remaining(deadline),
@@ -156,32 +156,30 @@ defmodule Synapsis.Memory.Capture do
     }
   end
 
-  defp receipt_key(hook, payload) do
+  defp receipt_key(context, hook, payload) do
     logical =
       case hook do
         "user-prompt-submit" -> payload["message_id"]
         "post-tool-use" -> payload["tool_call_id"]
-        # TODO(upstream): gsmlg-opt/backplane#176 — the host currently keys
-        # start/end by durable session, so only the first pair is captured until
-        # distinct Worker lifecycle identities are supported upstream.
-        _ -> "session"
+        # Scope local reservations to one Worker. The host uses the event UUID.
+        _ -> context.lifecycle_id
       end
 
     digest = :crypto.hash(:sha256, hook <> ":" <> logical) |> Base.url_encode64(padding: false)
     "memory_capture_" <> digest
   end
 
-  defp valid?(%{session_id: session, cwd: cwd, agent_id: agent}, hook, payload) do
+  defp valid?(%{session_id: session, cwd: cwd, agent_id: agent} = context, hook, payload) do
     hook in @hooks and is_binary(session) and Ecto.UUID.cast(session) == {:ok, session} and
       is_binary(cwd) and Path.type(cwd) == :absolute and byte_size(cwd) <= 4096 and
       is_binary(agent) and byte_size(agent) in 1..512 and
       is_map(payload) and :erlang.external_size(payload) <= @bytes and
       case hook do
         "session-start" ->
-          payload == %{}
+          valid_lifecycle?(context) and payload == %{}
 
         "session-end" ->
-          is_binary(payload["reason"])
+          valid_lifecycle?(context) and is_binary(payload["reason"])
 
         "user-prompt-submit" ->
           is_binary(payload["message_id"]) and is_binary(payload["content"])
@@ -193,6 +191,11 @@ defmodule Synapsis.Memory.Capture do
   end
 
   defp valid?(_, _, _), do: false
+
+  defp valid_lifecycle?(%{lifecycle_id: id}) when is_binary(id),
+    do: Ecto.UUID.cast(id) == {:ok, id}
+
+  defp valid_lifecycle?(_), do: false
 
   defp remaining(deadline) do
     case deadline - System.monotonic_time(:millisecond) do

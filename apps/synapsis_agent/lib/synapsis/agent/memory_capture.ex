@@ -69,6 +69,7 @@ defmodule Synapsis.Agent.MemoryCapture do
     Capture.emit(
       %{
         session_id: Map.get(data, :session_id),
+        lifecycle_id: Map.get(data, :memory_lifecycle_id),
         cwd: Map.get(data, :project_path),
         agent_id: Map.get(agent, :id) || Map.get(session, :agent)
       },

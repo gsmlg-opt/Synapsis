@@ -101,6 +101,44 @@ defmodule Synapsis.Session.MemoryCaptureFunctionalTest do
     assert ended["payload"]["reason"] in ["normal", "shutdown"]
   end
 
+  test "reopening a durable session emits a fresh start and end for each Worker", %{
+    tmp_dir: root,
+    fixture: fixture
+  } do
+    test = self()
+
+    for hook <- ~w(session-start session-end) do
+      Gaoxy.Test.stub(fixture, "POST", "/capture/v1/hooks/synapsis/" <> hook, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        event = Formata.JSON.decode!(body)
+        send(test, {:capture, hook, event})
+        Plug.Conn.resp(conn, 202, Formata.JSON.encode!(%{ok: true, event_id: event["event_id"]}))
+      end)
+    end
+
+    h = SessionHarness.setup_session!(tmp_dir: root, install_provider?: false)
+    on_exit(fn -> SessionHarness.cleanup!(h) end)
+    id = h.session.id
+
+    events =
+      for _ <- 1..2, reduce: [] do
+        ids ->
+          SessionHarness.ensure_running!(id)
+
+          assert_receive {:capture, "session-start", %{"session_id" => ^id, "event_id" => start}},
+                         3_000
+
+          assert :ok = DynamicSupervisor.stop_session(id)
+
+          assert_receive {:capture, "session-end", %{"session_id" => ^id, "event_id" => ended}},
+                         3_000
+
+          [start, ended | ids]
+      end
+
+    assert length(Enum.uniq(events)) == 4
+  end
+
   test "a stalled capture host cannot block a real Worker turn", %{
     tmp_dir: root,
     fixture: fixture

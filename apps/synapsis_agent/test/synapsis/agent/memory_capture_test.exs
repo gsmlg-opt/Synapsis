@@ -25,6 +25,7 @@ defmodule Synapsis.Agent.MemoryCaptureTest do
 
     data = %{
       session_id: session_id,
+      memory_lifecycle_id: Ecto.UUID.generate(),
       project_path: root,
       agent: %{id: "selected-agent"},
       session: %{agent: "main"}
