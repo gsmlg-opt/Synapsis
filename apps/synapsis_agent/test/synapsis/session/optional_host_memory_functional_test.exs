@@ -145,7 +145,7 @@ defmodule Synapsis.Session.OptionalHostMemoryFunctionalTest do
           tool_call(conn, %{})
 
         result ->
-          assert result["content"] =~ "temporarily unavailable"
+          assert result["output"] == "Shared memory is temporarily unavailable"
           send(test, :availability_error_delivered)
           text(conn, "I can continue without shared memory")
       end

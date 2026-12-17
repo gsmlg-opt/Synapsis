@@ -8,8 +8,12 @@ provenance rather than isolating its reads.
 
 Select the required native tools on an Agent: `memory::search`, `memory::get`,
 `memory::recent`, `memory::remember`, and `memory::forget`. Synapsis obtains their
-schemas from that Host Agent's MCP `tools/list` response and sends each invocation
-to the matching `/memory/<agent_id>/call/<method>` route. Remember calls include
+schemas from that Host Agent's MCP `tools/list` response. It accepts both native
+names such as `memory::search` and the Host Agent's compatibility spelling
+`memory__search`. Duplicate entries for one method make discovery fail. Saved
+selections use native names, and the text provider sees the compatible spelling.
+Synapsis sends each invocation to the matching
+`/memory/<agent_id>/call/<method>` route. Remember calls include
 the current durable Synapsis session ID. Read and write grants remain distinct,
 and disabling or changing the configured source prevents an issued tool from
 using the previous source.

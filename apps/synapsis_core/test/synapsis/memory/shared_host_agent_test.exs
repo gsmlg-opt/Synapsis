@@ -164,19 +164,52 @@ defmodule Synapsis.Memory.SharedHostAgentTest do
              HostAgent.call(ctx.source, "memory::search", %{"query" => "q"})
   end
 
+  test "the host compatibility catalog preserves schemas under native names", ctx do
+    native =
+      for name <- HostAgent.tools() do
+        %{
+          "name" => name,
+          "description" => "Host description for " <> name,
+          "inputSchema" => %{"type" => "object", "title" => name}
+        }
+      end
+
+    aliases =
+      Enum.map(native, &Map.update!(&1, "name", fn name -> String.replace(name, "::", "__") end))
+
+    unrelated = [%{"name" => "host_agent__list_plugins"}, %{"name" => "memory__recall"}]
+
+    expect_catalog(ctx, aliases ++ unrelated)
+    assert {:ok, ^native} = HostAgent.catalog(ctx.source)
+  end
+
+  test "rejects a catalog containing both spellings of a memory tool", ctx do
+    tools =
+      for name <- ["memory__search" | HostAgent.tools()] do
+        %{"name" => name, "description" => name, "inputSchema" => %{"type" => "object"}}
+      end
+
+    expect_catalog(ctx, tools)
+    assert {:error, :malformed_result} = HostAgent.catalog(ctx.source)
+  end
+
   test "MCP result correlation and complete five-tool inventory are required", ctx do
+    expect_catalog(ctx, [])
+    assert {:error, :malformed_result} = HostAgent.catalog(ctx.source)
+  end
+
+  defp expect_catalog(ctx, tools) do
     Gaoxy.Test.expect_once(ctx.server, "POST", "/memory/synapsis/mcp", fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       request = Formata.JSON.decode!(body)
+      assert request["method"] == "tools/list"
 
       Plug.Conn.resp(
         conn,
         200,
-        Formata.JSON.encode!(%{jsonrpc: "2.0", id: request["id"], result: %{tools: []}})
+        Formata.JSON.encode!(%{jsonrpc: "2.0", id: request["id"], result: %{tools: tools}})
       )
     end)
-
-    assert {:error, :malformed_result} = HostAgent.catalog(ctx.source)
   end
 
   test "MCP results must correlate with the actual request ID", ctx do

@@ -101,6 +101,7 @@ defmodule Synapsis.Memory.HostAgent do
   end
 
   @tools ~w(memory::search memory::get memory::recent memory::remember memory::forget)
+  @compatible_names Map.new(@tools, &{String.replace(&1, "::", "__"), &1})
 
   @doc "Search shared memory and retain the Host Agent's actual provenance/offline state."
   def search(source, query, opts \\ []) do
@@ -144,7 +145,7 @@ defmodule Synapsis.Memory.HostAgent do
   def catalog(source, opts \\ []) do
     with {:ok, %{"tools" => tools}} when is_list(tools) <-
            mcp(source, "tools/list", %{}, opts),
-         selected = Enum.filter(tools, &is_map/1) |> Enum.filter(&(&1["name"] in @tools)),
+         selected = memory_tools(tools),
          true <- Enum.sort(Enum.map(selected, & &1["name"])) == Enum.sort(@tools),
          true <-
            Enum.all?(selected, &(is_map(&1["inputSchema"]) and is_binary(&1["description"]))) do
@@ -153,6 +154,15 @@ defmodule Synapsis.Memory.HostAgent do
       {:error, _} = error -> error
       _ -> {:error, :malformed_result}
     end
+  end
+
+  # The host can advertise the whole MCP catalog with provider-safe names.
+  # Normalize only the five known aliases, retaining the host's exact schemas.
+  defp memory_tools(tools) do
+    for %{"name" => name} = tool <- tools,
+        native = Map.get(@compatible_names, name, name),
+        native in @tools,
+        do: %{tool | "name" => native}
   end
 
   @doc "Get resident instructions from the actual MCP initialize result."

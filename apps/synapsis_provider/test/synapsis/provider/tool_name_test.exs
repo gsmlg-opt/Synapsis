@@ -3,6 +3,20 @@ defmodule Synapsis.Provider.ToolNameTest do
 
   alias Synapsis.Provider.ToolName
 
+  test "shared memory names match Host Agent instructions without colliding with literal names" do
+    for method <- ~w(search get recent remember forget) do
+      native = "memory::" <> method
+      wire = "memory__" <> method
+      assert ToolName.encode(native) == wire
+      assert ToolName.decode(wire) == native
+      assert ToolName.decode("syn_" <> Base.url_encode64(native, padding: false)) == native
+      refute ToolName.encode(wire) == wire
+      assert ToolName.decode(ToolName.encode(wire)) == wire
+    end
+
+    assert ToolName.decode("memory__other") == "memory__other"
+  end
+
   test "skill names have readable wire names distinct from matching literal tools" do
     for suffix <- ~w(skill skill_workshop skills_create skills_read skills_search) do
       native = "synapsis::" <> suffix

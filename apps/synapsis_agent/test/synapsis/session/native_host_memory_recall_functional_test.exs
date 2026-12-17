@@ -430,6 +430,7 @@ defmodule Synapsis.Session.NativeHostMemoryRecallFunctionalTest do
           %{
             "type" => "function",
             "name" => ToolName.encode(@name),
+            "strict" => false,
             "description" => @description,
             "parameters" => @schema
           }

@@ -7,10 +7,12 @@ defmodule Synapsis.Provider.ToolName do
   @hash_prefix "synh_"
   @aliases_key :__synapsis_tool_name_aliases__
   @skill_tools ~w(skill skill_workshop skills_create skills_read skills_search)
+  @memory_tools ~w(search get recent remember forget)
   @max_length 64
   @openai_safe ~r/^[A-Za-z0-9_-]+$/
 
   def encode("synapsis::" <> skill) when skill in @skill_tools, do: "synapsis__" <> skill
+  def encode("memory::" <> tool) when tool in @memory_tools, do: "memory__" <> tool
 
   def encode(name) when is_binary(name) do
     if passthrough?(name) do
@@ -112,6 +114,7 @@ defmodule Synapsis.Provider.ToolName do
   end
 
   def decode("synapsis__" <> skill) when skill in @skill_tools, do: "synapsis::" <> skill
+  def decode("memory__" <> tool) when tool in @memory_tools, do: "memory::" <> tool
 
   def decode(@prefix <> encoded = name) do
     case Base.url_decode64(encoded, padding: false) do
@@ -167,6 +170,7 @@ defmodule Synapsis.Provider.ToolName do
   def openai_safe?(_name), do: false
 
   defp passthrough?("synapsis__" <> skill) when skill in @skill_tools, do: false
+  defp passthrough?("memory__" <> tool) when tool in @memory_tools, do: false
 
   defp passthrough?(name) do
     openai_safe?(name) and not String.starts_with?(name, [@prefix, @hash_prefix])
