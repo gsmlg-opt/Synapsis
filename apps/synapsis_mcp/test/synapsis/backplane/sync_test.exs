@@ -2,7 +2,7 @@ defmodule Synapsis.Backplane.SyncTest do
   use ExUnit.Case, async: false
 
   alias Synapsis.Backplane.{Client, Connection, Snapshot, Sync}
-  alias Synapsis.{Config.Store, MCPConfigs, Providers, Skills}
+  alias Synapsis.{MCPConfigs, Providers, Skills}
 
   defmodule MockClient do
     @behaviour Synapsis.Backplane.Client
@@ -189,19 +189,12 @@ defmodule Synapsis.Backplane.SyncTest do
   end
 
   setup do
-    for type <- [:backplane, :provider, :skill, :mcp] do
-      path =
-        if type == :backplane,
-          do: Path.join(Store.config_dir(), "backplanes.toml"),
-          else: Store.file_path(type)
+    clear_sync_stores()
+    on_exit(&clear_sync_stores/0)
+  end
 
-      File.rm(path)
-
-      table = :"synapsis_config_#{type}"
-      if :ets.info(table) != :undefined, do: :ets.delete_all_objects(table)
-    end
-
-    :ok
+  defp clear_sync_stores do
+    Enum.each([:backplane, :provider, :skill, :mcp], &Synapsis.DataCase.clear_config_store/1)
   end
 
   test "imports a normalized snapshot with durable source identity markers" do
