@@ -236,6 +236,13 @@ defmodule Synapsis.Session.WorkerSubagentsTest do
 
     install_provider(harness, fn conn, request ->
       if List.last(request["input"]) |> user_text() == "cancel this" do
+        # The worker may close the socket as soon as the test receives :provider_waiting.
+        conn =
+          conn
+          |> Gaoxy.HTTP.put_stream_timeout(6_000)
+          |> Plug.Conn.put_resp_content_type("text/event-stream")
+          |> Plug.Conn.send_chunked(200)
+
         send(owner, {:provider_waiting, self()})
 
         case AbortableHTTP.await(conn, :release, 5_000, owner) do
