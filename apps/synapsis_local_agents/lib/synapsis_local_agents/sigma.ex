@@ -12,10 +12,9 @@ defmodule SynapsisLocalAgents.Sigma do
   requests run in the caller against the client pid. New threads are created
   in the configured `repository`.
 
-  The client neither reports a closed connection nor keeps an idle one alive
-  (Sigma closes it after 60 s without traffic), so a lost connection is found
-  by the next request: the adapter then reconnects, re-initializes and resumes
-  the threads it follows, and a request that was never sent is retried once.
+  The client keeps idle connections alive and reports transport disconnects.
+  The adapter reconnects, re-initializes and resumes followed threads and their
+  observed active streams. A request that was never sent is retried once.
   If Sigma cannot be reached the adapter stops and the Runner reports a crash.
   """
   @behaviour SynapsisLocalAgents.Adapter
@@ -32,8 +31,6 @@ defmodule SynapsisLocalAgents.Sigma do
   @connect_timeout 5_000
   @request_timeout 30_000
   @thread_limit 50
-  # Request outcomes that mean the connection is gone.
-  @lost ~w(disconnected ambiguous_disconnect not_initialized stale_connection)
   @reconnect_timeout 2 * @connect_timeout + 5_000
 
   # ── Adapter API ───────────────────────────────────────────────────────────
@@ -55,8 +52,6 @@ defmodule SynapsisLocalAgents.Sigma do
            request(pid, "thread/start", %{"metadata" => %{"repository" => config.repository}},
              mutating: true
            ) do
-      GenServer.cast(pid, {:follow, thread_id})
-
       case LocalAgentThreads.record(config.id, thread_id) do
         :ok ->
           :ok
@@ -82,7 +77,6 @@ defmodule SynapsisLocalAgents.Sigma do
   def resume_thread(pid, thread_id) do
     with {:ok, result} <-
            request(pid, "thread/resume", %{"thread_id" => thread_id}, mutating: true) do
-      GenServer.cast(pid, {:follow, thread_id})
       {:ok, %{id: result["thread_id"] || thread_id}}
     end
   end
@@ -112,27 +106,45 @@ defmodule SynapsisLocalAgents.Sigma do
 
   defp conn(pid), do: GenServer.call(pid, :conn, @connect_timeout)
 
+  defp request_conn(pid, "turn/start", %{"thread_id" => thread_id}),
+    do: GenServer.call(pid, {:start_conn, thread_id}, @reconnect_timeout + @request_timeout)
+
+  defp request_conn(pid, _method, _params), do: conn(pid)
+
   defp request(pid, method, params, opts \\ []) do
-    with {:ok, conn} <- conn(pid), do: send_request(pid, conn, method, params, opts, 1)
+    with {:ok, conn} <- request_conn(pid, method, params),
+         do: send_request(pid, conn, method, params, request_opts(opts), 1)
   catch
     :exit, reason -> {:error, {:sigma_unavailable, short(reason)}}
   end
 
-  # WORKAROUND(upstream): gsmlg-opt/Samgita#4 — reconnect when the client
-  # reports the loss through a request; drop once it notifies and keeps alive.
   defp send_request(pid, conn, method, params, opts, retries) do
-    case Client.request(conn.client, method, params, request_opts(opts)) do
+    case Client.request(conn.client, method, params, opts) do
+      {:ok, %{"turn_id" => turn_id}} = reply when method == "turn/start" ->
+        GenServer.cast(pid, {:follow, conn.generation, params["thread_id"], turn_id})
+        reply
+
+      {:ok, result} = reply when method in ["thread/start", "thread/resume"] ->
+        thread_id = params["thread_id"] || result["thread_id"]
+        GenServer.cast(pid, {:follow, conn.generation, thread_id, nil})
+        reply
+
       {:ok, result} ->
         {:ok, result}
 
-      # Refused before sending: reconnect and send it once more.
-      {:error, %Error{code: "not_initialized"}} when retries > 0 ->
-        with {:ok, conn} <-
-               GenServer.call(pid, {:reconnect, conn.generation}, @reconnect_timeout),
-             do: send_request(pid, conn, method, params, opts, retries - 1)
+      # A local refusal racing the transport notification may use the
+      # replacement connection once. A host error on a live connection must
+      # not close it (closing it would itself cause another notification).
+      {:error, %Error{code: "not_initialized"} = error} when retries > 0 ->
+        case request_conn(pid, method, params) do
+          {:ok, next} when next.generation > conn.generation ->
+            send_request(pid, next, method, params, opts, retries - 1)
 
-      {:error, %Error{code: code} = error} ->
-        if code in @lost, do: send(pid, {:connection_lost, conn.generation})
+          _ ->
+            {:error, error_of(error)}
+        end
+
+      {:error, %Error{} = error} ->
         {:error, error_of(error)}
     end
   end
@@ -152,7 +164,21 @@ defmodule SynapsisLocalAgents.Sigma do
   @impl GenServer
   def init({config, owner}) do
     Process.flag(:trap_exit, true)
-    state = %{config: config, owner: owner, client: nil, generation: 0, followed: MapSet.new()}
+
+    state = %{
+      config: config,
+      owner: owner,
+      client: nil,
+      generation: 0,
+      followed: MapSet.new(),
+      late_follows: MapSet.new(),
+      pending_starts: [],
+      resume_failed: MapSet.new(),
+      active_turns: %{},
+      last_completed: %{},
+      recovery: nil
+    }
+
     {:ok, state, {:continue, :connect}}
   end
 
@@ -195,16 +221,20 @@ defmodule SynapsisLocalAgents.Sigma do
 
   def handle_call(:conn, _from, state), do: {:reply, {:ok, conn_of(state)}, state}
 
-  # Only the first caller that saw the lost connection reconnects; the others
-  # get the connection that replaced it.
-  def handle_call({:reconnect, generation}, _from, %{generation: generation} = state) do
-    case reconnect(state) do
-      {:ok, state} -> {:reply, {:ok, conn_of(state)}, state}
-      {:error, reason} -> {:stop, {:sigma_disconnected, reason}, {:error, :disconnected}, state}
+  # Starting a turn before its subscription is back can lose the entire reply
+  # of a short turn. Hold only the caller's reference, never dispatch for it.
+  def handle_call({:start_conn, thread_id}, from, state) do
+    cond do
+      state.recovery && MapSet.member?(state.followed, thread_id) ->
+        {:noreply, %{state | pending_starts: [{thread_id, from} | state.pending_starts]}}
+
+      MapSet.member?(state.resume_failed, thread_id) ->
+        {:reply, {:error, :thread_resume_required}, state}
+
+      true ->
+        handle_call(:conn, from, state)
     end
   end
-
-  def handle_call({:reconnect, _stale}, _from, state), do: {:reply, {:ok, conn_of(state)}, state}
 
   def handle_call(:stop, _from, state) do
     close(state.client)
@@ -212,21 +242,48 @@ defmodule SynapsisLocalAgents.Sigma do
   end
 
   @impl GenServer
-  def handle_cast({:follow, thread_id}, state),
-    do: {:noreply, %{state | followed: MapSet.put(state.followed, thread_id)}}
+  def handle_cast({:follow, generation, thread_id, turn_id}, state) do
+    new_thread = not MapSet.member?(state.followed, thread_id)
+
+    new_turn =
+      is_binary(turn_id) and state.last_completed[thread_id] != turn_id and
+        not Map.has_key?(state.active_turns, thread_id)
+
+    state = %{state | followed: MapSet.put(state.followed, thread_id)}
+    state = if new_turn, do: put_in(state.active_turns[thread_id], turn_id), else: state
+
+    cond do
+      # The caller may process an acknowledgement only after reconnect took its
+      # snapshot. Recover the missing subscription without repeating the start.
+      generation < state.generation and (new_thread or new_turn) ->
+        state = %{state | late_follows: MapSet.put(state.late_follows, thread_id)}
+        {:noreply, if(state.recovery, do: state, else: recover(state, state.late_follows))}
+
+      generation == state.generation and is_nil(turn_id) ->
+        {:noreply, %{state | resume_failed: MapSet.delete(state.resume_failed, thread_id)}}
+
+      true ->
+        {:noreply, state}
+    end
+  end
 
   @impl GenServer
   def handle_info({:samgita_protocol, client, effect}, %{client: client} = state),
     do: handle_effect(effect, state)
 
-  def handle_info({:connection_lost, generation}, %{generation: generation} = state) do
-    case reconnect(state) do
-      {:ok, state} -> {:noreply, state}
-      {:error, reason} -> {:stop, {:sigma_disconnected, reason}, state}
-    end
+  def handle_info({ref, {:resumed, failures}}, %{recovery: {%Task{ref: ref}, _}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, finish_recovery(state, failures)}
   end
 
-  def handle_info({:connection_lost, _stale}, state), do: {:noreply, state}
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{recovery: {%Task{ref: ref}, threads}} = state
+      ) do
+    Logger.warning("sigma_recovery_failed", agent_id: state.config.id, reason: short(reason))
+    failures = for thread <- threads, do: {thread, state.active_turns[thread], "recovery_failed"}
+    {:noreply, finish_recovery(state, failures)}
+  end
 
   def handle_info({:DOWN, _ref, :process, client, reason}, %{client: client} = state),
     do: {:stop, {:sigma_disconnected, short(reason)}, %{state | client: nil}}
@@ -234,18 +291,58 @@ defmodule SynapsisLocalAgents.Sigma do
   def handle_info({:EXIT, owner, reason}, %{owner: owner} = state), do: {:stop, reason, state}
   def handle_info(_message, state), do: {:noreply, state}
 
+  defp finish_recovery(state, failures) do
+    # A late completion can settle a turn while its replay request is in flight.
+    failures =
+      Enum.reject(failures, fn {thread_id, turn_id, _} ->
+        is_binary(turn_id) and state.last_completed[thread_id] == turn_id
+      end)
+
+    for {thread_id, turn_id, code} <- failures,
+        is_binary(turn_id) and state.active_turns[thread_id] == turn_id do
+      notify(state, %Event{
+        type: :turn_recovery_required,
+        thread_id: thread_id,
+        turn_id: turn_id,
+        data: %{reason: code}
+      })
+    end
+
+    failed = MapSet.union(state.resume_failed, MapSet.new(failures, &elem(&1, 0)))
+    state = %{state | recovery: nil, resume_failed: failed}
+
+    if MapSet.size(state.late_follows) > 0 do
+      recover(state, state.late_follows)
+    else
+      for {thread_id, from} <- Enum.reverse(state.pending_starts) do
+        reply =
+          if MapSet.member?(failed, thread_id),
+            do: {:error, :thread_resume_required},
+            else: {:ok, conn_of(state)}
+
+        GenServer.reply(from, reply)
+      end
+
+      %{state | pending_starts: []}
+    end
+  end
+
   @impl GenServer
-  def terminate(_reason, state), do: close(state.client)
+  def terminate(_reason, state) do
+    stop_recovery(state.recovery)
+    close(state.client)
+  end
 
   defp conn_of(state),
     do: %{client: state.client, config: state.config, generation: state.generation}
 
   defp reconnect(state) do
+    stop_recovery(state.recovery)
+
     with :ok <- Client.reconnect(state.client),
          {:ok, _} <- initialize(state.client) do
       Logger.info("sigma_reconnected", agent_id: state.config.id)
-      resume_followed(state.client, state.followed)
-      {:ok, %{state | generation: state.generation + 1}}
+      {:ok, recover(%{state | generation: state.generation + 1}, state.followed)}
     else
       {:error, %Error{code: code}} -> {:error, code}
       {:error, reason} -> {:error, reason}
@@ -257,21 +354,76 @@ defmodule SynapsisLocalAgents.Sigma do
   # A new connection follows nothing: resume the followed threads so their
   # notifications (and an active turn's backlog) reach it. Runs outside this
   # process, which must keep draining those notifications meanwhile.
-  defp resume_followed(client, followed) do
-    Task.Supervisor.start_child(SynapsisLocalAgents.TaskSupervisor, fn ->
-      for thread_id <- followed do
-        case Client.request(
-               client,
-               "thread/resume",
-               %{"thread_id" => thread_id},
-               request_opts(mutating: true)
-             ) do
-          {:ok, _} -> :ok
-          {:error, %Error{code: code}} -> Logger.warning("sigma_resume_failed", code: code)
-        end
-      end
-    end)
+  defp recover(state, followed) do
+    state = %{
+      state
+      | late_follows: MapSet.new(),
+        resume_failed: MapSet.difference(state.resume_failed, followed)
+    }
+
+    if MapSet.size(followed) == 0 do
+      %{state | recovery: nil}
+    else
+      %{client: client, active_turns: active_turns} = state
+
+      task =
+        Task.Supervisor.async_nolink(SynapsisLocalAgents.TaskSupervisor, fn ->
+          deadline = System.monotonic_time(:millisecond) + @request_timeout
+
+          # Give active turns the first chance to resume within the shared budget.
+          threads = Enum.sort_by(followed, &is_nil(active_turns[&1]))
+
+          failures =
+            Enum.reduce(threads, [], fn thread_id, failures ->
+              with {:ok, _} <-
+                     recover_request(
+                       client,
+                       "thread/resume",
+                       %{"thread_id" => thread_id},
+                       deadline
+                     ),
+                   :ok <- resume_turn(client, active_turns[thread_id], deadline) do
+                failures
+              else
+                {:error, %Error{code: code}} ->
+                  Logger.warning("sigma_resume_failed", code: code)
+                  [{thread_id, active_turns[thread_id], code} | failures]
+              end
+            end)
+
+          {:resumed, failures}
+        end)
+
+      %{state | recovery: {task, followed}}
+    end
   end
+
+  defp resume_turn(_client, nil, _deadline), do: :ok
+
+  defp resume_turn(client, turn_id, deadline) do
+    params = %{"stream_id" => turn_id, "cursor" => Client.replay_cursor(client, turn_id)}
+
+    case recover_request(client, "stream/resume", params, deadline) do
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp recover_request(client, method, params, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining > 0 do
+      opts =
+        Keyword.put(request_opts(mutating: method == "thread/resume"), :timeout_ms, remaining)
+
+      Client.request(client, method, params, opts)
+    else
+      {:error, Error.new("timeout")}
+    end
+  end
+
+  defp stop_recovery(nil), do: :ok
+  defp stop_recovery({task, _}), do: Task.shutdown(task, :brutal_kill)
 
   defp close(nil), do: :ok
 
@@ -284,13 +436,25 @@ defmodule SynapsisLocalAgents.Sigma do
   # ── Events ────────────────────────────────────────────────────────────────
 
   defp handle_effect({:notification, %{"method" => method, "params" => params} = message}, state) do
-    case notification(method, params) do
-      nil -> :ok
-      event -> notify(state, event)
-    end
+    state =
+      case notification(method, params) do
+        nil ->
+          state
+
+        event ->
+          notify(state, event)
+          remember_turn(state, event)
+      end
 
     ack(state.client, message)
     {:noreply, state}
+  end
+
+  defp handle_effect(:disconnected, state) do
+    case reconnect(state) do
+      {:ok, state} -> {:noreply, state}
+      {:error, reason} -> {:stop, {:sigma_disconnected, reason}, %{state | recovery: nil}}
+    end
   end
 
   # Host-initiated requests (approvals) are outside the negotiated groups.
@@ -305,6 +469,24 @@ defmodule SynapsisLocalAgents.Sigma do
     do: {:stop, {:sigma_disconnected, code}, state}
 
   defp handle_effect(_effect, state), do: {:noreply, state}
+
+  defp remember_turn(state, %Event{type: :turn_completed, thread_id: thread_id, turn_id: turn_id}) do
+    state = %{state | last_completed: Map.put(state.last_completed, thread_id, turn_id)}
+
+    if state.active_turns[thread_id] == turn_id,
+      do: %{
+        state
+        | active_turns: Map.delete(state.active_turns, thread_id),
+          resume_failed: MapSet.delete(state.resume_failed, thread_id)
+      },
+      else: state
+  end
+
+  defp remember_turn(state, %Event{thread_id: thread_id, turn_id: turn_id})
+       when is_binary(thread_id) and is_binary(turn_id),
+       do: %{state | active_turns: Map.put(state.active_turns, thread_id, turn_id)}
+
+  defp remember_turn(state, _event), do: state
 
   # Processed: a later stream/resume would start after this cursor.
   defp ack(client, %{"stream_id" => stream, "cursor" => cursor}),

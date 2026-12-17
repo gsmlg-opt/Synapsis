@@ -166,6 +166,80 @@ defmodule SynapsisWeb.LocalAgentLiveTest do
     assert has_element?(view, "[data-role=turn-error]", "Missing BP_TOKEN")
   end
 
+  test "a recovery gap is visible without ending the turn or superseding a later result", %{
+    conn: conn,
+    id: id
+  } do
+    :ok = SynapsisLocalAgents.start(id)
+    {:ok, view, _html} = live(conn, ~p"/local-agents/#{id}/threads/th-1")
+    render_async(view)
+    emit(id, type: :turn_started, thread_id: "th-1", turn_id: "tu-2")
+
+    gap = [
+      type: :turn_recovery_required,
+      thread_id: "th-1",
+      turn_id: "tu-2",
+      data: %{reason: "replay_gap"}
+    ]
+
+    emit(id, gap)
+    assert has_element?(view, "[data-role=turn-status]", "unknown")
+    assert has_element?(view, "[data-role=turn-error]", "Reopen this thread")
+    assert has_element?(view, "[phx-click='interrupt_turn']")
+    assert has_element?(view, "fieldset[disabled] [data-form-id='local-agent-message-form']")
+    react_form_submit(view, "local-agent-message-form", %{"text" => "do not resend"})
+    render_async(view)
+    refute_receive {:fake_adapter_call, :start_turn, _}, 100
+    refute has_element?(view, "[data-role=agent-stream]", "do not resend")
+    assert has_element?(view, "[data-role=turn-status]", "unknown")
+
+    emit(id,
+      type: :turn_completed,
+      thread_id: "th-1",
+      turn_id: "tu-2",
+      data: %{status: "completed"}
+    )
+
+    emit(id, gap)
+    assert has_element?(view, "[data-role=turn-status]", "completed")
+    refute has_element?(view, "fieldset[disabled] [data-form-id='local-agent-message-form']")
+    refute has_element?(view, "[data-role=turn-error]")
+    refute has_element?(view, "[phx-click='interrupt_turn']")
+  end
+
+  test "a delayed start acknowledgement cannot reopen a completed turn", %{conn: conn, id: id} do
+    :ok = SynapsisLocalAgents.start(id)
+    {:ok, view, _html} = live(conn, ~p"/local-agents/#{id}/threads/th-1")
+    render_async(view)
+    adapter = SynapsisLocalAgents.Runner.adapter(id)
+    :ok = :sys.suspend(adapter)
+
+    try do
+      react_form_submit(view, "local-agent-message-form", %{"text" => "short reply"})
+
+      send(
+        view.pid,
+        {:local_agent_event,
+         %Event{
+           agent_id: id,
+           type: :turn_completed,
+           thread_id: "th-1",
+           turn_id: "tu-2",
+           data: %{status: "completed"}
+         }}
+      )
+
+      assert has_element?(view, "[data-role=turn-status]", "completed")
+    after
+      :ok = :sys.resume(adapter)
+    end
+
+    render_async(view)
+    assert_receive {:fake_adapter_call, :start_turn, ["th-1", "short reply"]}
+    assert has_element?(view, "[data-role=turn-status]", "completed")
+    refute has_element?(view, "[phx-click='interrupt_turn']")
+  end
+
   test "a crash is shown and the agent can be stopped", %{conn: conn, id: id} do
     :ok = SynapsisLocalAgents.start(id)
     {:ok, view, _html} = live(conn, ~p"/local-agents")

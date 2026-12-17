@@ -58,7 +58,13 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
 
         thread_id ->
           socket
-          |> assign(messages: [], streaming: %{}, current_turn: nil, turn_status: nil)
+          |> assign(
+            messages: [],
+            streaming: %{},
+            current_turn: nil,
+            turn_status: nil,
+            turn_error: nil
+          )
           |> start_async(:thread, fn -> open_thread(agent_id, thread_id) end)
 
         true ->
@@ -120,7 +126,7 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
     text = String.trim(text || "")
     %{agent_id: agent_id, thread_id: thread_id} = socket.assigns
 
-    if text == "" or is_nil(thread_id) do
+    if text == "" or is_nil(thread_id) or socket.assigns.turn_status == "unknown" do
       {:noreply, socket}
     else
       {:noreply,
@@ -130,7 +136,7 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
          :messages,
          &(&1 ++ [%{id: "local-#{System.unique_integer([:positive])}", role: :user, text: text}])
        )
-       |> assign(turn_status: nil)
+       |> assign(turn_status: nil, turn_error: nil)
        |> start_async(:turn, fn -> SynapsisLocalAgents.start_turn(agent_id, thread_id, text) end)}
     end
   end
@@ -171,7 +177,10 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
   end
 
   def handle_async(:turn, {:ok, {:ok, %{turn_id: turn_id}}}, socket) do
-    {:noreply, assign(socket, current_turn: socket.assigns.current_turn || turn_id)}
+    # A short turn may already have finished via the event subscription.
+    if is_nil(socket.assigns.turn_status),
+      do: {:noreply, assign(socket, current_turn: turn_id)},
+      else: {:noreply, socket}
   end
 
   def handle_async(:interrupt, {:ok, :ok}, socket), do: {:noreply, socket}
@@ -202,6 +211,18 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
 
   defp apply_event(socket, %Event{type: :turn_started, turn_id: turn_id}),
     do: assign(socket, current_turn: turn_id, turn_status: "running", turn_error: nil)
+
+  defp apply_event(socket, %Event{type: :turn_recovery_required, turn_id: turn_id})
+       when is_binary(turn_id) and
+              (turn_id == socket.assigns.current_turn or
+                 (is_nil(socket.assigns.current_turn) and is_nil(socket.assigns.turn_status))) do
+    assign(socket,
+      current_turn: turn_id,
+      turn_status: "unknown",
+      turn_error:
+        "Some updates could not be recovered. Reopen this thread to check the result before retrying."
+    )
+  end
 
   defp apply_event(socket, %Event{type: :item_delta, item_id: item_id, data: %{delta: delta}}) do
     streaming =
@@ -256,7 +277,13 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
       # shown from before a crash is gone, so reload the thread from scratch.
       running? and not was_running? and thread_id ->
         socket
-        |> assign(messages: [], streaming: %{}, current_turn: nil, turn_status: nil)
+        |> assign(
+          messages: [],
+          streaming: %{},
+          current_turn: nil,
+          turn_status: nil,
+          turn_error: nil
+        )
         |> start_async(:thread, fn -> open_thread(id, thread_id) end)
 
       running? and threads == [] and is_nil(thread_id) ->
@@ -530,26 +557,29 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
               </div>
             </div>
 
-            <.react_form
-              for={%{}}
-              id="local-agent-message-form"
-              values={%{"text" => ""}}
-              draft={react_form_draft(assigns, "local-agent-message-form")}
-              phx-submit="send_message"
-              class="space-y-2"
-            >
-              <.dm_textarea
-                id="local-agent-message"
-                name="text"
-                value=""
-                rows={3}
-                label="Message"
-                resize="vertical"
-              />
-              <:actions>
-                <.dm_btn type="submit" native_submit variant="primary" size="sm">Send</.dm_btn>
-              </:actions>
-            </.react_form>
+            <%!-- The form owns its controls. Disable them outside its mount to retain the draft. --%>
+            <fieldset disabled={@turn_status == "unknown"} class="min-w-0">
+              <.react_form
+                for={%{}}
+                id="local-agent-message-form"
+                values={%{"text" => ""}}
+                draft={react_form_draft(assigns, "local-agent-message-form")}
+                phx-submit="send_message"
+                class="space-y-2"
+              >
+                <.dm_textarea
+                  id="local-agent-message"
+                  name="text"
+                  value=""
+                  rows={3}
+                  label="Message"
+                  resize="vertical"
+                />
+                <:actions>
+                  <.dm_btn type="submit" native_submit variant="primary" size="sm">Send</.dm_btn>
+                </:actions>
+              </.react_form>
+            </fieldset>
           </div>
         </div>
       </div>
