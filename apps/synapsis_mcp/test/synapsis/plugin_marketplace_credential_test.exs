@@ -27,48 +27,7 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
       release(plugin_id, "3.0.0", other_url)
     ]
 
-    owner = self()
-
-    Gaoxy.Test.stub(server, "POST", "/mcp", fn conn ->
-      {:ok, body, conn} = read_body(conn)
-      request = JSON.decode!(body)
-
-      case request["method"] do
-        "initialize" ->
-          rpc_reply(conn, request, %{
-            protocolVersion: request["params"]["protocolVersion"],
-            serverInfo: %{name: "receipt", version: "1"},
-            capabilities: %{tools: %{}}
-          })
-
-        "tools/list" ->
-          conn = conn |> rpc_reply(request, %{tools: []}) |> send_resp()
-          send(owner, {:discovered, conn.query_string, get_req_header(conn, "authorization")})
-          conn
-
-        _notification ->
-          resp(conn, 202, "")
-      end
-    end)
-
-    Gaoxy.Test.stub(server, "GET", @protocol <> "/resolve", fn conn ->
-      assert get_req_header(conn, "authorization") == ["Bearer catalog-token"]
-      id = fetch_query_params(conn).query_params["release_id"]
-      {descriptor, _} = Enum.find(releases, fn {release, _} -> release["release_id"] == id end)
-      resp(conn, 200, JSON.encode!(descriptor))
-    end)
-
-    for {descriptor, bytes} <- releases do
-      Gaoxy.Test.stub(
-        server,
-        "GET",
-        @protocol <> "/artifacts/" <> descriptor["artifact_digest"],
-        fn conn ->
-          assert get_req_header(conn, "authorization") == ["Bearer catalog-token"]
-          resp(conn, 200, bytes)
-        end
-      )
-    end
+    stub_registry_and_mcp(server, releases)
 
     [one, two, three] = Enum.map(releases, &elem(&1, 0))
     assert {:ok, _} = PluginMarketplace.configure(registry_url, registry_key.id)
@@ -155,6 +114,102 @@ defmodule Synapsis.PluginMarketplaceCredentialTest do
     refute MCPConfigs.get(source["id"])
     assert Credentials.references(mcp_key.id) == []
     assert {:ok, "rotated-component-token"} = Credentials.resolve(mcp_key.id)
+  end
+
+  test "one MCP can stay disabled through plugin re-enable and upgrade without affecting siblings" do
+    server = Gaoxy.Test.open()
+    registry_url = Gaoxy.Test.url(server, @registry)
+    url = Gaoxy.Test.url(server, "/mcp?tenant=one")
+    next_url = Gaoxy.Test.url(server, "/mcp?tenant=two")
+    {:ok, registry_key} = Credentials.create(%{name: "Registry", key: "catalog-token"})
+    plugin_id = Ecto.UUID.generate()
+    releases = [release(plugin_id, "1.0.0", url), release(plugin_id, "2.0.0", next_url)]
+    stub_registry_and_mcp(server, releases)
+    [one, two] = Enum.map(releases, &elem(&1, 0))
+    assert {:ok, _} = PluginMarketplace.configure(registry_url, registry_key.id)
+    assert {:ok, record} = install(registry_url, one)
+
+    on_exit(fn ->
+      PluginMarketplace.uninstall(record["id"])
+      Store.delete(:plugin, "backplane-marketplace")
+      Credentials.delete(registry_key.id)
+    end)
+
+    source = component(record, url)
+    other = component(record, url <> "&second=1")
+    id = source["id"]
+    assert_discovered("tenant=one")
+    assert_discovered("tenant=one&second=1")
+
+    assert {:ok, changed} = PluginMarketplace.set_mcp_enabled(id, false)
+    assert changed == Map.put(source, "enabled", false)
+    assert {:ok, disabled} = Store.get(:plugin, record["id"])
+    assert Map.delete(disabled, "mcp") == Map.delete(record, "mcp")
+    assert component(disabled, url) == changed
+    assert component(disabled, other["url"]) == other
+    assert :ok = Store.reload(:plugin)
+    refute MCPConfigs.get(id).enabled
+    assert MCPConfigs.get(other["id"]).enabled
+    assert :ok = Synapsis.MCP.stop(source["name"])
+
+    assert {:ok, _} = PluginMarketplace.set_enabled(record["id"], false)
+    assert {:error, :not_found} = PluginMarketplace.set_mcp_enabled(id, true)
+    assert {:ok, _} = PluginMarketplace.set_enabled(record["id"], true)
+    assert_discovered("tenant=one&second=1")
+    refute MCPConfigs.get(id).enabled
+
+    assert {:ok, upgraded} = install(registry_url, two)
+    assert_discovered("tenant=two&second=1")
+    assert %{"id" => ^id, "enabled" => false} = component(upgraded, next_url)
+    assert {:ok, _} = PluginMarketplace.set_mcp_enabled(id, true)
+    assert MCPConfigs.get(id).enabled
+    refute_receive {:discovered, _, _}, 200
+    refute source["name"] in Synapsis.MCP.list()
+  end
+
+  defp stub_registry_and_mcp(server, releases) do
+    owner = self()
+
+    Gaoxy.Test.stub(server, "POST", "/mcp", fn conn ->
+      {:ok, body, conn} = read_body(conn)
+      request = JSON.decode!(body)
+
+      case request["method"] do
+        "initialize" ->
+          rpc_reply(conn, request, %{
+            protocolVersion: request["params"]["protocolVersion"],
+            serverInfo: %{name: "receipt", version: "1"},
+            capabilities: %{tools: %{}}
+          })
+
+        "tools/list" ->
+          conn = conn |> rpc_reply(request, %{tools: []}) |> send_resp()
+          send(owner, {:discovered, conn.query_string, get_req_header(conn, "authorization")})
+          conn
+
+        _notification ->
+          resp(conn, 202, "")
+      end
+    end)
+
+    Gaoxy.Test.stub(server, "GET", @protocol <> "/resolve", fn conn ->
+      assert get_req_header(conn, "authorization") == ["Bearer catalog-token"]
+      id = fetch_query_params(conn).query_params["release_id"]
+      {descriptor, _} = Enum.find(releases, fn {release, _} -> release["release_id"] == id end)
+      resp(conn, 200, JSON.encode!(descriptor))
+    end)
+
+    for {descriptor, bytes} <- releases do
+      Gaoxy.Test.stub(
+        server,
+        "GET",
+        @protocol <> "/artifacts/" <> descriptor["artifact_digest"],
+        fn conn ->
+          assert get_req_header(conn, "authorization") == ["Bearer catalog-token"]
+          resp(conn, 200, bytes)
+        end
+      )
+    end
   end
 
   defp assert_discovered(query, authorization \\ []) do

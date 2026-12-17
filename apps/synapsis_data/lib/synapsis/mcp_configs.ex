@@ -193,6 +193,13 @@ defmodule Synapsis.MCPConfigs do
   def update(%MCPConfig{} = config, attrs),
     do: persist(MCPConfig.changeset(config, attrs))
 
+  @doc "Change only the enabled flag of a stored custom or provider MCP server."
+  def set_enabled(id, enabled) when is_binary(id) and is_boolean(enabled) do
+    with {:ok, record} <- Store.merge_existing(@store_type, id, %{enabled: enabled}) do
+      {:ok, to_struct(record)}
+    end
+  end
+
   @doc "Delete an MCP config."
   def delete(%MCPConfig{} = config) do
     with :ok <- Store.delete(@store_type, config.id) do

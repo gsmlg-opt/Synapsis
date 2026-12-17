@@ -228,6 +228,39 @@ defmodule Synapsis.PluginMarketplace do
 
   def installed, do: PluginInventory.installed()
 
+  @doc "Persist one published MCP component's enabled flag. The caller owns runtime changes."
+  def set_mcp_enabled(component_id, enabled)
+      when is_binary(component_id) and is_boolean(enabled) do
+    Store.with_write_lock(fn ->
+      installation =
+        Enum.find(installed(), fn record ->
+          PluginInventory.enabled?(record) and
+            Enum.any?(record["mcp"] || [], &(&1["id"] == component_id))
+        end)
+
+      case installation do
+        nil ->
+          {:error, :not_found}
+
+        record ->
+          components =
+            Enum.map(record["mcp"], fn
+              %{"id" => ^component_id} = component -> Map.put(component, "enabled", enabled)
+              component -> component
+            end)
+
+          result =
+            if components == record["mcp"],
+              do: {:ok, record},
+              else: Store.merge_existing(:plugin, record["id"], %{"mcp" => components})
+
+          with {:ok, saved} <- result do
+            {:ok, Enum.find(saved["mcp"], &(&1["id"] == component_id))}
+          end
+      end
+    end)
+  end
+
   @doc "Bind an installed HTTP component to a saved credential for its displayed endpoint."
   def bind_mcp_credential(installation_id, component_id, expected_url, credential_id)
       when is_binary(expected_url) and is_binary(credential_id) do
@@ -258,15 +291,20 @@ defmodule Synapsis.PluginMarketplace do
     end)
   end
 
-  defp retain_bindings(record, previous) do
+  defp retain_mcp_settings(record, previous) do
     by_id = Map.new(previous["mcp"] || [], &{&1["id"], &1})
 
     Map.update!(record, "mcp", fn components ->
       Enum.map(components, fn component ->
+        prior = by_id[component["id"]]
+
+        component =
+          if prior["enabled"] == false, do: Map.put(component, "enabled", false), else: component
+
         target = component["url"]
         transport = component["transport"]
 
-        case by_id[component["id"]] do
+        case prior do
           %{
             "transport" => "streamable_http",
             "url" => ^target,
@@ -335,7 +373,9 @@ defmodule Synapsis.PluginMarketplace do
 
   defp enabled_components(nil), do: []
   defp enabled_components(%{"enabled" => false}), do: []
-  defp enabled_components(record), do: Map.get(record, "mcp", [])
+
+  defp enabled_components(record),
+    do: Enum.filter(record["mcp"] || [], &PluginInventory.enabled?/1)
 
   defp running_clients(components) do
     for component <- components,
@@ -364,7 +404,9 @@ defmodule Synapsis.PluginMarketplace do
   defp start_component(id) do
     Task.Supervisor.start_child(Synapsis.MCP.TaskSupervisor, fn ->
       # A later disable or uninstall may already have withdrawn this component.
-      if config = Synapsis.MCPConfigs.get(id) do
+      config = Synapsis.MCPConfigs.get(id)
+
+      if config && config.enabled do
         case Synapsis.MCP.start(config) do
           {:ok, _pid} -> :ok
           {:error, {:already_started, _pid}} -> :ok
@@ -608,7 +650,7 @@ defmodule Synapsis.PluginMarketplace do
     update_installation(fn ->
       if marketplace(source["id"]) == source do
         case Store.get(:plugin, record["id"]) do
-          {:ok, installed} -> save_installation(installed, retain_bindings(record, installed))
+          {:ok, installed} -> save_installation(installed, retain_mcp_settings(record, installed))
           {:error, :not_found} -> save_installation(nil, record)
           error -> error
         end

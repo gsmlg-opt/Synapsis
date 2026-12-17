@@ -93,7 +93,12 @@ defmodule Synapsis.MCPConfigsTest do
 
     updated_config = Map.put(config, "backplane_tools", [%{"inputSchema" => %{"enum" => [nil]}}])
     assert {:ok, _} = MCPConfigs.update(mcp, %{config: updated_config})
+
+    assert {:ok, %{enabled: false, config: ^updated_config}} =
+             MCPConfigs.set_enabled(mcp.id, false)
+
     assert :ok = Store.reload(:mcp)
+    refute MCPConfigs.get(mcp.id).enabled
     assert MCPConfigs.get(mcp.id).config == updated_config
   end
 
