@@ -1,0 +1,115 @@
+defmodule Synapsis.AutomationDelivery do
+  @moduledoc """
+  Reconcile announce deliveries on a page of terminal runs without changing
+  execution history. Completion commits atomically with the source message.
+  A queued acknowledgement can therefore become delivered after the run ends.
+  """
+
+  alias Synapsis.Session.PendingInputStore
+
+  @prefix "coord/agent_run_deliveries/"
+
+  @doc "Index the initial delivery observation in the same write as its event."
+  def observation_entries(%{
+        event_type: "automation.delivery",
+        work_id: id,
+        payload: %{"mode" => "announce"} = payload
+      })
+      when is_binary(id) do
+    [{@prefix <> id, Map.take(payload, ~w(source_session_id status message_id))}]
+  end
+
+  def observation_entries(_), do: []
+
+  def project_page(runs, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+    runs
+    |> Enum.reduce_while({[], %{}}, fn run, {acc, sources} ->
+      case project(run, sources, deadline) do
+        {:ok, projected, sources} -> {:cont, {[projected | acc], sources}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:error, _} = error -> error
+      {runs, _sources} -> {:ok, Enum.reverse(runs)}
+    end
+  end
+
+  defp project(
+         %{
+           id: id,
+           status: "completed",
+           metadata: %{
+             "automation_delivery" =>
+               %{"mode" => "announce", "status" => "pending", "source_session_id" => source} =
+                 delivery
+           }
+         } = run,
+         sources,
+         deadline
+       )
+       when is_binary(id) and (is_binary(source) or is_nil(source)) do
+    with {:ok, receipts} <- receipts(source, sources, deadline),
+         {:ok, status} <-
+           outcome(Map.get(receipts, "#{source}/#{id}/announce"), source, id, deadline) do
+      updated = Map.merge(delivery, status)
+
+      {:ok, put_in(run.metadata["automation_delivery"], updated),
+       Map.put(sources, source, receipts)}
+    end
+  end
+
+  defp project(run, sources, _deadline), do: {:ok, run, sources}
+
+  defp receipts(source, sources, _) when is_map_key(sources, source),
+    do: {:ok, Map.fetch!(sources, source)}
+
+  defp receipts(source, _sources, deadline) do
+    with {:ok, ^source} when is_binary(source) <- Ecto.UUID.cast(source),
+         {:ok, inputs} <- PendingInputStore.list_result(source, deadline: deadline) do
+      receipts =
+        for %{kind: "assistant_completion", session_id: ^source} = input <- inputs,
+            into: %{},
+            do: {input.delivery_id, input}
+
+      {:ok, receipts}
+    else
+      :error -> {:ok, %{}}
+      {:ok, _noncanonical} -> {:ok, %{}}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp outcome(%{status: "consumed", completion_offset: offset, id: message_id}, _, _, _)
+       when is_integer(offset) and offset >= 0 and is_binary(message_id),
+       do: {:ok, %{"status" => "delivered", "message_id" => message_id}}
+
+  defp outcome(%{status: "queued", id: message_id}, _, _, _),
+    do: {:ok, %{"status" => "deferred", "message_id" => message_id}}
+
+  # An interrupted owner may have committed, so do not infer failure or retry.
+  defp outcome(%{}, _, _, _), do: {:ok, %{"status" => "unknown_outcome"}}
+
+  defp outcome(nil, source, id, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining > 0 do
+      case Concord.Turso.get(@prefix <> id, timeout: remaining) do
+        {:ok, %{"source_session_id" => ^source, "status" => status} = observation}
+        when status in ["delivered", "unavailable", "unknown_outcome"] ->
+          {:ok, Map.take(observation, ~w(status message_id))}
+
+        {:error, :not_found} ->
+          {:ok, %{"status" => "unknown_outcome"}}
+
+        {:ok, _} ->
+          {:ok, %{"status" => "unknown_outcome"}}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:error, :timeout}
+    end
+  end
+end

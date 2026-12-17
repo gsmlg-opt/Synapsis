@@ -30,31 +30,9 @@ defmodule Synapsis.AgentRun.Store do
     end
   end
 
-  @doc "Enumerate the complete bounded current candidate set, never UUID time order."
-  def bounded_candidates(deadline) do
-    with {:ok, timeout} <- read_budget(deadline),
-         {:ok, records, %{has_more: false}} <-
-           adapter().list(
-             range: {@runs, "coord/agent_runs0"},
-             keys_only: true,
-             limit: 1_000,
-             timeout: timeout
-           ),
-         {:ok, _} <- read_budget(deadline) do
-      Enum.reduce_while(records, {:ok, []}, fn record, {:ok, runs} ->
-        id = String.replace_prefix(record.key, @runs, "")
-
-        case fetch_until(id, deadline) do
-          {:ok, run} -> {:cont, {:ok, [run | runs]}}
-          :not_found -> {:cont, {:ok, runs}}
-          {:error, _} = error -> {:halt, error}
-        end
-      end)
-    else
-      {:ok, _, %{has_more: true}} -> {:error, :scan_limit}
-      {:error, _} = error -> error
-    end
-  end
+  @doc "Read a source-qualified terminal history page in finished-time/UUID order."
+  def history_page(requester, source, id, anchor, limit, deadline),
+    do: Synapsis.AgentRun.History.page(adapter(), requester, source, id, anchor, limit, deadline)
 
   defp read_budget(deadline) do
     case min(deadline - System.monotonic_time(:millisecond), @timeout) do
@@ -125,7 +103,9 @@ defmodule Synapsis.AgentRun.Store do
 
     spec = %{
       compare: [{:exists, @runs <> run.id, :==, false}] ++ compares ++ index_compares,
-      success: [{:put, @runs <> run.id, AgentRun.to_store_map(run), %{}}] ++ puts ++ index_puts,
+      success:
+        [{:put, @runs <> run.id, AgentRun.to_store_map(run), %{}}] ++
+          puts ++ index_puts ++ Synapsis.AgentRun.History.operations(nil, run),
       failure: []
     }
 
@@ -162,7 +142,9 @@ defmodule Synapsis.AgentRun.Store do
 
       spec = %{
         compare: [{:value, @runs <> expected.id, :==, raw} | compares],
-        success: [{:put, @runs <> expected.id, AgentRun.to_store_map(proposed), %{}} | puts],
+        success:
+          [{:put, @runs <> expected.id, AgentRun.to_store_map(proposed), %{}} | puts] ++
+            Synapsis.AgentRun.History.operations(expected, proposed),
         failure: []
       }
 

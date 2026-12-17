@@ -24,7 +24,13 @@ defmodule Synapsis.AgentEvents do
 
       key = @prefix <> DateTime.to_iso8601(now) <> "-" <> record.id
 
-      case KV.put(key, Map.from_struct(record)) do
+      result =
+        case Synapsis.AutomationDelivery.observation_entries(record) do
+          [] -> KV.put(key, Map.from_struct(record))
+          entries -> KV.put_many([{key, Map.from_struct(record)} | entries], timeout: 5_000)
+        end
+
+      case result do
         :ok -> :ok
         {:ok, _} -> :ok
         other -> {:error, other}

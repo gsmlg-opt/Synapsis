@@ -70,12 +70,16 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
     assert requests(fixture, "source-model") |> length() == 1
     assert {:ok, turns} = Store.list_turns(source.id)
     assert List.last(turns).parts == [%{type: "text", text: @result}]
+    receipt = history_delivery(fixture, config, completed)
+    assert receipt["status"] == "delivered"
+    assert receipt["message_id"] == List.last(turns).id
 
     [{old_worker, _}] = Registry.lookup(Synapsis.Session.Registry, source.id)
     assert :ok = DynamicSupervisor.stop_session(source.id)
     assert :ok = Sessions.ensure_running(source.id)
     [{new_worker, _}] = Registry.lookup(Synapsis.Session.Registry, source.id)
     assert old_worker != new_worker
+    assert history_delivery(fixture, config, completed) == receipt
     assert :ok = Worker.send_message(source.id, "Recall after automation")
     assert_receive {:source_wire, replay, _handler}, 5_000
     assert {"assistant", @result} in wire_texts(replay)
@@ -97,6 +101,7 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
     assert completed.session_id != source.id
     assert completed.metadata["automation_context"]["status"] == "omitted"
     assert delivery(completed)["status"] == "suppressed"
+    assert history_delivery(fixture, config, completed)["status"] == "suppressed"
     assert assistant_texts(source.id) == ["Source reply"]
     assert length(requests(fixture, "source-model")) == 1
   end
@@ -177,6 +182,8 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
     completed = completed(run, fixture)
     assert completed.session_id != source.id
     assert delivery(completed)["status"] == "deferred"
+    deferred = history_delivery(fixture, config, completed)
+    assert deferred["status"] == "deferred"
     assert Backplane.AgentRuntime.Conversation.status(pointer.root).messages == before
     assert assistant_texts(source.id) == []
     assert :ok = Worker.send_message(source.id, "Queued source followup")
@@ -197,6 +204,21 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
 
     assert Enum.count(assistant_texts(source.id), &(&1 == @result)) == 1
     assert length(requests(fixture, "source-model")) == 2
+    settled = history_delivery(fixture, config, completed)
+    assert settled["status"] == "delivered"
+    assert is_binary(settled["message_id"])
+    assert settled["message_id"] == deferred["message_id"]
+    assert {:ok, ^completed} = Runs.fetch(completed.id)
+  end
+
+  defp history_delivery(fixture, config, run) do
+    assert {:ok, %{runs: [entry]}} =
+             Synapsis.RoutineRuns.page(fixture.agent.name, "routine", config["id"],
+               run_id: run.id
+             )
+
+    assert entry.id == run.id
+    entry.automation_delivery
   end
 
   defp origin(fixture, source), do: %{"agent_id" => fixture.agent.id, "session_id" => source.id}

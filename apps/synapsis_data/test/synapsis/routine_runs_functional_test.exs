@@ -4,6 +4,7 @@ defmodule Synapsis.RoutineRunsFunctionalTest do
 
   alias Synapsis.{AgentRun, RoutineRuns}
   alias Synapsis.Config.Store
+  alias Synapsis.Session.PendingInputStore
 
   @moduletag :tmp_dir
 
@@ -89,6 +90,88 @@ defmodule Synapsis.RoutineRunsFunctionalTest do
     assert empty.coverage.legacy_history == "unknown"
   end
 
+  test "announce history distinguishes failure, missing and uncertain receipts without redelivery",
+       ctx do
+    source = Ecto.UUID.generate()
+    on_exit(fn -> Synapsis.Session.Store.delete_session(source) end)
+    pending = %{"mode" => "announce", "source_session_id" => source, "status" => "pending"}
+
+    new_run = fn ->
+      run(ctx, "routine", DateTime.utc_now(),
+        metadata: %{
+          "automation_ref" => %{"source" => "routine", "id" => ctx.id},
+          "automation_delivery" => pending
+        }
+      )
+    end
+
+    missing = new_run.()
+    failed = new_run.()
+    different_source = new_run.()
+    inflight = new_run.()
+    delivered = new_run.()
+    message_id = Ecto.UUID.generate()
+
+    for {run, status, session_id} <- [
+          {failed, "unavailable", source},
+          {different_source, "delivered", Ecto.UUID.generate()},
+          {inflight, "deferred", source},
+          {delivered, "delivered", source}
+        ] do
+      payload = %{"mode" => "announce", "source_session_id" => session_id, "status" => status}
+
+      payload =
+        if status == "delivered", do: Map.put(payload, "message_id", message_id), else: payload
+
+      assert :ok =
+               Synapsis.AgentEvents.append(%{
+                 event_type: "automation.delivery",
+                 work_id: run.id,
+                 payload: payload
+               })
+
+      on_exit(fn ->
+        for event <- Synapsis.AgentEvents.list(work_id: run.id) do
+          Concord.Turso.delete(
+            "coord/agent_events/" <> DateTime.to_iso8601(event.inserted_at) <> "-" <> event.id
+          )
+        end
+
+        Concord.Turso.delete("coord/agent_run_deliveries/" <> run.id)
+      end)
+    end
+
+    assert {:ok, _} =
+             PendingInputStore.append_assistant(
+               source,
+               "in progress",
+               "#{source}/#{inflight.id}/announce"
+             )
+
+    assert {:ok, {:present, [input], _} = snapshot} =
+             Synapsis.Session.Store.read_pending_inputs(source)
+
+    claimed = Map.merge(input, %{status: "inflight", completion_claim: Ecto.UUID.generate()})
+    assert :ok = Synapsis.Session.Store.compare_put_pending_inputs(source, snapshot, [claimed])
+    assert {:ok, before_read} = Synapsis.Session.Store.read_pending_inputs(source)
+    assert {:ok, page} = RoutineRuns.page(ctx.name, "routine", ctx.id)
+    delivery = Map.new(page.runs, &{&1.id, &1.automation_delivery})
+
+    assert delivery[missing.id]["status"] == "unknown_outcome"
+    assert delivery[failed.id]["status"] == "unavailable"
+    assert delivery[different_source.id]["status"] == "unknown_outcome"
+    assert delivery[inflight.id]["status"] == "unknown_outcome"
+    assert delivery[delivered.id]["status"] == "delivered"
+    assert delivery[delivered.id]["message_id"] == message_id
+
+    assert {:ok, %{runs: [exact]}} =
+             RoutineRuns.page(ctx.name, "routine", ctx.id, run_id: inflight.id)
+
+    assert exact.automation_delivery == delivery[inflight.id]
+    assert {:ok, ^before_read} = Synapsis.Session.Store.read_pending_inputs(source)
+    assert {:ok, []} = Synapsis.Session.Store.list_turns(source)
+  end
+
   defp run(ctx, source, finished, attrs \\ []) do
     run =
       struct!(
@@ -126,6 +209,9 @@ defmodule Synapsis.RoutineRunsFunctionalTest do
     assert {:ok, ^run, :committed} = Synapsis.AgentRun.Store.create(run, event)
 
     on_exit(fn ->
+      for {:put, key, _, _} <- Synapsis.AgentRun.History.operations(nil, run),
+          do: Concord.Turso.delete(key)
+
       Concord.Turso.delete("coord/agent_runs/" <> run.id)
 
       Concord.Turso.delete(

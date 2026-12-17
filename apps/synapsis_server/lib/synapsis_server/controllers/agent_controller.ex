@@ -2,19 +2,27 @@ defmodule SynapsisServer.AgentController do
   use SynapsisServer, :controller
 
   alias Synapsis.Agent.{Daemon, Routines, Runs}
+  alias Synapsis.AutomationDelivery
 
   def status(conn, _params), do: json(conn, %{data: Daemon.status()})
 
   def runs(conn, params) do
     limit = parse_limit(params["limit"])
-    json(conn, %{data: Enum.map(Runs.list_recent(limit: limit), &serialize_run/1)})
+
+    case AutomationDelivery.project_page(Runs.list_recent(limit: limit)) do
+      {:ok, runs} ->
+        json(conn, %{data: Enum.map(runs, &serialize_run/1)})
+
+      {:error, _} ->
+        conn |> put_status(:service_unavailable) |> json(%{error: "runs unavailable"})
+    end
   end
 
   def show_run(conn, %{"id" => id}) do
-    case Runs.fetch(id) do
-      {:ok, run} ->
-        json(conn, %{data: serialize_run(run)})
-
+    with {:ok, run} <- Runs.fetch(id),
+         {:ok, [projected]} <- AutomationDelivery.project_page([run]) do
+      json(conn, %{data: serialize_run(projected)})
+    else
       :not_found ->
         conn |> put_status(:not_found) |> json(%{error: "run not found"})
 

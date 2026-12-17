@@ -3,6 +3,45 @@ defmodule SynapsisServer.AgentRunControllerTest do
 
   alias Synapsis.Agent.Runs
   alias Synapsis.Config.Store
+  alias Synapsis.Session.PendingInputStore
+
+  test "run list and details reconcile deferred announcements without mutating the terminal run",
+       %{conn: conn} do
+    source = Ecto.UUID.generate()
+    assert :ok = Synapsis.Session.Store.put_meta(source, %{id: source, status: "idle"})
+    on_exit(fn -> Synapsis.Session.Store.delete_session(source) end)
+
+    assert {:ok, queued} =
+             Runs.create(%{
+               kind: "schedule",
+               source: "scheduler",
+               prompt: "Check",
+               tool_profile: "assistant_basic"
+             })
+
+    assert {:ok, running} = Runs.mark_running(queued)
+    pending = %{"mode" => "announce", "source_session_id" => source, "status" => "pending"}
+
+    assert {:ok, run} =
+             Runs.mark_completed(running, "Done", %{metadata: %{"automation_delivery" => pending}})
+
+    assert {:ok, input} =
+             PendingInputStore.append_assistant(source, "Done", "#{source}/#{run.id}/announce")
+
+    path = "/api/agent/runs/#{run.id}"
+    assert %{"data" => deferred} = conn |> get(path) |> json_response(200)
+    assert deferred["metadata"]["automation_delivery"]["status"] == "deferred"
+
+    turn = %{id: input.id, role: "assistant", parts: [%{type: "text", text: "Done"}]}
+    assert {:ok, 0, _} = PendingInputStore.complete_assistant(source, input.id, turn)
+    assert %{"data" => detail} = conn |> get(path) |> json_response(200)
+    assert %{"data" => list} = conn |> get("/api/agent/runs") |> json_response(200)
+    assert Enum.find(list, &(&1["id"] == run.id)) == detail
+    assert detail["metadata"]["automation_delivery"]["status"] == "delivered"
+    assert detail["metadata"]["automation_delivery"]["message_id"] == input.id
+    assert {:ok, ^run} = Runs.fetch(run.id)
+    assert {:ok, [^turn]} = Synapsis.Session.Store.list_turns(source)
+  end
 
   test "daemon status and run list/show/cancel routes expose durable coordination state", %{
     conn: conn

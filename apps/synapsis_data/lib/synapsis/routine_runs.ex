@@ -6,10 +6,10 @@ defmodule Synapsis.RoutineRuns do
   both match. Older runs without explicit source attribution cannot be assigned
   and are not returned; empty results do not establish historical emptiness.
 
-  Each page is a fresh current observation, not a stable snapshot. The complete
-  candidate set (at most 1,000 current runs) is read before sorting by finished_at
-  descending, then canonical run UUID descending for ties. UUID key order is not
-  time order. One absolute deadline of at most five seconds covers every read.
+  Each page is a fresh current observation, not a stable snapshot. A route-scoped
+  index seeks finished_at descending, then canonical run UUID descending for ties.
+  Legacy runs are indexed by a resumable migration before listing. One absolute
+  deadline of at most five seconds covers migration, pagination and projection.
   """
 
   alias Synapsis.{AgentRun, RoutineConfigs}
@@ -38,18 +38,14 @@ defmodule Synapsis.RoutineRuns do
          {:ok, visible} <-
            RoutineConfigs.get_visible(requester, source, id, deadline: options.deadline),
          {:ok, cursor} <- decode_cursor(options.cursor, visible.requester, source, id),
-         {:ok, candidates} <- candidates(options),
-         runs =
-           candidates
-           |> Enum.filter(&visible_run?(&1, requester, source, id))
-           |> Enum.sort_by(&sort_key/1, :desc),
-         {:ok, remaining} <- after_cursor(runs, cursor),
-         {page, rest} = Enum.split(remaining, options.limit),
+         {:ok, runs} <- candidates(requester, source, id, cursor, options),
+         {page, rest} = Enum.split(runs, options.limit),
+         {:ok, projected} <- Synapsis.AutomationDelivery.project_page(page, options.deadline),
          result = %{
            requester: visible.requester,
            automation: %{source: source, id: id},
            coverage: @coverage,
-           runs: Enum.map(page, &project/1),
+           runs: Enum.map(projected, &project/1),
            count: length(page),
            has_more: rest != [],
            next_cursor: next_cursor(page, rest, visible.requester, source, id)
@@ -103,11 +99,12 @@ defmodule Synapsis.RoutineRuns do
     end
   end
 
-  defp candidates(%{run_id: nil, deadline: deadline}), do: Store.bounded_candidates(deadline)
+  defp candidates(requester, source, id, cursor, %{run_id: nil} = options),
+    do: Store.history_page(requester, source, id, cursor, options.limit, options.deadline)
 
-  defp candidates(%{run_id: id, deadline: deadline}) do
-    case Store.fetch_until(id, deadline) do
-      {:ok, run} -> {:ok, [run]}
+  defp candidates(requester, source, id, _cursor, %{run_id: run_id, deadline: deadline}) do
+    case Store.fetch_until(run_id, deadline) do
+      {:ok, run} -> {:ok, if(visible_run?(run, requester, source, id), do: [run], else: [])}
       :not_found -> {:ok, []}
       {:error, _} = error -> error
     end
@@ -305,15 +302,6 @@ defmodule Synapsis.RoutineRuns do
   end
 
   defp decode_cursor(_, _, _, _), do: {:error, :invalid_cursor}
-  defp after_cursor(runs, nil), do: {:ok, runs}
-
-  defp after_cursor(runs, anchor) do
-    case Enum.drop_while(runs, &(sort_key(&1) != anchor)) do
-      [_ | rest] -> {:ok, rest}
-      [] -> {:error, :stale_cursor}
-    end
-  end
-
   defp next_cursor(_, [], _, _, _), do: nil
 
   defp next_cursor(page, _, requester, source, id),
