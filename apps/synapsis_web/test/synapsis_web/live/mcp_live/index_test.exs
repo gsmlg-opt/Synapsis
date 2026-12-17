@@ -290,7 +290,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
         start = "#{row} [phx-click='start_plugin'][phx-value-id='#{config.id}']"
         assert grid_has_element?(view, @grid, start)
         refute grid_has_element?(view, @grid, "#{row} [phx-click='delete_config']")
-        refute grid_has_element?(view, @grid, "#{row} [phx-click='toggle_enabled']")
+        assert grid_has_element?(view, @grid, "#{row} #mcp-disable-#{config.id}")
       end
 
       row = "[data-grid-row='#{manual.id}']"
@@ -329,9 +329,37 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
       assert html =~ "Settings"
     end
 
-    test "shows Add MCP Server button", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/settings/mcp")
-      assert html =~ "Add MCP Server"
+    test "toolbar labels its icons and requires a selection before confirming changes", %{
+      conn: conn
+    } do
+      create_mcp_config(%{name: "selectable", command: "test"})
+      {:ok, view, _} = live(conn, ~p"/settings/mcp")
+      render_async(view)
+      toolbar = "#mcp-server-actions[role='toolbar']"
+
+      for control <- [
+            "button[phx-click='refresh_catalog']",
+            "button[phx-click='show_import']",
+            "a[href='/settings/mcp/new']"
+          ] do
+        assert has_element?(view, "#{toolbar} #{control}[aria-label][title] svg")
+      end
+
+      assert has_element?(view, "##{@grid}[data-grid-selection-event='select_servers']")
+      refute grid_has_element?(view, @grid, "[phx-click='toggle_enabled']")
+      refute grid_has_element?(view, @grid, "[data-label='Enabled'] input")
+
+      for action <- ~w(enable disable) do
+        id = "mcp-#{action}-selected"
+
+        assert has_element?(
+                 view,
+                 "#{toolbar} ##{id}[disabled][command='show-modal'][aria-label] svg"
+               )
+
+        refute has_element?(view, "##{id}[phx-click]")
+        assert has_element?(view, "#confirm-dialog-#{id} ##{id}-confirm[phx-click]")
+      end
     end
 
     test "imports JSON through React and preserves validation feedback", %{conn: conn} do
@@ -562,15 +590,115 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
       refute html =~ "deletable"
     end
 
-    test "toggle_enabled flips enabled", %{conn: conn} do
-      config = create_mcp_config(%{name: "toggleable", command: "test", enabled: false})
+    test "row confirmation sets an explicit state and disabling stops the running server", %{
+      conn: conn
+    } do
+      config = create_mcp_config(%{name: "running-server", command: "test", enabled: true})
 
-      {:ok, view, _html} = live(conn, ~p"/settings/mcp")
+      {:ok, pid} =
+        DynamicSupervisor.start_child(
+          Synapsis.MCP.DynamicSupervisor,
+          {FakeMCPServer, name: config.name}
+        )
 
-      grid_click(view, @grid, ~s([phx-click="toggle_enabled"][phx-value-id="#{config.id}"]))
+      on_exit(fn -> DynamicSupervisor.terminate_child(Synapsis.MCP.DynamicSupervisor, pid) end)
+      monitor = Process.monitor(pid)
+      {:ok, view, _} = live(conn, ~p"/settings/mcp")
+      render_async(view)
+      row = "[data-grid-row='#{config.id}']"
+      assert grid_has_element?(view, @grid, "#{row} [phx-click='stop_plugin']")
 
-      updated = MCPConfigs.get(config.id)
-      assert updated.enabled == true
+      confirm_server_status(view, config.id, false)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, _}, 1_000
+      refute MCPConfigs.get(config.id).enabled
+      refute grid_has_element?(view, @grid, "#{row} [phx-click='start_plugin']:not([disabled])")
+
+      render_hook(view, "set_enabled", %{"id" => config.id, "enabled" => "false"})
+      render_async(view)
+      refute MCPConfigs.get(config.id).enabled
+      confirm_server_status(view, config.id, true)
+      assert MCPConfigs.get(config.id).enabled
+    end
+
+    test "bulk confirmation updates only selected manual and plugin MCP servers", %{conn: conn} do
+      plugin = install_plugin_mcp("team-tools", "tracker")
+      manual = create_mcp_config(%{name: "manual", command: "test", enabled: true})
+      other = create_mcp_config(%{name: "other", command: "test", enabled: true})
+      {:ok, view, _} = live(conn, ~p"/settings/mcp")
+      render_async(view)
+      ids = [manual.id, plugin.id]
+      render_hook(view, "select_servers", %{"ids" => [manual.id, "missing" | ids]})
+      assert has_element?(view, "#mcp-selection-count", "2 selected")
+      assert has_element?(view, "#mcp-enable-selected[disabled]")
+      refute has_element?(view, "#mcp-disable-selected[disabled]")
+      view |> element("#mcp-disable-selected-confirm") |> render_click()
+      render_async(view)
+      refute MCPConfigs.get(manual.id).enabled
+      assert {:ok, %{"enabled" => false}} = PluginInventory.component(:mcp, plugin.id)
+      assert MCPConfigs.get(other.id).enabled
+      assert has_element?(view, "#mcp-enable-selected[disabled]")
+
+      render_hook(view, "select_servers", %{"ids" => ids})
+      assert has_element?(view, "#mcp-disable-selected[disabled]")
+      refute has_element?(view, "#mcp-enable-selected[disabled]")
+      view |> element("#mcp-enable-selected-confirm") |> render_click()
+      render_async(view)
+      assert MCPConfigs.get(manual.id).enabled
+      assert {:ok, %{"enabled" => true}} = PluginInventory.component(:mcp, plugin.id)
+
+      confirm_server_status(view, plugin.id, false)
+      assert {:ok, %{"enabled" => false}} = PluginInventory.component(:mcp, plugin.id)
+
+      refute grid_has_element?(
+               view,
+               @grid,
+               "[phx-click='delete_config'][phx-value-id='#{plugin.id}']"
+             )
+    end
+
+    test "a refresh prunes deleted selections and clearing the page disables bulk changes", %{
+      conn: conn
+    } do
+      first = create_mcp_config(%{name: "first", command: "test", enabled: false})
+      second = create_mcp_config(%{name: "second", command: "test", enabled: true})
+      {:ok, view, _} = live(conn, ~p"/settings/mcp")
+      render_async(view)
+      render_hook(view, "select_servers", %{"ids" => [first.id, second.id]})
+      assert has_element?(view, "#mcp-selection-count", "2 selected")
+
+      assert has_element?(
+               view,
+               "#confirm-dialog-mcp-enable-selected",
+               "Enable 1 selected MCP server?"
+             )
+
+      assert has_element?(
+               view,
+               "#confirm-dialog-mcp-disable-selected",
+               "Disable 1 selected MCP server?"
+             )
+
+      assert {:ok, _} = MCPConfigs.delete(first)
+      view |> element("[phx-click='refresh_catalog']") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#mcp-selection-count", "1 selected")
+      assert has_element?(view, "#mcp-enable-selected[disabled]")
+      render_hook(view, "select_servers", %{"ids" => []})
+      assert has_element?(view, "#mcp-disable-selected[disabled]")
+      assert MCPConfigs.get(second.id).enabled
+    end
+
+    test "bulk updates continue if a server disappears before confirmation", %{conn: conn} do
+      gone = create_mcp_config(%{name: "already-deleted", command: "test"})
+      other = create_mcp_config(%{name: "remaining", command: "test"})
+      {:ok, view, _} = live(conn, ~p"/settings/mcp")
+      render_async(view)
+      render_hook(view, "select_servers", %{"ids" => [gone.id, other.id]})
+      assert {:ok, _} = MCPConfigs.delete(gone)
+      view |> element("#mcp-disable-selected-confirm") |> render_click()
+      assert render_async(view) =~ "Failed to update already-deleted"
+      refute MCPConfigs.get(gone.id)
+      refute MCPConfigs.get(other.id).enabled
     end
 
     test "displays env var count for config with env", %{conn: conn} do
@@ -614,6 +742,28 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
       {:ok, _view, html} = live(conn, ~p"/settings/mcp")
       assert html =~ "No MCP servers configured"
     end
+  end
+
+  defp confirm_server_status(view, id, enabled) do
+    action = if enabled, do: "enable", else: "disable"
+    trigger = "#mcp-#{action}-#{id}"
+    cell = "[data-grid-row='#{id}'] [data-label='Actions']"
+
+    assert grid_has_element?(
+             view,
+             @grid,
+             "#{cell} #{trigger}[command='show-modal'][aria-label] svg"
+           )
+
+    refute grid_has_element?(view, @grid, "#{trigger}[phx-click]")
+
+    grid_click(
+      view,
+      @grid,
+      "#{trigger}-confirm[phx-click='set_enabled'][phx-value-id='#{id}'][phx-value-enabled='#{enabled}']"
+    )
+
+    render_async(view)
   end
 
   defp install_plugin_mcp(plugin_name, short_name) do

@@ -9,6 +9,10 @@ defmodule SynapsisWeb.DataGrid do
   attr :page_size, :integer, default: 25
   attr :selection_event, :string, default: nil
 
+  attr :selected_ids, :list,
+    default: nil,
+    doc: "LiveView-controlled selection for the current query"
+
   slot :col, required: true do
     attr :label, :string, required: true
     attr :class, :string
@@ -27,6 +31,7 @@ defmodule SynapsisWeb.DataGrid do
       data-grid-label={@label}
       data-grid-page-size={@page_size}
       data-grid-selection-event={@selection_event}
+      data-grid-selected-ids={@selected_ids && JSON.encode!(@selected_ids)}
       class="w-full min-w-0"
     >
       <div id={@id <> "-mount"} data-grid-mount phx-update="ignore"></div>

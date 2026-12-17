@@ -10,12 +10,13 @@ import type { LiveViewHookContext } from 'duskmoon_phoenix/hooks'
 
 type Cell = { markup: string; text: string }
 type Row = { id: string; cells: Record<string, Cell> }
-type GridHook = LiveViewHookContext & { root: Root }
+type GridHook = LiveViewHookContext & { root: Root; pending: { selection?: SelectionState } }
 
 const emptySelection: SelectionState = { rowIds: [] }
 
 function SelectableGrid(props: DataGridProps<Row>) {
-  const [selection, setSelection] = useState(emptySelection)
+  const [localSelection, setSelection] = useState(emptySelection)
+  const selection = props.selection ?? localSelection
   const page = useRef({ pageIndex: 0, pageSize: props.defaultQuery?.pageSize })
 
   return createElement(DataGrid<Row>, {
@@ -27,13 +28,14 @@ function SelectableGrid(props: DataGridProps<Row>) {
       page.current = { pageIndex, pageSize }
 
       const pageChanged = pageIndex !== previous.pageIndex || pageSize !== previous.pageSize
-      if (pageChanged && selection.rowIds.length > 0) {
-        setSelection(emptySelection)
+      const current = props.pendingState?.selection ?? selection
+      if ((props.selection || pageChanged) && current.rowIds.length > 0) {
+        if (!props.selection) setSelection(emptySelection)
         props.onSelectionChange?.(emptySelection, [])
       }
     },
     onSelectionChange: (next, rows) => {
-      setSelection(next)
+      if (!props.selection) setSelection(next)
       props.onSelectionChange?.(next, rows)
     }
   })
@@ -117,6 +119,7 @@ function renderGrid(hook: GridHook) {
   const pageSize = Number(el.dataset.gridPageSize)
   const label = el.dataset.gridLabel!
   const selectionEvent = el.dataset.gridSelectionEvent
+  const selectedIds = el.dataset.gridSelectedIds
   root.render(
     createElement(selectionEvent ? SelectableGrid : DataGrid<Row>, {
       gridId: el.id,
@@ -124,9 +127,16 @@ function renderGrid(hook: GridHook) {
       columns,
       rows,
       selectable: Boolean(selectionEvent),
+      selection: selectedIds ? { rowIds: JSON.parse(selectedIds) } : undefined,
+      pendingState: selectedIds ? hook.pending : undefined,
       onSelectionChange: selectionEvent
-        ? (_, selectedRows) =>
-            hook.pushEvent(selectionEvent, { ids: selectedRows.map((row) => row.id) })
+        ? (next, selectedRows) => {
+            // Compose rapid clicks until LiveView acknowledges the latest selection.
+            if (selectedIds) hook.pending.selection = next
+            hook.pushEvent(selectionEvent, { ids: selectedRows.map((row) => row.id) }, () => {
+              if (hook.pending.selection === next) delete hook.pending.selection
+            })
+          }
         : undefined,
       getRowId: (row) => row.id,
       defaultView: { density: 'compact' },
@@ -139,6 +149,7 @@ function renderGrid(hook: GridHook) {
 
 export const SynapsisDataGrid = {
   mounted(this: GridHook) {
+    this.pending = {}
     this.root = createRoot(this.el.querySelector('[data-grid-mount]')!)
     renderGrid(this)
   },

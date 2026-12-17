@@ -16,6 +16,8 @@ defmodule SynapsisWeb.MCPLive.Index do
     {:ok,
      assign(socket,
        servers: [],
+       selected_ids: [],
+       updating: false,
        tool_server: nil,
        page_title: "MCP Servers",
        custom_form: %{},
@@ -205,27 +207,18 @@ defmodule SynapsisWeb.MCPLive.Index do
     end
   end
 
-  def handle_event("toggle_enabled", %{"id" => id}, socket) do
-    case MCPConfigs.get(id) do
-      nil ->
-        {:noreply, socket}
+  def handle_event("select_servers", %{"ids" => ids}, socket) when is_list(ids) do
+    {:noreply, assign(socket, selected_ids: known_ids(socket.assigns.servers, ids))}
+  end
 
-      config ->
-        case MCPConfigs.update(config, %{enabled: !config.enabled}) do
-          {:ok, updated} ->
-            socket =
-              if updated.enabled do
-                refresh_states(socket)
-              else
-                stop_disabled_server(socket, updated.name)
-              end
+  def handle_event("set_enabled", %{"id" => id, "enabled" => value}, socket)
+      when value in ["true", "false"] do
+    {:noreply, change_enabled(socket, [id], value == "true")}
+  end
 
-            {:noreply, socket}
-
-          {:error, _} ->
-            {:noreply, put_flash(socket, :error, "Failed to update config")}
-        end
-    end
+  def handle_event("set_selected_enabled", %{"enabled" => value}, socket)
+      when value in ["true", "false"] do
+    {:noreply, change_enabled(socket, socket.assigns.selected_ids, value == "true")}
   end
 
   def handle_event("delete_config", %{"id" => id}, socket) do
@@ -320,12 +313,30 @@ defmodule SynapsisWeb.MCPLive.Index do
      assign(socket, catalog_loading: false, catalog_errors: %{"catalog" => "Refresh failed"})}
   end
 
+  def handle_async(:change_enabled, {:ok, failures}, socket) do
+    socket = socket |> assign(updating: false, selected_ids: []) |> refresh_states()
+
+    case failures do
+      [] -> {:noreply, socket}
+      errors -> {:noreply, put_flash(socket, :error, Enum.join(errors, ". "))}
+    end
+  end
+
+  def handle_async(:change_enabled, {:exit, _reason}, socket) do
+    {:noreply,
+     socket
+     |> assign(updating: false, selected_ids: [])
+     |> refresh_states()
+     |> put_flash(:error, "Could not finish updating MCP servers. Check their current status.")}
+  end
+
   defp refresh_states(socket) do
     servers = list_servers()
     selected = socket.assigns.tool_server
 
     assign(socket,
       servers: servers,
+      selected_ids: known_ids(servers, socket.assigns.selected_ids),
       tool_server: selected && tool_server(servers, selected.id),
       source_providers: Synapsis.Backplane.ProviderSource.available()
     )
@@ -345,22 +356,65 @@ defmodule SynapsisWeb.MCPLive.Index do
 
   defp refresh_renamed_server(socket, _config), do: socket
 
-  defp stop_disabled_server(socket, name) do
+  defp known_ids(servers, ids) do
+    selected = MapSet.new(ids)
+    for server <- servers, MapSet.member?(selected, server.id), do: server.id
+  end
+
+  defp change_enabled(%{assigns: %{updating: true}} = socket, _, _), do: socket
+
+  defp change_enabled(socket, ids, enabled) do
+    targets =
+      for server <- socket.assigns.servers,
+          server.id in ids,
+          server.config.enabled != enabled,
+          do: Map.take(server, [:id, :name, :plugin])
+
+    if targets == [] do
+      socket
+    else
+      socket
+      |> assign(updating: true)
+      |> start_async(:change_enabled, fn ->
+        for target <- targets, {:error, message} <- [set_enabled(target, enabled)], do: message
+      end)
+    end
+  end
+
+  defp set_enabled(server, enabled) do
+    case persist_enabled(server, enabled) do
+      {:ok, _name} when enabled -> :ok
+      {:ok, name} -> stop_disabled_server(name, server_label(server))
+      {:error, _reason} -> {:error, "Failed to update #{server_label(server)}"}
+    end
+  end
+
+  defp persist_enabled(%{plugin: nil, id: id}, enabled) do
+    with {:ok, config} <- MCPConfigs.set_enabled(id, enabled), do: {:ok, config.name}
+  end
+
+  defp persist_enabled(%{id: id}, enabled) do
+    with {:ok, component} <- Synapsis.PluginMarketplace.set_mcp_enabled(id, enabled),
+         do: {:ok, component["name"]}
+  end
+
+  defp stop_disabled_server(name, label) do
     case Synapsis.MCP.stop(name) do
       :ok ->
-        refresh_states(socket)
+        :ok
 
       {:error, :not_found} ->
-        refresh_states(socket)
+        :ok
 
       {:error, reason} ->
         Logger.warning("mcp_disable_stop_failed", name: name, reason: inspect(reason))
-
-        socket
-        |> refresh_states()
-        |> put_flash(:error, "MCP server was disabled but could not be stopped")
+        {:error, "#{label} was disabled but could not be stopped"}
     end
   end
+
+  defp server_label(%{name: name, plugin: nil}), do: name
+  defp server_label(%{name: name, plugin: %{plugin_name: name}}), do: name
+  defp server_label(%{name: name, plugin: plugin}), do: "#{name} (#{plugin.plugin_name})"
 
   defp tool_server(servers, id), do: Enum.find(servers, &(&1.id == id && &1.tools != []))
 
@@ -499,8 +553,13 @@ defmodule SynapsisWeb.MCPLive.Index do
 
   @impl true
   def render(assigns) do
+    selected = Enum.filter(assigns.servers, &(&1.id in assigns.selected_ids))
+    enabled_count = Enum.count(selected, & &1.config.enabled)
+
     assigns =
       assign(assigns,
+        enabled_count: enabled_count,
+        disabled_count: length(selected) - enabled_count,
         custom_form: Map.get(assigns, :custom_form, %{}),
         custom_provider: form_value(Map.get(assigns, :custom_form, %{}), "provider_id"),
         custom_transport: form_value(Map.get(assigns, :custom_form, %{}), "transport", "stdio")
@@ -508,20 +567,47 @@ defmodule SynapsisWeb.MCPLive.Index do
 
     ~H"""
     <SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout section={:mcp}>
-      <div class="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center mb-6">
-        <h2 class="text-xl font-bold">MCP Servers</h2>
-        <div class="flex flex-wrap items-center gap-2">
-          <.dm_btn variant="ghost" size="sm" phx-click="refresh_catalog" disabled={@catalog_loading}>
-            {if @catalog_loading, do: "Refreshing tools…", else: "Refresh live tools"}
-          </.dm_btn>
-          <.dm_btn variant="ghost" size="sm" phx-click="show_import">
-            <.dm_mdi name="code-json" class="w-4 h-4 mr-1" /> Import JSON
-          </.dm_btn>
-          <.dm_link patch={~p"/settings/mcp/new"}>
-            <.dm_btn variant="primary" size="sm">+ Add MCP Server</.dm_btn>
-          </.dm_link>
-        </div>
-      </div>
+      <.dm_actionbar
+        id="mcp-server-actions"
+        toolbar_label="MCP server actions"
+        class="mb-4 min-h-0 flex-wrap gap-2 bg-transparent px-0 shadow-none"
+      >
+        <:left class="flex items-center gap-3">
+          <h2 class="text-xl font-bold">MCP Servers</h2>
+          <span id="mcp-selection-count" class="text-sm text-on-surface-variant" aria-live="polite">
+            {if @updating, do: "Updating…", else: "#{length(@selected_ids)} selected"}
+          </span>
+        </:left>
+        <:right class="flex items-center gap-1">
+          <.enabled_action enabled={true} count={@disabled_count} updating={@updating} />
+          <.enabled_action enabled={false} count={@enabled_count} updating={@updating} />
+          <span aria-hidden="true" class="mx-1 h-5 border-l border-outline-variant"></span>
+          <.icon_action
+            id="mcp-refresh"
+            label={if @catalog_loading, do: "Refreshing tools…", else: "Refresh live tools"}
+            icon="refresh"
+            phx-click="refresh_catalog"
+            disabled={@catalog_loading}
+            aria-busy={to_string(@catalog_loading)}
+            icon_class={@catalog_loading && "motion-safe:animate-spin"}
+          />
+          <.icon_action
+            id="mcp-import"
+            label="Import JSON"
+            icon="code-json"
+            phx-click="show_import"
+            aria-haspopup="dialog"
+          />
+          <.icon_action
+            id="mcp-add"
+            label="Add MCP Server"
+            icon="plus"
+            variant="primary"
+            patch={~p"/settings/mcp/new"}
+            aria-haspopup="dialog"
+          />
+        </:right>
+      </.dm_actionbar>
 
       <p :if={@catalog_errors["catalog"]} role="alert" class="mb-4 text-error text-sm">
         Tool discovery failed. Refresh live tools to try again.
@@ -733,6 +819,8 @@ defmodule SynapsisWeb.MCPLive.Index do
         data={@servers}
         row_id={& &1.id}
         page_size={10}
+        selection_event="select_servers"
+        selected_ids={@selected_ids}
       >
         <:col :let={server} label="Name" width={170}>
           <.dm_link navigate={~p"/settings/mcp/#{server.id}"} class="font-medium">
@@ -765,16 +853,9 @@ defmodule SynapsisWeb.MCPLive.Index do
           search_value={&to_string(&1.config.enabled)}
           width={95}
         >
-          <.dm_switch
-            :if={!server.plugin}
-            name={"toggle_#{server.id}"}
-            checked={server.config.enabled}
-            size="sm"
-            aria-label={"Enable #{server.name}"}
-            phx-click="toggle_enabled"
-            phx-value-id={server.id}
-          />
-          <span :if={server.plugin}>{if server.config.enabled, do: "Enabled", else: "Disabled"}</span>
+          <.dm_badge variant={if server.config.enabled, do: "success", else: "ghost"} size="xs">
+            {if server.config.enabled, do: "Enabled", else: "Disabled"}
+          </.dm_badge>
         </:col>
         <:col
           :let={server}
@@ -807,40 +888,45 @@ defmodule SynapsisWeb.MCPLive.Index do
               —
           <% end %>
         </:col>
-        <:col :let={server} label="Actions" searchable={false} width={185}>
-          <div class="flex flex-wrap items-center gap-1">
-            <.dm_btn :if={!server.running} size="xs" phx-click="start_plugin" phx-value-id={server.id}>
-              Start
-            </.dm_btn>
-            <.dm_btn
-              :if={server.running}
-              variant="ghost"
-              size="xs"
+        <:col :let={server} label="Actions" searchable={false} width={160}>
+          <div class="flex items-center gap-1">
+            <.enabled_action server={server} enabled={!server.config.enabled} updating={@updating} />
+            <.icon_action
+              :if={!server.running && server.config.enabled}
+              id={"mcp-start-#{server.id}"}
+              label={"Start #{server_label(server)}"}
+              icon="play"
+              phx-click="start_plugin"
+              phx-value-id={server.id}
+            />
+            <.icon_action
+              :if={server.running && server.config.enabled}
+              id={"mcp-restart-#{server.id}"}
+              label={"Restart #{server_label(server)}"}
+              icon="restart"
               phx-click="restart_plugin"
               phx-value-id={server.id}
-            >
-              Restart
-            </.dm_btn>
-            <.dm_btn
+            />
+            <.icon_action
               :if={server.running}
-              variant="ghost"
-              size="xs"
+              id={"mcp-stop-#{server.id}"}
+              label={"Stop #{server_label(server)}"}
+              icon="stop"
               phx-click="stop_plugin"
               phx-value-id={server.id}
-            >
-              Stop
-            </.dm_btn>
-            <.dm_btn
+            />
+            <.icon_action
               :if={!server.plugin}
-              variant="ghost"
-              size="xs"
+              id={"mcp-delete-#{server.id}"}
+              label={"Delete #{server.name}"}
+              icon="delete-outline"
               class="text-error"
               confirm={"Delete #{server.name}?"}
+              confirm_title="Delete MCP server"
+              confirm_text="Delete"
               phx-click="delete_config"
               phx-value-id={server.id}
-            >
-              Delete
-            </.dm_btn>
+            />
           </div>
         </:col>
       </.data_grid>
@@ -870,9 +956,86 @@ defmodule SynapsisWeb.MCPLive.Index do
       </.dm_modal>
 
       <div :if={@servers == []} class="text-center text-on-surface-variant py-12">
-        No MCP servers configured. Click "+ Add MCP Server" to get started.
+        No MCP servers configured. Use the plus button to add one.
       </div>
     </SynapsisWeb.ToolSettingsLive.Components.tool_settings_layout>
+    """
+  end
+
+  attr :server, :map, default: nil
+  attr :count, :integer, default: 1
+  attr :enabled, :boolean, required: true
+  attr :updating, :boolean, required: true
+
+  defp enabled_action(assigns) do
+    action = if assigns.enabled, do: "Enable", else: "Disable"
+
+    {label, target} =
+      if assigns.server do
+        name = server_label(assigns.server)
+        {"#{action} #{name}", name}
+      else
+        noun = if assigns.count == 1, do: "server", else: "servers"
+        {"#{action} selected MCP servers", "#{assigns.count} selected MCP #{noun}"}
+      end
+
+    message =
+      cond do
+        assigns.enabled -> "Enable #{target}?"
+        assigns.server -> "Disable #{target}? This will stop the server if it’s running."
+        true -> "Disable #{target}? Running servers in this selection will stop."
+      end
+
+    assigns = assign(assigns, action: action, label: label, message: message)
+
+    ~H"""
+    <.icon_action
+      id={"mcp-#{String.downcase(@action)}-#{if @server, do: @server.id, else: "selected"}"}
+      label={@label}
+      icon={if @enabled, do: "check-circle-outline", else: "cancel"}
+      disabled={@updating || @count == 0}
+      confirm_title={@action <> if(@server, do: " MCP server", else: " MCP servers")}
+      confirm={@message}
+      confirm_text={@action}
+      phx-click={if @server, do: "set_enabled", else: "set_selected_enabled"}
+      phx-value-id={@server && @server.id}
+      phx-value-enabled={to_string(@enabled)}
+    />
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :icon, :string, required: true
+  attr :icon_class, :any, default: nil
+  attr :variant, :string, default: "ghost"
+  attr :disabled, :boolean, default: false
+  attr :patch, :string, default: nil
+  attr :confirm, :string, default: ""
+  attr :confirm_title, :string, default: ""
+  attr :confirm_text, :string, default: "Yes"
+  attr :rest, :global
+
+  defp icon_action(assigns) do
+    ~H"""
+    <.dm_tooltip :let={attrs} id={@id} content={@label}>
+      <.dm_btn
+        {attrs}
+        id={@id}
+        variant={@variant}
+        size="sm"
+        shape="circle"
+        aria-label={@label}
+        disabled={@disabled}
+        patch={@patch}
+        confirm={@confirm}
+        confirm_title={@confirm_title}
+        confirm_text={@confirm_text}
+        {@rest}
+      >
+        <.dm_mdi name={@icon} class={["size-4", @icon_class]} />
+      </.dm_btn>
+    </.dm_tooltip>
     """
   end
 
