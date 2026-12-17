@@ -194,7 +194,9 @@ defmodule Synapsis.Agent.Runtime.ProviderMessages do
          {:ok, blocks} <- map_all(content, &runtime_part/1),
          {:ok, tools} <- map_all(results, &runtime_result/1) do
       messages = if blocks == [], do: [], else: [%{role: role, content: blocks}]
-      {:ok, messages ++ tools}
+      # A repaired user message may carry both adjacent results and the next
+      # prompt. Close every call before presenting that prompt to the model.
+      {:ok, if(role == :user, do: tools ++ messages, else: messages ++ tools)}
     end
   end
 

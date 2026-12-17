@@ -706,7 +706,58 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
       refute has_element?(view, "[data-session-agent-meta]", "anthropic/test")
     end
 
-    test "handles session_compacted PubSub event and reloads messages", %{conn: conn} do
+    test "compaction updates the context estimate without truncating chat on reload or switch", %{
+      conn: conn
+    } do
+      {:ok, session} =
+        Sessions.create("__global__", %{provider: "anthropic", model: "test", agent: "main"})
+
+      {:ok, other} =
+        Sessions.create("__global__", %{provider: "anthropic", model: "test", agent: "main"})
+
+      messages =
+        for i <- 1..16 do
+          %Synapsis.Message{
+            id: Ecto.UUID.generate(),
+            session_id: session.id,
+            role: if(rem(i, 2) == 1, do: "user", else: "assistant"),
+            parts: [%Synapsis.Part.Text{content: "original-turn-#{i}"}],
+            token_count: if(i <= 6, do: 12_000, else: 10)
+          }
+        end
+
+      :ok = Synapsis.Message.persist_list(session.id, messages)
+      path = ~p"/agent/agents/main/sessions/#{session.id}"
+      {:ok, view, _html} = live(conn, path)
+      meta = "[data-session-status-meta]"
+      assert has_element?(view, meta, "Context: 72.1K tokens")
+
+      assert {:ok, %{removed: 6, kept: 10, summary_tokens: tokens}} =
+               Synapsis.Session.Compactor.maybe_compact(session.id, "test", context_window: 4096)
+
+      label = "Context: #{100 + tokens} tokens"
+      assert has_element?(view, meta, label)
+      assert Enum.map(chat_socket(view).assigns.messages, & &1.id) == Enum.map(messages, & &1.id)
+      assert chat_json(view) =~ "original-turn-16"
+      {:ok, reloaded, _} = live(conn, path)
+      assert has_element?(reloaded, meta, label)
+      render_patch(view, ~p"/agent/agents/main/sessions/#{other.id}")
+
+      send(
+        view.pid,
+        {:session_compacted, session.id, %{messages_removed: 6, summary_tokens: tokens}}
+      )
+
+      assert has_element?(view, meta, "Context: 0 tokens")
+      render_patch(view, path)
+      assert has_element?(view, meta, label)
+
+      :ok = Synapsis.Message.persist_list(session.id, Enum.reverse(messages))
+      {:ok, edited, _} = live(conn, path)
+      assert has_element?(edited, meta, "Context: 72.1K tokens")
+    end
+
+    test "handles a session_compacted event from an older publisher", %{conn: conn} do
       {:ok, session} =
         Sessions.create("__global__", %{provider: "anthropic", model: "test", agent: "main"})
 
@@ -718,7 +769,7 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
         {:session_compacted, session.id, %{messages_removed: 5, messages_kept: 10}}
       )
 
-      # View should not crash and messages assign should be refreshed
+      # A metadata-only event with no saved checkpoint leaves history unchanged.
       html = render(view)
       assert html =~ "text-primary/70"
     end

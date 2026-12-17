@@ -84,7 +84,7 @@ defmodule Synapsis.Message do
     append(session_id, struct(__MODULE__, atomize(attrs)))
   end
 
-  @doc "Replace a session's entire message list (used by compact/fork/share)."
+  @doc "Replace a session's entire message list (used by fork/share)."
   @spec persist_list(String.t(), [%__MODULE__{}]) :: :ok
   def persist_list(session_id, messages) when is_list(messages) do
     Store.replace_turns(session_id, encode_all(messages))
@@ -213,7 +213,8 @@ defmodule Synapsis.Message do
 
   defp encode_part(other), do: %{type: "unknown", raw: inspect(other)}
 
-  defp decode_turn(turn, session_id) do
+  @doc "Decode a durable turn from a session store snapshot."
+  def decode_turn(turn, session_id) do
     %__MODULE__{
       id: fetch(turn, :id),
       role: fetch(turn, :role),

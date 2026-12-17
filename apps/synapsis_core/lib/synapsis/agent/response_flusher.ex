@@ -213,6 +213,13 @@ defmodule Synapsis.Agent.ResponseFlusher do
       {:error, e}
   end
 
+  @doc "Close interrupted calls for provider replay without editing the transcript."
+  def for_request(messages, session_id) do
+    placeholder = Synapsis.Provider.RequestHistory.interrupted_tool_result_text()
+    {repaired, _added, _changed} = repair_messages(messages, session_id, placeholder, true)
+    repaired
+  end
+
   defp repair_messages(messages, session_id, result, is_error) do
     do_repair(messages, session_id, result, is_error, [], 0, false)
   end

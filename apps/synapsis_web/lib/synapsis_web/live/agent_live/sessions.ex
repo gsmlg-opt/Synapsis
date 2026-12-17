@@ -8,7 +8,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   alias Synapsis.{ContextWindow, Image, Providers, Sessions, VoiceSession}
   alias Synapsis.Agent.ModelOptions
   alias Synapsis.Agent.Tools.Approval
-  alias Synapsis.Session.{InputContext, PendingInputStore, Worker}
+  alias Synapsis.Session.{Compactor, InputContext, PendingInputStore, Worker}
   alias SynapsisServer.VoiceImageController
   alias SynapsisWeb.{ChatBridge, AgentLive.SessionChat, ToolResultView}
 
@@ -37,6 +37,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
        archived_sessions: [],
        current_session: nil,
        messages: [],
+       context_usage: {0, 0},
        branch_prompt: nil,
        queued_inputs: [],
        streaming_text: "",
@@ -112,6 +113,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
            show_sidebar: false,
            configured_models: Providers.configured_models(),
            messages: messages,
+           context_usage: if(voice_chat, do: {0, 0}, else: Compactor.context_usage(session.id)),
            voice_chat: voice_chat,
            voice_image_token: if(voice_chat, do: VoiceImageController.token(session.id)),
            branch_prompt: nil,
@@ -472,6 +474,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
            assign(socket,
              session_status: "streaming",
              messages: Sessions.get_messages(socket.assigns.current_session.id),
+             context_usage: Compactor.context_usage(socket.assigns.current_session.id),
              streaming_text: "",
              streaming_reasoning: "",
              tool_calls: %{}
@@ -925,7 +928,11 @@ defmodule SynapsisWeb.AgentLive.Sessions do
 
         case Sessions.regenerate(session.id, message_id) do
           :ok ->
-            {:noreply, assign(socket, :messages, Sessions.get_messages(session.id))}
+            {:noreply,
+             assign(socket,
+               messages: Sessions.get_messages(session.id),
+               context_usage: Compactor.context_usage(session.id)
+             )}
 
           {:error, reason} ->
             Logger.warning("session_regenerate_failed",
@@ -1385,13 +1392,13 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   defp handle_session_info({"auditing", _payload}, socket), do: {:noreply, socket}
 
   defp handle_session_info({:session_compacted, session_id, _metadata}, socket) do
-    messages =
-      case socket.assigns.current_session do
-        %{id: ^session_id} -> Sessions.get_messages(session_id, limit: 200)
-        _ -> socket.assigns.messages
-      end
+    case socket.assigns.current_session do
+      %{id: ^session_id} ->
+        {:noreply, assign(socket, :context_usage, Compactor.context_usage(session_id))}
 
-    {:noreply, assign(socket, :messages, messages)}
+      _ ->
+        {:noreply, socket}
+    end
   end
 
   defp handle_session_info({:system_message, %{type: :compaction} = payload}, socket) do
@@ -1637,7 +1644,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
           <%!-- Status bar --%>
           <.session_status_bar
             session_status={@session_status}
-            context_label={session_context_size_label(@messages)}
+            context_label={session_context_size_label(@messages, @context_usage)}
             model_label={session_model_label(@current_session)}
             has_session={true}
           />
@@ -2021,12 +2028,10 @@ defmodule SynapsisWeb.AgentLive.Sessions do
 
   defp running_session_status?(status), do: status in @running_statuses
 
-  defp session_context_size_label(messages) when is_list(messages) do
-    tokens = ContextWindow.total_tokens(messages)
+  defp session_context_size_label(messages, {covered, summary_tokens}) do
+    tokens = summary_tokens + ContextWindow.total_tokens(Enum.drop(messages, covered))
     "#{format_context_tokens(tokens)} #{token_unit(tokens)}"
   end
-
-  defp session_context_size_label(_messages), do: "0 tokens"
 
   attr(:roster, :map, required: true)
   attr(:permissions, :list, required: true)

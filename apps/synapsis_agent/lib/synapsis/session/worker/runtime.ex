@@ -122,26 +122,14 @@ defmodule Synapsis.Session.Worker.Runtime do
         Keyword.put(prompt_options, :memory_context, false)
       )
 
-    # Interrupted tool calls are closed before this turn's history is read.
-    # Providers reject a later request that still contains an unanswered call.
-    _ =
-      Synapsis.Agent.ResponseFlusher.ensure_tool_results(
-        data.session_id,
-        Synapsis.Provider.RequestHistory.interrupted_tool_result_text(),
-        true
-      )
-
-    {:ok, _} =
-      Synapsis.Session.Compactor.maybe_compact(data.session_id, agent[:model],
-        provider: agent[:provider],
-        context_window: agent[:model_context_window],
-        compact_ratio: agent[:compact_ratio],
-        extra_tokens:
-          Synapsis.ContextWindow.estimate_tokens(system_prompt <> content) +
-            length(image_parts) * 1_000
-      )
-
-    messages = Message.list_by_session(data.session_id)
+    context_options = [
+      provider: agent[:provider],
+      context_window: agent[:model_context_window],
+      compact_ratio: agent[:compact_ratio],
+      extra_tokens:
+        Synapsis.ContextWindow.estimate_tokens(system_prompt <> content) +
+          length(image_parts) * 1_000
+    ]
 
     user = %Message{
       id: Ecto.UUID.generate(),
@@ -169,9 +157,11 @@ defmodule Synapsis.Session.Worker.Runtime do
           user
       end
 
-    with {:ok, history} <- ProviderMessages.from_host(messages),
+    with {:ok, %{messages: recent, offset: offset}} <-
+           Synapsis.Session.Compactor.prepare(data.session_id, agent[:model], context_options),
+         messages = Synapsis.Agent.ResponseFlusher.for_request(recent, data.session_id),
+         {:ok, history} <- ProviderMessages.from_host(messages),
          {:ok, [input]} <- ProviderMessages.from_host([user]),
-         {:ok, offset} <- Store.count_turns(data.session_id),
          {:ok, meta} <- Store.get_meta(data.session_id),
          :ok <-
            commit_input(data.session_id, offset, [user], meta) do
@@ -527,6 +517,7 @@ defmodule Synapsis.Session.Worker.Runtime do
           inserted_at: DateTime.utc_now(),
           role: role,
           parts: message.parts,
+          token_count: Synapsis.ContextWindow.estimate_parts(message.parts),
           reply_presentation:
             if(role == "assistant" and data.reply_presentation,
               do: EventReply.stamp(data.reply_presentation.occurrence_id)

@@ -401,8 +401,35 @@ defmodule SynapsisServer.SessionControllerTest do
         })
       end
 
-      conn = post(conn, "/api/sessions/#{id}/compact", %{})
-      assert %{"status" => "ok", "compacted" => true} = json_response(conn, 200)
+      assert %{"data" => %{"messages" => before}} =
+               conn |> get("/api/sessions/#{id}") |> json_response(200)
+
+      assert length(before) == 16
+
+      assert %{"status" => "ok", "compacted" => true, "removed" => 6, "kept" => 10} =
+               conn |> post("/api/sessions/#{id}/compact", %{}) |> json_response(200)
+
+      assert %{"data" => %{"messages" => ^before}} =
+               conn |> get("/api/sessions/#{id}") |> json_response(200)
+
+      assert %{"messages" => exported} =
+               conn |> get("/api/sessions/#{id}/export") |> json_response(200)
+
+      assert Enum.map(exported, & &1["parts"]) == Enum.map(before, & &1["parts"])
+
+      # A message within the summarized prefix remains addressable by its original ID.
+      anchor = Enum.at(before, 2)["id"]
+
+      assert %{"data" => %{"id" => branch}} =
+               conn
+               |> post("/api/sessions/#{id}/fork", %{at_message: anchor})
+               |> json_response(201)
+
+      assert %{"data" => %{"messages" => forked}} =
+               conn |> get("/api/sessions/#{branch}") |> json_response(200)
+
+      assert Enum.map(forked, & &1["parts"]) == Enum.map(Enum.take(before, 3), & &1["parts"])
+      assert {:ok, {0, nil}} = Store.context_prefix(branch)
     end
   end
 

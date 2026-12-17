@@ -32,6 +32,7 @@ defmodule Synapsis.Session.Store do
   @list_page_size 10_000
   @presence_seek_budget 512
   @turn_page_seek_budget 512
+  @context_key "model_context"
 
   # ── key helpers ──────────────────────────────────────────────────────────
 
@@ -858,6 +859,122 @@ defmodule Synapsis.Session.Store do
       when is_binary(id) and is_integer(limit) and limit > 0 do
     with {:ok, keys} <- list_recent_turn_keys(id, limit) do
       read_turn_keys(keys)
+    end
+  end
+
+  @doc """
+  Read the model checkpoint and uncovered turns. Only key metadata is read
+  for the covered prefix. An edit, import or rollback invalidates a checkpoint
+  even if the number of turns and the final message ID did not change.
+  """
+  def context_snapshot(id) do
+    with {:ok, checkpoint, revision} <- read_checkpoint(id),
+         {:ok, records} <- context_index(id, session_prefix(id) <> "turns0"),
+         versions = Enum.map(records, & &1.mod_revision),
+         {covered, summary} = current_checkpoint(checkpoint, versions),
+         keys = records |> Enum.drop(covered) |> Enum.map(& &1.key),
+         {:ok, turns} <- read_turn_keys(keys) do
+      {:ok,
+       %{
+         turns: turns,
+         summary: summary,
+         covered: covered,
+         versions: versions,
+         offset: length(records),
+         revision: revision
+       }}
+    end
+  end
+
+  @doc "Read a valid summary for a loaded transcript without fetching turn payloads."
+  def context_prefix(id) do
+    with {:ok, %{version: 1, covered: n} = checkpoint, _} when is_integer(n) and n > 0 <-
+           read_checkpoint(id),
+         {:ok, records} <- context_index(id, turn_key(id, n)) do
+      {:ok, current_checkpoint(checkpoint, Enum.map(records, & &1.mod_revision))}
+    else
+      {:ok, _, _} -> {:ok, {0, nil}}
+      error -> error
+    end
+  end
+
+  defp context_index(id, end_key) do
+    with {:ok, records} <- context_records(turns_prefix(id), end_key, []),
+         true <- Enum.with_index(records) |> Enum.all?(fn {r, i} -> r.key == turn_key(id, i) end) do
+      {:ok, records}
+    else
+      false -> {:error, :invalid_turn_sequence}
+      error -> error
+    end
+  end
+
+  defp context_records(start_key, end_key, tail) do
+    case KV.list(
+           range: {start_key, end_key},
+           order: :desc,
+           keys_only: true,
+           limit: @list_page_size,
+           queue: true,
+           timeout: 5_000
+         ) do
+      {:ok, records, %{has_more: true, last_key: last_key}} when last_key < end_key ->
+        context_records(start_key, last_key, Enum.reverse(records, tail))
+
+      {:ok, records, %{has_more: false}} ->
+        {:ok, Enum.reverse(records, tail)}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp read_checkpoint(id) do
+    case value_snapshot(id, @context_key) do
+      {:ok, %{value: value, revision: revision}} -> {:ok, value, revision}
+      :not_found -> {:ok, nil, 0}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp current_checkpoint(
+         %{version: 1, covered: n, source_revision: source, summary: summary},
+         versions
+       )
+       when is_integer(n) and n > 0 and n <= length(versions) and is_binary(summary) do
+    # Concord revisions increase on every write, including replacement of a
+    # single earlier turn. Appending after the checkpoint leaves this max alone.
+    if Enum.max(Enum.take(versions, n)) == source, do: {n, summary}, else: {0, nil}
+  end
+
+  defp current_checkpoint(_, _), do: {0, nil}
+
+  @doc "Publish a derived model checkpoint without replacing any turn or metadata."
+  def save_context(id, snapshot, covered, summary)
+      when is_integer(covered) and covered > 0 and covered <= snapshot.offset and
+             is_binary(summary) do
+    key = value_key(id, @context_key)
+    versions = Enum.take(snapshot.versions, covered)
+    value = %{version: 1, covered: covered, source_revision: Enum.max(versions), summary: summary}
+
+    comparison =
+      if snapshot.revision == 0,
+        do: {:exists, key, :==, false},
+        else: {:mod_revision, key, :==, snapshot.revision}
+
+    spec = %{
+      compare: [
+        comparison,
+        {:exists, deletion_key(id), :==, false},
+        {:mod_revision, turn_key(id, covered - 1), :==, List.last(versions)}
+      ],
+      success: [{:put, key, value, %{}}],
+      failure: []
+    }
+
+    case KV.txn(spec, timeout: 5_000) do
+      {:ok, %{succeeded: true}} -> :ok
+      {:ok, %{succeeded: false}} -> {:error, :conflict}
+      {:error, _} = error -> error
     end
   end
 
