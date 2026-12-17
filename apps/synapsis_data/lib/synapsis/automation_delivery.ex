@@ -21,6 +21,19 @@ defmodule Synapsis.AutomationDelivery do
 
   def observation_entries(_), do: []
 
+  @doc "Read the original session's durable acknowledgement of one assistant announcement."
+  def announcement(source, id) do
+    deadline = System.monotonic_time(:millisecond) + 5_000
+
+    with {:ok, receipts} <- receipts(source, %{}, deadline),
+         %{} = receipt <- Map.get(receipts, "#{source}/#{id}/announce") do
+      outcome(receipt, source, id, deadline)
+    else
+      nil -> :not_found
+      error -> error
+    end
+  end
+
   def project_page(runs, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
     runs
     |> Enum.reduce_while({[], %{}}, fn run, {acc, sources} ->

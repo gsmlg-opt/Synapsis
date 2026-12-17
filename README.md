@@ -4,7 +4,7 @@ A resident personal agent built with Elixir/Phoenix and the Backplane agent runt
 
 ## Architecture
 
-Phoenix umbrella with 10 apps and a strict acyclic dependency graph:
+Phoenix umbrella with 12 apps and an acyclic dependency graph:
 
 ```text
 apps/
@@ -12,7 +12,9 @@ apps/
 |-- synapsis_provider/   # Anthropic / OpenAI-compatible / Google transports
 |-- synapsis_core/       # tools, PubSub, memory, git/worktree, file watching
 |-- synapsis_workspace/  # workspace resources, blob store, projections, search
+|-- synapsis_local_agents/ # direct Codex and Sigma threads and turns
 |-- synapsis_agent/      # Backplane runtime, tool catalog, session workers, heartbeats
+|-- synapsis_samgita/    # project coordination and task execution
 |-- synapsis_mcp/        # MCP client (backplane_mcp_protocol)
 |-- synapsis_sandbox/    # JSON-RPC stdio bridge for sandbox runtimes
 |-- synapsis_server/     # Phoenix endpoint, channels, REST/SSE
@@ -25,7 +27,9 @@ synapsis_data
  <- synapsis_provider
  <- synapsis_core
  <- synapsis_workspace
+ <- synapsis_local_agents
  <- synapsis_agent
+ <- synapsis_samgita
  <- synapsis_mcp
  <- synapsis_sandbox
  <- synapsis_server
@@ -89,6 +93,28 @@ MCP tool calls have a 300-second client timeout by default. To override it, set
 `tool_timeout_sec = 480` in the server's `[[mcps]]` entry in `mcp.toml`. The
 setting accepts whole seconds from 1 to 600 and applies to new calls after the
 config reloads. MCP initialization and tool discovery have separate timeouts.
+
+### Delegate a development task to Codex or Sigma
+
+Start a configured Codex or Sigma instance in **Local Agents**. In **Settings →
+Tools**, create a Toolset with the four **Orchestration** tools below. Assign
+it under **Tools** on the native Agent that will delegate work. These tools
+are off by default. Project assignments still go through Samgita.
+
+| Tool | What it does |
+|------|--------------|
+| `synapsis::local_agents_list` | Lists up to 50 running agents with their names, kinds and IDs. |
+| `synapsis::local_task_start` | Takes `agent_id` and a self-contained `prompt` of up to 16 KiB. Opens a fresh thread in the target's configured working directory or repository and returns a `task_id`. |
+| `synapsis::local_task_status` | Takes a `task_id` to read the outcome and delivery receipt. Omit it for the ten newest tasks in this conversation. |
+| `synapsis::local_task_interrupt` | Takes a `task_id` to request cancellation. Only `interrupted` confirms that the task stopped. |
+
+The original chat receives a completion message with up to 4 KiB of final
+public text. If the chat is busy, the message waits until the turn ends.
+Open the local agent's thread for the full result. A task marked
+`recovery_required` may still be running and can be interrupted. If the
+observer is lost, Synapsis restarts, or an hour passes without confirmation,
+check the thread before retrying an `unknown_outcome` task. Synapsis never
+automatically resubmits it.
 
 ### Docker Compose state
 

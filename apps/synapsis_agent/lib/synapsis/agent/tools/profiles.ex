@@ -30,6 +30,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
     Filesystem,
     Freshness,
     HostMemory,
+    LocalDelegation,
     MCP,
     MCPResources,
     MemoryDomain,
@@ -70,6 +71,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
   @session_status SessionStatus.names()
   @history SessionHistory.names()
   @directory AgentDirectory.names()
+  @local_delegation LocalDelegation.names()
   @inspection ToolInspection.names()
   @automations Automations.names()
   @automation_configuration AutomationConfiguration.names()
@@ -121,6 +123,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
       @session_directory ++
       @history ++
       @directory ++
+      @local_delegation ++
       @automations ++
       @automation_management ++
       @automation_configuration ++
@@ -249,6 +252,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
             @session_directory ++
             @history ++
             @directory ++
+            @local_delegation ++
             @automations ++
             @automation_management ++
             @automation_configuration ++
@@ -550,6 +554,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
               @session_directory ++
               @history ++
               @directory ++
+              @local_delegation ++
               @automations ++
               @automation_management ++
               @automation_configuration ++
@@ -614,6 +619,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
          {:ok, status} <- status_descriptors(context, scope, names, agent),
          {:ok, history} <- history_descriptors(context, scope, names, agent),
          {:ok, directory} <- directory_descriptors(context, scope, names),
+         {:ok, delegation} <- delegation_descriptors(context, scope, names),
          {:ok, automations} <- automation_descriptors(context, scope, names),
          {:ok, automation_management} <- automation_management_descriptors(context, scope, names),
          {:ok, automation_configuration} <-
@@ -637,6 +643,7 @@ defmodule Synapsis.Agent.Tools.Profiles do
            sessions ++
            history ++
            directory ++
+           delegation ++
            automations ++
            automation_management ++
            automation_configuration ++
@@ -702,6 +709,19 @@ defmodule Synapsis.Agent.Tools.Profiles do
           })
         ),
       else: {:ok, []}
+  end
+
+  defp delegation_descriptors(context, scope, names) do
+    if Enum.any?(names, &(&1 in @local_delegation)) do
+      LocalDelegation.descriptors(
+        Map.merge(scope, %{
+          session_id: context.session.id,
+          primary?: Map.get(context, :tool_primary?, true)
+        })
+      )
+    else
+      {:ok, []}
+    end
   end
 
   defp automation_descriptors(context, scope, names) do
@@ -1236,6 +1256,9 @@ defmodule Synapsis.Agent.Tools.Profiles do
   defp permission_level(name) when name in @code_mode, do: CodeMode.permission_level(name)
 
   defp permission_level(name) when name in @local, do: NativeLocal.permission_level(name)
+
+  defp permission_level(name) when name in @local_delegation,
+    do: LocalDelegation.permission_level(name)
 
   defp permission_level(name) when name in @process_inspection,
     do: ProcessInspection.permission_level(name)

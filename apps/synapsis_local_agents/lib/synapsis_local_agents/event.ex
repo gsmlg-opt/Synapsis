@@ -6,7 +6,8 @@ defmodule SynapsisLocalAgents.Event do
   `:turn_started`, `:turn_recovery_required` (unconfirmed after reconnect),
   `:turn_completed` (`data.status` ∈ "completed" | "interrupted" | "failed",
   optional `data.error` message),
-  `:item_started` / `:item_completed` (`data.item: %{type, text}`),
+  `:item_started` / `:item_completed` (`data.item: %{type, text}`, optional
+  `phase` distinguishes Codex commentary from final answers),
   `:item_delta` (`data.delta`), `:interaction` (`data: %{method, decision}`).
   """
   @enforce_keys [:type]

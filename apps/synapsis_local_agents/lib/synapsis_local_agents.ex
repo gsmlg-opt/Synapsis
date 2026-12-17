@@ -1,6 +1,6 @@
 defmodule SynapsisLocalAgents do
   @moduledoc """
-  Facade for managing local agents (Codex today, more later): process lifecycle,
+  Facade for managing local agents (Codex and Sigma): process lifecycle,
   threads and turns. `agent_id` is the `Synapsis.LocalAgentConfig` id.
   """
 
@@ -35,6 +35,18 @@ defmodule SynapsisLocalAgents do
 
   def subscribe_all, do: Phoenix.PubSub.subscribe(Synapsis.PubSub, "local_agents")
 
+  @doc """
+  Pin requests to one running adapter. A runner can outlive its adapter, so a
+  multi-step delegation must never continue against a replacement process.
+  """
+  def pin(agent_id) when is_binary(agent_id) do
+    case safe(fn -> Runner.adapter(agent_id) end, :busy) do
+      pid when is_pid(pid) -> {:ok, {agent_id, pid}}
+      :busy -> {:error, :busy}
+      _ -> {:error, :not_running}
+    end
+  end
+
   def list_threads(agent_id), do: request(agent_id, :list_threads, [])
   def start_thread(agent_id), do: request(agent_id, :start_thread, [])
   def read_thread(agent_id, thread_id), do: request(agent_id, :read_thread, [thread_id])
@@ -49,9 +61,15 @@ defmodule SynapsisLocalAgents do
 
   # Adapters bound every call with their own timeout; an adapter (or a busy
   # Runner) must never take the caller — e.g. a LiveView — down with it.
-  defp request(agent_id, fun, args) do
+  defp request({agent_id, adapter}, fun, args) when is_pid(adapter),
+    do: request(agent_id, fun, args, adapter)
+
+  defp request(agent_id, fun, args), do: request(agent_id, fun, args, nil)
+
+  defp request(agent_id, fun, args, expected) do
     with pid when is_pid(pid) <- Runner.whereis(agent_id),
-         {module, adapter} <- safe(fn -> Runner.adapter_ref(pid) end, :busy) do
+         {module, adapter} <- safe(fn -> Runner.adapter_ref(pid) end, :busy),
+         true <- is_nil(expected) or expected == adapter do
       safe(fn -> apply(module, fun, [adapter | args]) end, &{:error, {:adapter_exit, &1}})
     else
       :busy -> {:error, :busy}

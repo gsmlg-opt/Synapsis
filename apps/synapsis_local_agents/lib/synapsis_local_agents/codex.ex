@@ -282,7 +282,7 @@ defmodule SynapsisLocalAgents.Codex do
       thread_id: p["threadId"],
       turn_id: p["turnId"],
       item_id: item["id"],
-      data: %{item: %{type: item["type"], text: item_text(item)}}
+      data: %{item: %{type: item["type"], text: item_text(item), phase: item["phase"]}}
     }
   end
 
