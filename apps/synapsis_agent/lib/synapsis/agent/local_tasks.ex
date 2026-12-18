@@ -3,8 +3,9 @@ defmodule Synapsis.Agent.LocalTasks do
   Direct development tasks in a new thread on an already running local agent.
 
   A supervised observer outlives the initiating tool call and owns one receipt.
-  It never restarts the external work. Only an exact terminal event confirms an
-  outcome. The original session serializes announcements with its normal turns.
+  A replacement can resume the saved turn but never submit work. Only an exact
+  event or client record confirms an outcome. The original session serializes
+  announcements with its normal turns.
   """
 
   require Logger
@@ -18,6 +19,7 @@ defmodule Synapsis.Agent.LocalTasks do
   @active ~w(starting running recovery_required)
   @terminal ~w(completed interrupted failed)
   @start_wait_ms 2_000
+  @recovery_wait_ms 45_000
   @observation_ms :timer.hours(1)
   @summary_bytes 4_096
 
@@ -53,18 +55,173 @@ defmodule Synapsis.Agent.LocalTasks do
 
   def recent(session) do
     with {:ok, tasks, more} <- Store.recent(session, 10) do
-      entries = Enum.map(tasks, fn task -> observed(session, task) |> Map.delete("summary") end)
+      entries =
+        Enum.map(tasks, fn task ->
+          observed(session, task) |> public() |> Map.delete("summary")
+        end)
+
       {:ok, %{"tasks" => entries, "truncated" => more}}
     end
   end
+
+  @doc "Read a page of conversation tasks and their delivery receipts without contacting a client."
+  def history(session, before \\ nil) do
+    with {:ok, entries, next, _} <- history_page(session, before, nil), do: {:ok, entries, next}
+  end
+
+  # Keep a single receipt snapshot for a scan, even across many history pages.
+  # Reconciliation reads a fresh receipt before attempting any write.
+  defp history_page(session, before, reader) do
+    with {:ok, tasks, next} <- Store.page(session, 10, before),
+         {:ok, reader} <- delivery_reader(session, tasks, reader) do
+      entries = Enum.map(tasks, &history_entry(session, &1, reader))
+      {:ok, entries, next, reader}
+    end
+  end
+
+  defp delivery_reader(session, tasks, reader) do
+    if is_nil(reader) and Enum.any?(tasks, &(&1["status"] not in @active)),
+      do: AutomationDelivery.announcement_reader(session),
+      else: {:ok, reader}
+  end
+
+  defp history_entry(session, %{"status" => state} = task, _) when state in @active,
+    do: observed(session, task, true) |> public()
+
+  defp history_entry(_, task, read) do
+    case read.(announcement_id(task)) do
+      {:ok, receipt} -> Map.put(public(task), "delivery", receipt)
+      :not_found -> Map.put(public(task), "delivery", %{"status" => "missing"})
+    end
+  end
+
+  @doc "Check this conversation on reopen or when its adapter comes online. Run outside the LiveView."
+  def recover_session(session, agent_id \\ nil) do
+    recover_page(session, agent_id, nil, nil)
+  end
+
+  defp recover_page(session, agent_id, cursor, reader) do
+    with {:ok, entries, next, reader} <- history_page(session, cursor, reader) do
+      ids =
+        for task <- entries,
+            is_nil(agent_id) or task["agent_id"] == agent_id,
+            recoverable?(task),
+            do: task["task_id"]
+
+      if ids != [] do
+        Synapsis.Tool.TaskSupervisor
+        |> Task.Supervisor.async_stream_nolink(
+          ids,
+          &recover(session, &1),
+          max_concurrency: 3,
+          timeout: @recovery_wait_ms + 5_000,
+          on_timeout: :kill_task
+        )
+        |> Enum.each(fn
+          {:exit, _} -> Logger.warning("local_task_recovery_stopped", session_id: session)
+          _ -> :ok
+        end)
+      end
+
+      if next, do: recover_page(session, agent_id, next, reader), else: :ok
+    end
+  end
+
+  defp recoverable?(%{"status" => "unknown_outcome", "thread_id" => th, "turn_id" => tu}),
+    do: is_binary(th) and th != "" and is_binary(tu) and tu != ""
+
+  defp recoverable?(%{"status" => status, "delivery" => %{"status" => delivery}}),
+    do: status in @terminal and delivery in ["missing", "deferred"]
+
+  defp recoverable?(_), do: false
+
+  @doc "Reconcile one saved task. Only a new invocation of start/4 can dispatch work."
+  def recover(session, id) do
+    # A reservation may be visible just before its original observer starts.
+    # A recovery check must never take that observer's registry slot.
+    with {:ok, task} <- Store.fetch(session, id) do
+      if task["status"] == "starting" or owner(session, id) != [] do
+        {:ok, detail(session, task)}
+      else
+        with {:ok, pid, reply_to} <-
+               start_observer(fn reply_to ->
+                 recover_owned(session, task, reply_to)
+               end) do
+          await_receipt(session, id, pid, reply_to, @recovery_wait_ms)
+        end
+      end
+    end
+  end
+
+  defp recover_owned(session, %{"task_id" => id} = task, reply_to) do
+    key = {__MODULE__, session, id}
+
+    case Registry.register(@registry, key, :checking) do
+      {:ok, _} ->
+        case reconcile(session, task) do
+          {:observe, task, target, monitor, output} ->
+            Registry.update_value(@registry, key, fn _ -> %{target: target, progress: nil} end)
+            changed(session)
+            watch(session, task, monitor, output, reply_to)
+
+          result ->
+            Registry.unregister(@registry, key)
+            send(reply_to, {reply_to, result})
+        end
+
+      {:error, {:already_registered, _}} ->
+        send(reply_to, {reply_to, status(session, id)})
+    end
+  end
+
+  defp reconcile(session, %{"status" => state} = task) when state in @terminal do
+    case AutomationDelivery.announcement(session, announcement_id(task)) do
+      :not_found -> announce(session, task)
+      {:ok, %{"status" => "deferred"}} -> Sessions.ensure_running(session)
+      _ -> :ok
+    end
+
+    status(session, task["task_id"])
+  end
+
+  defp reconcile(session, %{"thread_id" => thread, "turn_id" => turn, "kind" => kind} = task)
+       when is_binary(thread) and thread != "" and is_binary(turn) and turn != "" do
+    agent = task["agent_id"]
+
+    with {:ok, {_, adapter} = target, identity} <- Local.task_target(agent),
+         true <- identity.kind == kind and task["backend"] in [nil, identity.backend],
+         monitor = Process.monitor(adapter),
+         :ok <- Local.subscribe(agent),
+         {:ok, %{status: state, text: text}} <- Local.recover_turn(target, thread, turn) do
+      output = if is_binary(text) and text != "", do: bounded(text)
+
+      case state do
+        "running" ->
+          with {:ok, active} <-
+                 save(session, task, %{"status" => "running", "backend" => identity.backend}) do
+            {:observe, active, target, monitor, output}
+          end
+
+        terminal when terminal in @terminal ->
+          finish(session, task, terminal, nil, output)
+      end
+    else
+      false -> {:error, :target_changed}
+      {:error, :not_running} = error -> error
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  defp reconcile(_session, _task), do: {:error, :unconfirmed}
 
   def interrupt(session, id) do
     with {:ok, task} <- status(session, id) do
       case task do
         %{"status" => state, "thread_id" => thread, "turn_id" => turn}
         when state in ["running", "recovery_required"] ->
-          with [{_, target}] <- owner(session, id),
+          with [{pid, %{target: target}}] <- owner(session, id),
                :ok <- Local.interrupt_turn(target, thread, turn) do
+            send(pid, :interrupt_requested)
             {:ok, Map.put(task, "interrupt_requested", true)}
           else
             _ -> {:error, :unknown_outcome}
@@ -85,13 +242,14 @@ defmodule Synapsis.Agent.LocalTasks do
   end
 
   defp submit(session, id, agent_id, prompt) do
-    with %{name: name, kind: kind} <- LocalAgentConfigs.get(agent_id),
-         {:ok, target} <- Local.pin(agent_id) do
+    with %{} <- LocalAgentConfigs.get(agent_id),
+         {:ok, target, identity} <- Local.task_target(agent_id) do
       task = %{
         "task_id" => id,
         "agent_id" => agent_id,
-        "agent_name" => name,
-        "kind" => kind,
+        "agent_name" => identity.name,
+        "kind" => identity.kind,
+        "backend" => identity.backend,
         "status" => "starting",
         "created_at" => DateTime.utc_now() |> DateTime.to_iso8601()
       }
@@ -108,35 +266,53 @@ defmodule Synapsis.Agent.LocalTasks do
   end
 
   defp launch(session, task, target, prompt) do
-    # A late reply must not land in the caller's mailbox after it got a receipt.
-    reply_to = Process.alias()
-
-    case Task.Supervisor.start_child(Synapsis.Tool.TaskSupervisor, fn ->
-           run(session, task, target, prompt, reply_to)
-         end) do
-      {:ok, pid} ->
-        monitor = Process.monitor(pid)
-
-        result =
-          receive do
-            {^reply_to, result} -> result
-            {:DOWN, ^monitor, :process, ^pid, _} -> :check_receipt
-          after
-            @start_wait_ms -> :check_receipt
-          end
-
-        Process.unalias(reply_to)
-        Process.demonitor(monitor, [:flush])
-        if result == :check_receipt, do: status(session, task["task_id"]), else: result
+    case start_observer(fn reply_to -> run(session, task, target, prompt, reply_to) end) do
+      {:ok, pid, reply_to} ->
+        await_receipt(session, task["task_id"], pid, reply_to, @start_wait_ms)
 
       {:error, _} ->
-        Process.unalias(reply_to)
         finish(session, task, "failed", "observer_unavailable")
     end
   end
 
+  defp start_observer(fun) do
+    # A late reply must not land in the caller's mailbox after it got a receipt.
+    reply_to = Process.alias()
+
+    case Task.Supervisor.start_child(Synapsis.Tool.TaskSupervisor, fn -> fun.(reply_to) end) do
+      {:ok, pid} ->
+        {:ok, pid, reply_to}
+
+      {:error, _} = error ->
+        Process.unalias(reply_to)
+        error
+    end
+  end
+
+  defp await_receipt(session, id, pid, reply_to, timeout) do
+    monitor = Process.monitor(pid)
+
+    result =
+      receive do
+        {^reply_to, result} -> result
+        {:DOWN, ^monitor, :process, ^pid, _} -> :check_receipt
+      after
+        timeout -> :check_receipt
+      end
+
+    Process.unalias(reply_to)
+    Process.demonitor(monitor, [:flush])
+    if result == :check_receipt, do: status(session, id), else: result
+  end
+
   defp run(session, task, {agent_id, adapter} = target, prompt, reply_to) do
-    {:ok, _} = Registry.register(@registry, {__MODULE__, session, task["task_id"]}, target)
+    {:ok, _} =
+      Registry.register(@registry, {__MODULE__, session, task["task_id"]}, %{
+        target: target,
+        progress: nil
+      })
+
+    changed(session)
     monitor = Process.monitor(adapter)
     :ok = Local.subscribe(agent_id)
 
@@ -147,9 +323,7 @@ defmodule Synapsis.Agent.LocalTasks do
         {:ok, %{turn_id: turn}} when is_binary(turn) and turn != "" ->
           case save(session, prepared, %{"status" => "running", "turn_id" => turn}) do
             {:ok, active} ->
-              send(reply_to, {reply_to, {:ok, active}})
-              Process.send_after(self(), :observation_expired, @observation_ms)
-              observe(session, active, monitor, nil)
+              watch(session, active, monitor, nil, reply_to)
 
             {:error, _} ->
               send(reply_to, {reply_to, {:error, :unknown_outcome}})
@@ -166,12 +340,22 @@ defmodule Synapsis.Agent.LocalTasks do
     end
   end
 
+  defp watch(session, task, monitor, output, reply_to) do
+    send(reply_to, {reply_to, {:ok, public(task)}})
+    Process.send_after(self(), :observation_expired, @observation_ms)
+    observe(session, task, monitor, output)
+  end
+
   defp observe(session, task, monitor, output) do
     %{"agent_id" => agent, "thread_id" => thread, "turn_id" => turn} = task
 
     receive do
       {:local_agent_event, %Event{agent_id: ^agent, thread_id: ^thread, turn_id: ^turn} = event} ->
         case event do
+          %Event{type: :item_started, data: %{item: %{type: type}}} ->
+            progress(session, task, if(type == "agentMessage", do: :writing, else: :working))
+            observe(session, task, monitor, output)
+
           %Event{type: :item_completed, data: %{item: %{type: "agentMessage", text: text} = item}}
           when is_binary(text) and text != "" and
                  (not is_map_key(item, :phase) or item.phase in [nil, "final_answer"]) ->
@@ -195,9 +379,27 @@ defmodule Synapsis.Agent.LocalTasks do
       :observation_expired ->
         finish(session, task, "unknown_outcome", "observation_timeout")
 
+      :interrupt_requested ->
+        progress(session, task, :cancelling)
+        observe(session, task, monitor, output)
+
       {:local_agent_event, _} ->
         observe(session, task, monitor, output)
     end
+  end
+
+  # Keep transient activity out of the durable receipt. Do not expose streamed
+  # text, tool arguments or commentary to the parent conversation.
+  defp progress(session, task, stage) do
+    key = {__MODULE__, session, task["task_id"]}
+
+    {next, previous} =
+      Registry.update_value(@registry, key, fn
+        %{progress: :cancelling} = state -> state
+        state -> %{state | progress: stage}
+      end)
+
+    if next != previous, do: changed(session)
   end
 
   defp finish(session, task, status, reason, output \\ nil) do
@@ -206,33 +408,45 @@ defmodule Synapsis.Agent.LocalTasks do
     result = if output && status == "completed", do: Map.merge(result, output), else: result
 
     with {:ok, final} <- save(session, task, result) do
-      heading = "#{final["agent_name"]} · local task #{final["task_id"]} · #{status}"
-      summary = if final["truncated"], do: final["summary"] <> "…", else: final["summary"]
-      text = Enum.join(Enum.reject([heading, summary || reason], &is_nil/1), "\n\n")
+      announce(session, final)
+      {:ok, public(final)}
+    end
+  end
 
-      case Sessions.append_automation_result(session, text,
-             run_id: final["task_id"],
-             timeout: 5_000
-           ) do
-        {:ok, _} ->
-          :ok
+  # A previous uncertainty notice is a separate message. Resolution has its
+  # own stable ID so replay cannot suppress the answer or post it twice.
+  defp announcement_id(%{"resolved" => true, "status" => state} = task) when state in @terminal,
+    do: task["task_id"] <> "/result"
 
-        {:error, _} ->
-          Logger.warning("local_task_announcement_unconfirmed",
-            session_id: session,
-            task_id: final["task_id"]
-          )
-      end
+  defp announcement_id(task), do: task["task_id"]
 
-      {:ok, final}
+  defp announce(session, task) do
+    heading = "#{task["agent_name"]} · local task #{task["task_id"]} · #{task["status"]}"
+    summary = if task["truncated"], do: task["summary"] <> "…", else: task["summary"]
+    text = Enum.join(Enum.reject([heading, summary || task["reason"]], &is_nil/1), "\n\n")
+
+    case Sessions.append_automation_result(session, text,
+           run_id: announcement_id(task),
+           timeout: 5_000
+         ) do
+      {:ok, _} ->
+        changed(session)
+
+      {:error, _} ->
+        Logger.warning("local_task_announcement_unconfirmed",
+          session_id: session,
+          task_id: task["task_id"]
+        )
     end
   end
 
   defp save(session, task, attrs) do
-    next = Map.merge(task, attrs)
+    next = task |> Map.delete("reason") |> Map.merge(attrs)
+    next = if task["status"] == "unknown_outcome", do: Map.put(next, "resolved", true), else: next
 
     case Store.update(session, task, next) do
       :ok ->
+        changed(session)
         {:ok, next}
 
       {:error, :unknown_outcome} = error ->
@@ -249,26 +463,41 @@ defmodule Synapsis.Agent.LocalTasks do
   end
 
   defp detail(session, %{"status" => status} = task) when status in @active,
-    do: observed(session, task)
+    do: observed(session, task) |> public()
 
   defp detail(session, task) do
     delivery =
-      case AutomationDelivery.announcement(session, task["task_id"]) do
+      case AutomationDelivery.announcement(session, announcement_id(task)) do
         {:ok, receipt} -> receipt
         _ -> %{"status" => "unknown_outcome"}
       end
 
-    Map.put(task, "delivery", delivery)
+    Map.put(public(task), "delivery", delivery)
   end
 
-  defp observed(session, %{"status" => status} = task) when status in @active do
+  defp public(task), do: Map.drop(task, ["backend", "resolved"])
+
+  defp changed(session),
+    do:
+      Phoenix.PubSub.broadcast(
+        Synapsis.PubSub,
+        "session:#{session}",
+        {:local_task_changed, session}
+      )
+
+  defp observed(session, task, progress? \\ false)
+
+  defp observed(session, %{"status" => status} = task, progress?) when status in @active do
     case owner(session, task["task_id"]) do
-      [{pid, _}] when is_pid(pid) -> task
-      [] -> Map.merge(task, %{"status" => "unknown_outcome", "reason" => "observer_lost"})
+      [{_, %{progress: stage}}] ->
+        if progress? and stage != nil, do: Map.put(task, "progress", stage), else: task
+
+      _ ->
+        Map.merge(task, %{"status" => "unknown_outcome", "reason" => "observer_lost"})
     end
   end
 
-  defp observed(_session, task), do: task
+  defp observed(_session, task, _progress?), do: task
 
   defp owner(session, id), do: Registry.lookup(@registry, {__MODULE__, session, id})
 

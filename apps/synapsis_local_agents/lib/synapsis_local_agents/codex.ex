@@ -75,6 +75,32 @@ defmodule SynapsisLocalAgents.Codex do
   defp no_rollout?(_), do: false
 
   @impl SynapsisLocalAgents.Adapter
+  def recover_turn(pid, thread_id, turn_id) do
+    with {:ok, %{"thread" => %{"id" => ^thread_id, "turns" => turns}}} when is_list(turns) <-
+           request(pid, "thread/resume", %{"threadId" => thread_id}),
+         [%{"status" => status} = turn] when status in ~w(inProgress completed failed interrupted) <-
+           Enum.filter(turns, &match?(%{"id" => ^turn_id}, &1)) do
+      status = if status == "inProgress", do: "running", else: status
+      {:ok, %{status: status, text: final_text(turn["items"])}}
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  defp final_text(items) when is_list(items) do
+    Enum.reduce(items, nil, fn
+      %{"type" => "agentMessage", "text" => text} = item, previous
+      when is_binary(text) and text != "" ->
+        if item["phase"] in [nil, "final_answer"], do: text, else: previous
+
+      _, previous ->
+        previous
+    end)
+  end
+
+  defp final_text(_), do: nil
+
+  @impl SynapsisLocalAgents.Adapter
   def start_turn(pid, thread_id, text) do
     with {:ok, result} <-
            request(pid, "turn/start", %{"threadId" => thread_id, "input" => [text_input(text)]}),
@@ -185,6 +211,7 @@ defmodule SynapsisLocalAgents.Codex do
 
   @impl GenServer
   def terminate(_reason, %{session: session}) when is_pid(session) do
+    # TODO(upstream): gsmlg-opt/Samgita#8 — verify a quiet stdio cleanup when the port owner exits.
     Session.close(session)
   catch
     :exit, _ -> :ok

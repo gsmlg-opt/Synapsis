@@ -80,6 +80,55 @@ defmodule SynapsisLocalAgents.CodexTest do
 
   @no_rollout %{"code" => -32600, "message" => "no rollout found for thread id th-new"}
 
+  test "recover_turn resumes only the exact turn and ignores commentary and later turns",
+       %{pid: pid, session: s} do
+    turns = [
+      %{
+        "id" => "tu-1",
+        "status" => "completed",
+        "items" => [
+          %{"type" => "agentMessage", "text" => "first"},
+          %{"type" => "agentMessage", "text" => "answer", "phase" => "final_answer"},
+          %{"type" => "agentMessage", "text" => "progress", "phase" => "commentary"}
+        ]
+      },
+      %{"id" => "tu-2", "status" => "failed", "items" => []}
+    ]
+
+    {result, wire} =
+      answering(s, "thread/resume", %{"thread" => %{"id" => "th-1", "turns" => turns}}, fn ->
+        Codex.recover_turn(pid, "th-1", "tu-1")
+      end)
+
+    assert wire["params"] == %{"threadId" => "th-1"}
+    assert result == {:ok, %{status: "completed", text: "answer"}}
+    refute_receive {:sent, _, %{"method" => "turn/start"}}
+  end
+
+  test "recovery distinguishes a live turn from missing, mismatched and ambiguous records",
+       %{pid: pid, session: s} do
+    active = %{"id" => "tu-1", "status" => "inProgress", "items" => []}
+
+    recover = fn id, turns ->
+      {result, _} =
+        answering(s, "thread/resume", %{"thread" => %{"id" => id, "turns" => turns}}, fn ->
+          Codex.recover_turn(pid, "th-1", "tu-1")
+        end)
+
+      result
+    end
+
+    assert {:ok, %{status: "running"}} = recover.("th-1", [active])
+
+    assert {:ok, %{status: "interrupted"}} =
+             recover.("th-1", [%{active | "status" => "interrupted"}])
+
+    assert {:error, :unconfirmed} = recover.("other", [active])
+    assert {:error, :unconfirmed} = recover.("th-1", [%{active | "id" => "other"}])
+    assert {:error, :unconfirmed} = recover.("th-1", [active, active])
+    assert {:error, :unconfirmed} = recover.("th-1", [%{active | "status" => "unknown"}])
+  end
+
   test "read_thread takes history from thread/resume", %{pid: pid, session: s} do
     turns = [
       %{

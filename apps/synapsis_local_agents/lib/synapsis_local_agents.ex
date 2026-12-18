@@ -40,8 +40,13 @@ defmodule SynapsisLocalAgents do
   multi-step delegation must never continue against a replacement process.
   """
   def pin(agent_id) when is_binary(agent_id) do
-    case safe(fn -> Runner.adapter(agent_id) end, :busy) do
-      pid when is_pid(pid) -> {:ok, {agent_id, pid}}
+    with {:ok, target, _identity} <- task_target(agent_id), do: {:ok, target}
+  end
+
+  @doc "Pin the adapter and its launch configuration in the same runner call."
+  def task_target(agent_id) when is_binary(agent_id) do
+    case safe(fn -> Runner.task_target(agent_id) end, :busy) do
+      {pid, identity} when is_pid(pid) -> {:ok, {agent_id, pid}, identity}
       :busy -> {:error, :busy}
       _ -> {:error, :not_running}
     end
@@ -51,6 +56,10 @@ defmodule SynapsisLocalAgents do
   def start_thread(agent_id), do: request(agent_id, :start_thread, [])
   def read_thread(agent_id, thread_id), do: request(agent_id, :read_thread, [thread_id])
   def resume_thread(agent_id, thread_id), do: request(agent_id, :resume_thread, [thread_id])
+
+  def recover_turn(target, thread_id, turn_id),
+    do: request(target, :recover_turn, [thread_id, turn_id])
+
   def start_turn(agent_id, thread_id, text), do: request(agent_id, :start_turn, [thread_id, text])
 
   def steer_turn(agent_id, thread_id, turn_id, text),

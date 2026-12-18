@@ -20,6 +20,9 @@ defmodule SynapsisLocalAgents.Adapter do
   @callback start_thread(pid()) :: {:ok, %{id: String.t()}} | {:error, term()}
   @callback read_thread(pid(), String.t()) :: {:ok, thread} | {:error, term()}
   @callback resume_thread(pid(), String.t()) :: {:ok, %{id: String.t()}} | {:error, term()}
+  @doc "Follow an existing turn. Never create work or infer a result from unrelated messages."
+  @callback recover_turn(pid(), String.t(), String.t()) ::
+              {:ok, %{status: String.t(), text: String.t() | nil}} | {:error, term()}
   @callback start_turn(pid(), String.t(), String.t()) ::
               {:ok, %{turn_id: String.t()}} | {:error, term()}
   @callback steer_turn(pid(), String.t(), String.t(), String.t()) :: :ok | {:error, term()}

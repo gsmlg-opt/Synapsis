@@ -100,6 +100,97 @@ defmodule SynapsisLocalAgents.SigmaTest do
            ] = items
   end
 
+  test "recovery reads the original stream even when the client already saw its events" do
+    ids = %{"thread_id" => "th-1", "turn_id" => "tu-1"}
+    message = %{"type" => "message", "role" => "assistant", "content" => "Result"}
+
+    events = [
+      SigmaHost.notification("turn/started", ids, {"tu-1", 1}),
+      SigmaHost.notification(
+        "item/completed",
+        Map.merge(ids, %{"item_id" => "i", "item" => message}),
+        {"tu-1", 2}
+      ),
+      SigmaHost.notification("turn/completed", Map.put(ids, "status", "completed"), {"tu-1", 3})
+    ]
+
+    %{pid: pid} =
+      connected(fn
+        "stream/resume", %{"stream_id" => "tu-1", "cursor" => 0} ->
+          {:ok, %{"stream_id" => "tu-1", "events" => events, "cursor" => 3}}
+
+        "thread/resume", _ ->
+          {:ok, %{"thread_id" => "th-1", "thread" => history()}}
+
+        method, params ->
+          replies(method, params)
+      end)
+
+    for _ <- 1..2 do
+      assert {:ok, %{status: "completed", text: "Result"}} =
+               Sigma.recover_turn(pid, "th-1", "tu-1")
+    end
+
+    assert_receive {:local_agent_event, %Event{type: :turn_completed}}
+    refute_receive {:local_agent_event, %Event{type: :turn_completed}}
+    refute_receive {:host_request, "turn/start", _, _, _}
+  end
+
+  test "recovery requires exact replay evidence, never the synthetic history turn" do
+    %{pid: pid} =
+      connected(fn
+        "thread/resume", _ ->
+          {:ok, %{"thread_id" => "th-1", "thread" => history()}}
+
+        "stream/resume", %{"stream_id" => "expired"} ->
+          {:error, SamgitaProtocol.Error.new("replay_gap")}
+
+        "stream/resume", %{"stream_id" => id} ->
+          wrong = %{"thread_id" => "other", "turn_id" => id, "status" => "completed"}
+          event = SigmaHost.notification("turn/completed", wrong, {id, 1})
+          {:ok, %{"stream_id" => id, "events" => [event], "cursor" => 1}}
+      end)
+
+    assert {:error, :unconfirmed} = Sigma.recover_turn(pid, "th-1", "expired")
+    assert {:error, :unconfirmed} = Sigma.recover_turn(pid, "th-1", "wrong-thread")
+    assert {:error, :unconfirmed} = Sigma.recover_turn(pid, "other", "tu-1")
+    refute_receive {:host_request, "turn/start", _, _, _}
+  end
+
+  test "a replay behind the observed stream cursor cannot prove the turn is still running" do
+    %{pid: pid} =
+      connected(fn
+        "thread/resume", _ ->
+          active = %{"stream_id" => "tu-1", "cursor" => 2}
+          {:ok, %{"thread_id" => "th-1", "thread" => %{"active_stream" => active}}}
+
+        "stream/resume", _ ->
+          {:ok, %{"stream_id" => "tu-1", "events" => [], "cursor" => 0}}
+      end)
+
+    assert {:error, :unconfirmed} = Sigma.recover_turn(pid, "th-1", "tu-1")
+    refute_receive {:host_request, "turn/start", _, _, _}
+  end
+
+  test "recovered active stream remains followed after another disconnect" do
+    stream = %{"stream_id" => "tu-1", "cursor" => 0}
+
+    %{pid: pid, socket: socket} =
+      connected(fn
+        "thread/resume", _ ->
+          {:ok, %{"thread_id" => "th-1", "thread" => %{"active_stream" => stream}}}
+
+        "stream/resume", ^stream ->
+          {:ok, Map.put(stream, "events", [])}
+      end)
+
+    assert {:ok, %{status: "running"}} = Sigma.recover_turn(pid, "th-1", "tu-1")
+    send(socket, :protocol_close)
+    assert_receive {:host_socket, socket2}, 2_000
+    assert_receive {:host_request, "stream/resume", ^stream, _, ^socket2}, 2_000
+    refute_receive {:host_request, "turn/start", _, _, _}
+  end
+
   test "turns and streamed items become domain events", %{} do
     %{pid: pid, socket: socket} = connected()
 

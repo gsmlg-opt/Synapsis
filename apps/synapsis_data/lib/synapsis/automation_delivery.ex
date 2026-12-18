@@ -23,14 +23,21 @@ defmodule Synapsis.AutomationDelivery do
 
   @doc "Read the original session's durable acknowledgement of one assistant announcement."
   def announcement(source, id) do
+    with {:ok, read} <- announcement_reader(source), do: read.(id)
+  end
+
+  @doc "Read many delivery IDs from one snapshot. Recheck missing receipts before attempting delivery."
+  def announcement_reader(source) do
     deadline = System.monotonic_time(:millisecond) + 5_000
 
-    with {:ok, receipts} <- receipts(source, %{}, deadline),
-         %{} = receipt <- Map.get(receipts, "#{source}/#{id}/announce") do
-      outcome(receipt, source, id, deadline)
-    else
-      nil -> :not_found
-      error -> error
+    with {:ok, receipts} <- receipts(source, %{}, deadline) do
+      {:ok,
+       fn id ->
+         case Map.get(receipts, "#{source}/#{id}/announce") do
+           nil -> :not_found
+           receipt -> outcome(receipt, source, id, deadline)
+         end
+       end}
     end
   end
 

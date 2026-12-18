@@ -20,6 +20,11 @@ defmodule Synapsis.Session.LocalTaskStoreTest do
     assert {:ok, page, true} = LocalTaskStore.recent(session, 10)
     assert page == Enum.take(ordered, 10)
     assert {:ok, ^ordered, false} = LocalTaskStore.recent(session, 12)
+    assert {:ok, first, cursor} = LocalTaskStore.page(session, 5)
+    assert :ok = LocalTaskStore.reserve(session, task(20))
+    assert {:ok, second, cursor} = LocalTaskStore.page(session, 5, cursor)
+    assert {:ok, third, nil} = LocalTaskStore.page(session, 5, cursor)
+    assert first ++ second ++ third == ordered
     oldest = List.last(ordered)
     assert {:ok, ^oldest} = LocalTaskStore.fetch(session, oldest["task_id"])
   end

@@ -6,7 +6,7 @@ defmodule Synapsis.Agent.LocalTasksTest do
   alias Synapsis.Agent.LocalTasks
   alias Synapsis.Agent.TestSupport.SessionHarness
   alias Synapsis.{LocalAgentConfigs, Sessions}
-  alias Synapsis.Session.{DynamicSupervisor, LocalTaskStore, PendingInputStore}
+  alias Synapsis.Session.{DynamicSupervisor, LocalTaskStore, PendingInputStore, Store}
   alias SynapsisLocalAgents, as: Local
   alias SynapsisLocalAgents.Event
   alias SynapsisLocalAgents.Test.FakeAdapter
@@ -169,6 +169,199 @@ defmodule Synapsis.Agent.LocalTasksTest do
     assert [%{role: "assistant", parts: [%{content: text}]}] = Sessions.get_messages(ctx.session)
     assert text =~ "unknown_outcome"
     refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "a fresh observer can confirm and announce an exact answer only once", ctx do
+    id = abandon(ctx)
+    FakeAdapter.recover_as(ctx.adapter, {:ok, %{status: "completed", text: "Recovered answer"}})
+    :ok = :sys.suspend(ctx.adapter)
+    check = Task.async(fn -> LocalTasks.recover(ctx.session, id) end)
+
+    try do
+      assert {:ok, _} =
+               wait_for(fn ->
+                 case Registry.lookup(Synapsis.Agent.RunRegistry, {LocalTasks, ctx.session, id}) do
+                   [{pid, _}] -> {:ok, pid}
+                   [] -> :retry
+                 end
+               end)
+
+      assert {:ok, %{"status" => "unknown_outcome"}} = LocalTasks.status(ctx.session, id)
+      assert {:ok, %{"interrupt_requested" => false}} = LocalTasks.interrupt(ctx.session, id)
+      LocalTasks.recover(ctx.session, id)
+    after
+      :sys.resume(ctx.adapter)
+    end
+
+    assert {:ok, %{"status" => "completed", "summary" => "Recovered answer"}} = Task.await(check)
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}
+    receipt = delivered(ctx.session, id)
+    :ok = DynamicSupervisor.stop_session(ctx.session)
+
+    assert {:ok, %{"delivery" => %{"message_id" => message_id}}} =
+             LocalTasks.recover(ctx.session, id)
+
+    assert message_id == receipt.id
+    assert [%{id: ^message_id}] = Sessions.get_messages(ctx.session)
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "an exact running turn can be interrupted after reattachment", ctx do
+    id = abandon(ctx)
+    FakeAdapter.recover_as(ctx.adapter, {:ok, %{status: "running", text: nil}})
+    assert {:ok, %{"status" => "running"}} = LocalTasks.recover(ctx.session, id)
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}
+    assert {:ok, %{"interrupt_requested" => true}} = LocalTasks.interrupt(ctx.session, id)
+    assert_receive {:fake_adapter_call, :interrupt_turn, ["th-new", "tu-2"]}
+    assert {:ok, %{"status" => "running"}} = LocalTasks.status(ctx.session, id)
+    emit(ctx, :turn_completed, %{status: "interrupted"})
+    delivered(ctx.session, id)
+    assert {:ok, %{"status" => "interrupted"}} = LocalTasks.status(ctx.session, id)
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "unconfirmed evidence and a changed destination never submit or cancel a turn", ctx do
+    id = abandon(ctx)
+    assert {:error, :unconfirmed} = LocalTasks.recover(ctx.session, id)
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}
+    assert {:ok, %{"status" => "unknown_outcome"}} = LocalTasks.status(ctx.session, id)
+    assert {:error, :not_found} = LocalTasks.recover(Ecto.UUID.generate(), id)
+    :ok = Local.stop(ctx.agent)
+    assert {:error, :not_running} = LocalTasks.recover(ctx.session, id)
+    assert %{state: :stopped} = Local.status(ctx.agent)
+
+    {:ok, _} =
+      LocalAgentConfigs.update(LocalAgentConfigs.get(ctx.agent), %{codex_home: "/different"})
+
+    :ok = Local.start(ctx.agent)
+    assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
+    assert {:error, :target_changed} = LocalTasks.recover(ctx.session, id)
+    assert {:ok, %{"interrupt_requested" => false}} = LocalTasks.interrupt(ctx.session, id)
+    assert [] = Sessions.get_messages(ctx.session)
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "a previous uncertainty notice cannot consume the final answer's delivery ID", ctx do
+    id = submit(ctx)["task_id"]
+    :ok = Local.stop(ctx.agent)
+    unknown = delivered(ctx.session, id)
+    :ok = Local.start(ctx.agent)
+    assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
+
+    FakeAdapter.recover_as(
+      Local.Runner.adapter(ctx.agent),
+      {:ok, %{status: "completed", text: "Confirmed answer"}}
+    )
+
+    assert {:ok, %{"status" => "completed"} = result} = LocalTasks.recover(ctx.session, id)
+    refute Map.has_key?(result, "reason")
+
+    assert {:ok, %{"delivery" => %{"message_id" => message_id}}} =
+             LocalTasks.recover(ctx.session, id)
+
+    refute message_id == unknown.id
+
+    assert [%{parts: [%{content: notice}]}, %{id: ^message_id, parts: [%{content: answer}]}] =
+             Sessions.get_messages(ctx.session)
+
+    assert notice =~ "unknown_outcome"
+    assert answer =~ "Confirmed answer"
+    assert_receive {:fake_adapter_call, :recover_turn, _}
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "history beyond page one repairs a missing announcement without probing the client", ctx do
+    id = abandon(ctx)
+    {:ok, active} = LocalTaskStore.fetch(ctx.session, id)
+    final = Map.merge(active, %{"status" => "completed", "summary" => "Saved before crash"})
+    :ok = LocalTaskStore.update(ctx.session, active, final)
+
+    for n <- 1..22 do
+      :ok =
+        LocalTaskStore.reserve(ctx.session, %{
+          "task_id" => Ecto.UUID.generate(),
+          "agent_id" => ctx.agent,
+          "kind" => "codex",
+          "status" => "starting",
+          "created_at" => DateTime.utc_now() |> DateTime.add(n) |> DateTime.to_iso8601()
+        })
+    end
+
+    assert {:ok, page, cursor} = LocalTasks.history(ctx.session)
+    assert length(page) == 10
+    refute Enum.any?(page, &(&1["task_id"] == id))
+    assert {:ok, _, cursor} = LocalTasks.history(ctx.session, cursor)
+    assert {:ok, [_, _, %{"task_id" => ^id}], nil} = LocalTasks.history(ctx.session, cursor)
+
+    :ok = LocalTasks.recover_session(ctx.session)
+    receipt = delivered(ctx.session, id)
+    :ok = LocalTasks.recover_session(ctx.session)
+    assert [%{id: message_id, parts: [%{content: text}]}] = Sessions.get_messages(ctx.session)
+    assert message_id == receipt.id
+    assert text =~ "Saved before crash"
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "reopening a queued result restores the session and delivers the original message once",
+       ctx do
+    {id, message_id} = queued_result(ctx)
+
+    assert {:ok, [%{"delivery" => %{"status" => "deferred", "message_id" => ^message_id}}], nil} =
+             LocalTasks.history(ctx.session)
+
+    assert :ok = LocalTasks.recover_session(ctx.session)
+    assert delivered(ctx.session, id).id == message_id
+    assert :ok = LocalTasks.recover_session(ctx.session)
+
+    assert [%{id: ^message_id, parts: [%{content: "Queued result"}]}] =
+             Sessions.get_messages(ctx.session)
+
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "a delivery interrupted during its final write is never replayed", ctx do
+    {id, message_id} = queued_result(ctx)
+    assert {:ok, snapshot = {:present, [entry], _}} = Store.read_pending_inputs(ctx.session)
+    claim = Ecto.UUID.generate()
+    inflight = Map.merge(entry, %{status: "inflight", completion_claim: claim})
+    assert :ok = Store.compare_put_pending_inputs(ctx.session, snapshot, [inflight])
+
+    assert :ok = LocalTasks.recover_session(ctx.session)
+
+    assert {:ok, %{"status" => "completed", "delivery" => %{"status" => "unknown_outcome"}}} =
+             LocalTasks.recover(ctx.session, id)
+
+    assert [%{status: "inflight", id: ^message_id, completion_claim: ^claim}] =
+             PendingInputStore.list(ctx.session)
+
+    assert {:ok, []} = Store.list_turns(ctx.session)
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  defp queued_result(ctx) do
+    id = abandon(ctx)
+    assert :ok = DynamicSupervisor.stop_session(ctx.session)
+    assert {:ok, active} = LocalTaskStore.fetch(ctx.session, id)
+    final = Map.merge(active, %{"status" => "completed", "summary" => "Queued result"})
+    assert :ok = LocalTaskStore.update(ctx.session, active, final)
+
+    assert {:ok, input} =
+             PendingInputStore.append_assistant(
+               ctx.session,
+               "Queued result",
+               "#{ctx.session}/#{id}/announce"
+             )
+
+    {id, input.id}
+  end
+
+  defp abandon(ctx) do
+    id = submit(ctx)["task_id"]
+    [{pid, _}] = Registry.lookup(Synapsis.Agent.RunRegistry, {LocalTasks, ctx.session, id})
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    id
   end
 
   test "deleting the originating session fences a late terminal", ctx do

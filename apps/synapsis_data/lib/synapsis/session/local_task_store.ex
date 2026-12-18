@@ -37,15 +37,36 @@ defmodule Synapsis.Session.LocalTaskStore do
   end
 
   def recent(session_id, limit) when limit in 1..20 do
+    with {:ok, tasks, next} <- page(session_id, limit), do: {:ok, tasks, not is_nil(next)}
+  end
+
+  @doc "Continue a descending history strictly before the last timestamp and task ID."
+  def page(session_id, limit, before \\ nil) when limit in 1..20 do
+    prefix = prefix(session_id)
+
+    upper =
+      case before do
+        nil -> prefix <> "\u{10FFFF}"
+        {created, id} -> task_key(session_id, created, id)
+      end
+
     with {:ok, records, page} <-
            KV.list(
-             prefix: prefix(session_id),
+             range: {prefix, upper},
              order: :desc,
              limit: limit,
              queue: true,
              timeout: @timeout
            ) do
-      {:ok, Enum.map(records, &Concord.Compression.decompress(&1.value)), page.has_more}
+      tasks = Enum.map(records, &Concord.Compression.decompress(&1.value))
+
+      next =
+        if page.has_more do
+          last = List.last(tasks)
+          {last["created_at"], last["task_id"]}
+        end
+
+      {:ok, tasks, next}
     end
   end
 

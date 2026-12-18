@@ -10,6 +10,7 @@ defmodule SynapsisLocalAgents.Test.FakeAdapter do
   def emit(pid, %Event{} = event), do: GenServer.cast(pid, {:emit, event})
   def crash(pid, reason), do: GenServer.cast(pid, {:crash, reason})
   def crash_on_stop(pid), do: GenServer.call(pid, :crash_on_stop)
+  def recover_as(pid, result), do: GenServer.call(pid, {:recover_as, result})
 
   @impl SynapsisLocalAgents.Adapter
   def start_link(config, owner), do: GenServer.start_link(__MODULE__, {config, owner})
@@ -22,6 +23,10 @@ defmodule SynapsisLocalAgents.Test.FakeAdapter do
   def read_thread(pid, thread_id), do: GenServer.call(pid, {:call, :read_thread, [thread_id]})
   @impl SynapsisLocalAgents.Adapter
   def resume_thread(pid, thread_id), do: GenServer.call(pid, {:call, :resume_thread, [thread_id]})
+  @impl SynapsisLocalAgents.Adapter
+  def recover_turn(pid, thread_id, turn_id),
+    do: GenServer.call(pid, {:call, :recover_turn, [thread_id, turn_id]})
+
   @impl SynapsisLocalAgents.Adapter
   def start_turn(pid, thread_id, text),
     do: GenServer.call(pid, {:call, :start_turn, [thread_id, text]})
@@ -63,13 +68,21 @@ defmodule SynapsisLocalAgents.Test.FakeAdapter do
   @impl GenServer
   def handle_call(:crash_on_stop, _from, state), do: {:reply, :ok, %{state | crash_on_stop: true}}
 
+  def handle_call({:recover_as, result}, _from, state),
+    do: {:reply, :ok, Map.put(state, :recovery, result)}
+
   def handle_call({:call, name, args}, _from, state) do
     case :persistent_term.get({__MODULE__, :observer}, nil) do
       nil -> :ok
       pid -> send(pid, {:fake_adapter_call, name, args})
     end
 
-    {:reply, reply(name, args), state}
+    result =
+      if name == :recover_turn,
+        do: Map.get(state, :recovery, {:error, :unconfirmed}),
+        else: reply(name, args)
+
+    {:reply, result, state}
   end
 
   @impl GenServer

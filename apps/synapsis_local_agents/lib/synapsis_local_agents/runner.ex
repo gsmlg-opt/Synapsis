@@ -33,6 +33,11 @@ defmodule SynapsisLocalAgents.Runner do
   @doc "The adapter `{module, pid}` while running, else nil."
   def adapter_ref(pid), do: GenServer.call(pid, :adapter, @query_timeout)
 
+  def task_target(agent_id) do
+    with pid when is_pid(pid) <- whereis(agent_id),
+         do: GenServer.call(pid, :task_target, @query_timeout)
+  end
+
   @doc "Adapter pid for `agent_id` while running (used by tests and the facade)."
   def adapter(agent_id) do
     with pid when is_pid(pid) <- whereis(agent_id),
@@ -44,7 +49,9 @@ defmodule SynapsisLocalAgents.Runner do
   @impl true
   def init(agent_id) do
     Process.flag(:trap_exit, true)
-    {:ok, %{id: agent_id, state: :stopped, last_error: nil, module: nil, adapter: nil}}
+
+    {:ok,
+     %{id: agent_id, state: :stopped, last_error: nil, module: nil, adapter: nil, identity: nil}}
   end
 
   @impl true
@@ -52,6 +59,11 @@ defmodule SynapsisLocalAgents.Runner do
 
   def handle_call(:adapter, _from, %{state: :running} = s), do: {:reply, {s.module, s.adapter}, s}
   def handle_call(:adapter, _from, s), do: {:reply, nil, s}
+
+  def handle_call(:task_target, _from, %{state: :running} = s),
+    do: {:reply, {s.adapter, s.identity}, s}
+
+  def handle_call(:task_target, _from, s), do: {:reply, nil, s}
 
   def handle_call(:start, _from, %{adapter: pid} = s) when is_pid(pid), do: {:reply, :ok, s}
 
@@ -62,7 +74,14 @@ defmodule SynapsisLocalAgents.Runner do
       Logger.info("local_agent_starting", agent_id: s.id, kind: config.kind)
 
       {:reply, :ok,
-       publish(%{s | state: :starting, last_error: nil, module: module, adapter: pid})}
+       publish(%{
+         s
+         | state: :starting,
+           last_error: nil,
+           module: module,
+           adapter: pid,
+           identity: identity(config)
+       })}
     else
       nil -> {:reply, {:error, :not_found}, s}
       :error -> {:reply, {:error, :unsupported_kind}, s}
@@ -130,6 +149,24 @@ defmodule SynapsisLocalAgents.Runner do
     do: reason |> inspect(limit: 5, printable_limit: 200) |> String.slice(0, 200)
 
   defp status_of(s), do: %{state: s.state, last_error: s.last_error}
+
+  # Renaming an agent or rotating credentials does not change the destination.
+  # Never put launch arguments, local paths or the connection URL in a task.
+  defp identity(config) do
+    fields =
+      case config.kind do
+        "codex" -> [:executable, :args, :cwd, :codex_home]
+        "sigma" -> [:url, :repository]
+      end
+
+    target = :erlang.term_to_binary(Map.take(config, fields), [:deterministic])
+
+    %{
+      kind: config.kind,
+      name: config.name,
+      backend: Base.url_encode64(:crypto.hash(:sha256, target))
+    }
+  end
 
   defp publish(s) do
     event = %Event{agent_id: s.id, type: :status, data: status_of(s)}

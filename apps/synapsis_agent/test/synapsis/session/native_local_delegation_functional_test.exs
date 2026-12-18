@@ -155,6 +155,58 @@ defmodule Synapsis.Session.NativeLocalDelegationFunctionalTest do
     refute_receive {:sent, _, %{"method" => "turn/start"}}
   end
 
+  test "a lost observer recovers its original tool result while Conversation is still busy",
+       ctx do
+    assert :ok = Worker.send_message(ctx.session, "Ask the local developer for a review")
+    {handler, _} = request()
+
+    tool(handler, "synapsis::local_task_start", "start", %{
+      "agent_id" => ctx.agent,
+      "prompt" => "Review"
+    })
+
+    answer(ctx.wire, "thread/start", %{"thread" => %{"id" => @thread}})
+    answer(ctx.wire, "turn/start", %{"turn" => turn("inProgress")})
+    {handler, request} = request()
+    id = result(request, "start")["task_id"]
+    [{observer, _}] = Registry.lookup(Synapsis.Agent.RunRegistry, {LocalTasks, ctx.session, id})
+    ref = Process.monitor(observer)
+    Process.exit(observer, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^observer, :killed}
+
+    recovery = Task.async(fn -> LocalTasks.recover_session(ctx.session) end)
+    item = %{"type" => "agentMessage", "phase" => "final_answer", "text" => "Recovered review"}
+    complete = %{turn("completed") | "items" => [item]}
+
+    assert %{"threadId" => @thread} =
+             answer(ctx.wire, "thread/resume", %{
+               "thread" => %{"id" => @thread, "turns" => [complete]}
+             })
+
+    assert :ok = Task.await(recovery)
+    queued = announcement(ctx.session, id, "queued")
+    assert :ok = LocalTasks.recover_session(ctx.session)
+    tool(handler, "synapsis::local_task_status", "status", %{"task_id" => id})
+    {handler, request} = request()
+
+    assert %{"summary" => "Recovered review", "delivery" => %{"status" => "deferred"}} =
+             result(request, "status")
+
+    respond(handler)
+    assert announcement(ctx.session, id, "consumed").id == queued.id
+    SessionHarness.await_waiting!(ctx.session)
+    assert :ok = LocalTasks.recover_session(ctx.session)
+
+    assert [%{parts: [%{content: text}]}] =
+             Enum.filter(Sessions.get_messages(ctx.session), &(&1.id == queued.id))
+
+    assert text =~ "Recovered review"
+    refute_receive {:model_request, _, _}
+
+    for method <- ["thread/start", "turn/start", "thread/resume"],
+        do: refute_receive({:sent, _, %{"method" => ^method}})
+  end
+
   test "the interruption tool sends the stored thread and turn and waits for terminal evidence",
        ctx do
     assert :ok = Worker.send_message(ctx.session, "Start a review, then stop it")

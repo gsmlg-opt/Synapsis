@@ -81,6 +81,86 @@ defmodule SynapsisLocalAgents.Sigma do
     end
   end
 
+  # Replaying from zero also recovers the answer when a previous observer
+  # already acknowledged the items. The socket suppresses duplicate notifications,
+  # so inspect the correlated page itself. History has no turn boundaries.
+  @impl SynapsisLocalAgents.Adapter
+  def recover_turn(pid, thread_id, turn_id) do
+    deadline = System.monotonic_time(:millisecond) + @request_timeout
+
+    with {:ok, %{client: client, generation: generation}} <- conn(pid),
+         {:ok, %{"thread_id" => ^thread_id, "thread" => thread}} when is_map(thread) <-
+           recover_request(client, "thread/resume", %{"thread_id" => thread_id}, deadline),
+         {:ok, %{"stream_id" => ^turn_id, "events" => events, "cursor" => cursor}} <-
+           recover_request(
+             client,
+             "stream/resume",
+             %{"stream_id" => turn_id, "cursor" => 0},
+             deadline
+           ),
+         true <- is_list(events) and cursor === length(events),
+         true <-
+           Enum.all?(Stream.with_index(events, 1), fn {event, index} ->
+             match?(
+               %{
+                 "stream_id" => ^turn_id,
+                 "cursor" => ^index,
+                 "params" => %{"thread_id" => ^thread_id, "turn_id" => ^turn_id}
+               },
+               event
+             )
+           end),
+         {:ok, result} <- replay_result(events, cursor, thread["active_stream"], turn_id),
+         {:ok, %{generation: ^generation}} <- conn(pid) do
+      active = if result.status == "running", do: turn_id
+      GenServer.cast(pid, {:follow, generation, thread_id, active})
+      {:ok, result}
+    else
+      _ -> {:error, :unconfirmed}
+    end
+  end
+
+  # The replay is read after the thread. It must cover at least the cursor
+  # that was already visible, even if the turn finished between these calls.
+  defp replay_result(_, cursor, %{"stream_id" => turn, "cursor" => seen}, turn)
+       when not is_integer(seen) or seen < 0 or seen > cursor,
+       do: {:error, :unconfirmed}
+
+  defp replay_result(events, _, active, turn) do
+    terminal = Enum.filter(events, &(&1["method"] == "turn/completed"))
+
+    case {terminal, active} do
+      {[%{"params" => %{"status" => status}} = last], _}
+      when status in ~w(completed interrupted failed) ->
+        if last == List.last(events),
+          do: {:ok, %{status: status, text: replay_text(events)}},
+          else: {:error, :unconfirmed}
+
+      {[], %{"stream_id" => ^turn, "cursor" => _}} ->
+        {:ok, %{status: "running", text: replay_text(events)}}
+
+      _ ->
+        {:error, :unconfirmed}
+    end
+  end
+
+  defp replay_text(events) do
+    Enum.reduce(events, nil, fn
+      %{
+        "method" => "item/completed",
+        "params" => %{"item" => %{"type" => "message", "role" => "assistant"} = item}
+      },
+      previous ->
+        case content_text(item["content"]) do
+          text when is_binary(text) and text != "" -> text
+          _ -> previous
+        end
+
+      _, previous ->
+        previous
+    end)
+  end
+
   @impl SynapsisLocalAgents.Adapter
   def start_turn(pid, thread_id, text) do
     params = %{"thread_id" => thread_id, "input" => [text_input(text)]}
