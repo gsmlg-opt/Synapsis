@@ -108,13 +108,23 @@ are off by default. Project assignments still go through Samgita.
 | `synapsis::local_task_status` | Takes a `task_id` to read the outcome and delivery receipt. Omit it for the ten newest tasks in this conversation. |
 | `synapsis::local_task_interrupt` | Takes a `task_id` to request cancellation. Only `interrupted` confirms that the task stopped. |
 
-The original chat receives a completion message with up to 4 KiB of final
-public text. If the chat is busy, the message waits until the turn ends.
-Open the local agent's thread for the full result. A task marked
-`recovery_required` may still be running and can be interrupted. If the
-observer is lost, Synapsis restarts, or an hour passes without confirmation,
-check the thread before retrying an `unknown_outcome` task. Synapsis never
-automatically resubmits it.
+Open **Local tasks** in the original chat to see progress, page through task
+history and check whether a result was posted or queued. **View result** shows
+up to 4 KiB of the final public answer. **Open thread** opens the full local
+conversation. **Cancel task** requests an interruption. A task marked
+`recovery_required` may still be running and can also be interrupted.
+
+After a restart, reopen the original chat. Synapsis checks the saved thread
+and turn with the running Codex or Sigma instance. If the instance is stopped,
+start it in **Local Agents**. The open chat checks again when it connects.
+You can also use **Check again**. A confirmed active turn resumes observation.
+The chat receives a confirmed result once, after any busy turn finishes.
+
+If the turn ID is missing, the destination changed, or Codex history or Sigma
+replay cannot confirm the turn, the outcome stays unknown. Synapsis never
+resubmits the task automatically. Check the original thread before starting
+another task. A separate “Delivery unconfirmed” status means Synapsis could
+not verify the final chat write and will not repeat it.
 
 ### Docker Compose state
 

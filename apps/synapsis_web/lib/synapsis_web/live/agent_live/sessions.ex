@@ -10,6 +10,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   alias Synapsis.Agent.Tools.Approval
   alias Synapsis.Session.{Compactor, InputContext, PendingInputStore, Worker}
   alias SynapsisServer.VoiceImageController
+  alias SynapsisWeb.AgentLive.LocalTaskPanel
   alias SynapsisWeb.{ChatBridge, AgentLive.SessionChat, ToolResultView}
 
   @running_statuses ~w(streaming tool_executing)
@@ -22,6 +23,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Synapsis.PubSub, "heartbeat:notifications")
       Providers.subscribe()
+      SynapsisLocalAgents.subscribe_all()
       Phoenix.PubSub.subscribe(Synapsis.PubSub, "agent:#{agent_id}:sessions")
     end
 
@@ -1141,6 +1143,21 @@ defmodule SynapsisWeb.AgentLive.Sessions do
   # --- PubSub handle_info ---
 
   @impl true
+  def handle_info({:local_task_changed, id}, socket) do
+    if match?(%{id: ^id}, socket.assigns.current_session), do: update_tasks(socket, :refresh)
+    {:noreply, socket}
+  end
+
+  def handle_info(
+        {:local_agent_event, %{type: :status, agent_id: id, data: %{state: :running}}},
+        socket
+      ) do
+    update_tasks(socket, {:ready, id})
+    {:noreply, socket}
+  end
+
+  def handle_info({:local_agent_event, _}, socket), do: {:noreply, socket}
+
   def handle_info(
         {"session_title_updated", %{session_id: id, title_revision: revision} = event},
         socket
@@ -1334,7 +1351,8 @@ defmodule SynapsisWeb.AgentLive.Sessions do
     end
   end
 
-  defp handle_session_info({"done", _}, socket) do
+  defp handle_session_info({"done", payload}, socket) do
+    if match?(%{automation_result: _}, payload), do: update_tasks(socket, :refresh)
     name = socket.assigns.agent_id
 
     messages =
@@ -1599,6 +1617,13 @@ defmodule SynapsisWeb.AgentLive.Sessions do
               </.dm_btn>
             </div>
           </div>
+
+          <.live_component
+            :if={show_local_tasks?(assigns)}
+            module={LocalTaskPanel}
+            id={"session-local-tasks-#{@current_session.id}"}
+            session_id={@current_session.id}
+          />
 
           <.subagents_panel
             :if={
@@ -1906,6 +1931,20 @@ defmodule SynapsisWeb.AgentLive.Sessions do
 
   defp host_history?(assigns),
     do: Sessions.host_history?(assigns.current_session, assigns.agent_config)
+
+  defp show_local_tasks?(assigns),
+    do:
+      not is_nil(assigns.current_session) and not Sessions.voice?(assigns.current_session) and
+        not host_history?(assigns)
+
+  defp update_tasks(socket, event) do
+    if show_local_tasks?(socket.assigns) do
+      send_update(LocalTaskPanel,
+        id: "session-local-tasks-#{socket.assigns.current_session.id}",
+        event: event
+      )
+    end
+  end
 
   defp load_sessions(socket, agent_name) do
     case Sessions.list_sidebar(agent_name, 50) do
