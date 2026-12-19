@@ -248,16 +248,7 @@ defmodule SynapsisServer.ProviderControllerTest do
 
     test "rejects an unavailable Backplane provider before calling its adapter", %{conn: conn} do
       bypass = Gaoxy.Test.open()
-      parent = self()
       {:ok, _} = Synapsis.Config.Store.put(:backplane, %{"id" => "source-1", "enabled" => true})
-
-      Gaoxy.Test.stub(bypass, "GET", "/v1/models", fn request_conn ->
-        send(parent, :unavailable_provider_adapter_called)
-
-        request_conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.send_resp(200, Formata.JSON.encode!(%{"data" => [%{"id" => "forbidden"}]}))
-      end)
 
       {:ok, provider} =
         Providers.create(%{
@@ -282,7 +273,7 @@ defmodule SynapsisServer.ProviderControllerTest do
       conn = get(conn, "/api/providers/by-name/#{provider.name}/models")
 
       assert %{"error" => "Provider unavailable"} = json_response(conn, 422)
-      refute_receive :unavailable_provider_adapter_called
+      assert %{entries: [], dropped: 0} = Gaoxy.Test.requests(bypass)
     end
 
     test "keeps the environment fallback for a nonpersisted provider", %{conn: conn} do

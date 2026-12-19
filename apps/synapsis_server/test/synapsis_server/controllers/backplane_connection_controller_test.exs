@@ -72,7 +72,7 @@ defmodule SynapsisServer.BackplaneConnectionControllerTest do
     assert %{"data" => []} = conn |> get("/api/backplane/connections") |> json_response(200)
   end
 
-  test "test and refresh use the audited Backplane endpoints", %{conn: conn} do
+  test "creating, testing and refreshing a connection use the Synapsis catalog", %{conn: conn} do
     bypass = Gaoxy.Test.open()
     stub_backplane(bypass)
 
@@ -136,11 +136,17 @@ defmodule SynapsisServer.BackplaneConnectionControllerTest do
   end
 
   defp stub_backplane(bypass) do
-    Gaoxy.Test.stub(bypass, "GET", "/v1/models", fn conn ->
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.resp(200, Formata.JSON.encode!(%{"data" => [%{"id" => "coding"}]}))
-    end)
+    Gaoxy.Test.expect(
+      bypass,
+      "GET",
+      "/v1/model-catalog/synapsis",
+      fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.resp(200, Formata.JSON.encode!(%{"models" => [%{"slug" => "coding"}]}))
+      end,
+      times: 3
+    )
 
     Gaoxy.Test.stub(bypass, "GET", "/skill-protocol/v1/catalog", fn conn ->
       conn
