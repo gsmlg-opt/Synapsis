@@ -116,11 +116,24 @@ defmodule SynapsisWeb.AgentLive.LocalTaskPanelTest do
     view |> element("[phx-click=check_task]") |> render_click()
     render_async(view)
     assert has_element?(view, "#local-task-#{id}", "Start the local agent")
-    adapter = start(ctx)
+    # The open panel should clear the stale notice without launching a
+    # competing history scan. Only the background worker owns this event.
+    :ok = :sys.suspend(Synapsis.Agent.LocalTaskRecovery)
+
+    adapter =
+      try do
+        adapter = start(ctx)
+        eventually(fn -> not has_element?(view, "#local-task-#{id}", "Start the local agent") end)
+        render_async(view)
+        refute_receive {:fake_adapter_call, _, _}
+        adapter
+      after
+        :sys.resume(Synapsis.Agent.LocalTaskRecovery)
+      end
+
     assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 2_000
-    render_async(view)
+    refute_receive {:fake_adapter_call, :recover_turn, _}
     assert has_element?(view, "#local-task-#{id}", "Outcome unknown")
-    refute has_element?(view, "#local-task-#{id}", "Start the local agent")
     refute has_element?(view, "[phx-click=cancel_task]")
     Fake.recover_as(adapter, {:ok, %{status: "running", text: "Answer before reattachment"}})
     eventually(fn -> has_element?(view, "[phx-click=check_task]:not([disabled])") end)

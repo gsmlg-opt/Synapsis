@@ -8,14 +8,9 @@ defmodule SynapsisWeb.AgentLive.LocalTaskPanel do
   def update(%{event: :refresh}, socket), do: {:ok, load(socket)}
 
   def update(%{event: {:ready, agent_id}}, socket) do
-    %{tasks: tasks, cursors: cursors, next: next} = socket.assigns
-    ids = for task <- tasks, task["agent_id"] == agent_id, do: task["task_id"]
-
-    if ids != [] or not is_nil(next) or tl(cursors) != [] do
-      {:ok, socket |> update(:notices, &Map.drop(&1, ids)) |> recover(agent_id)}
-    else
-      {:ok, socket}
-    end
+    # LocalTaskRecovery checks pending turns once for all open chats.
+    ids = for task <- socket.assigns.tasks, task["agent_id"] == agent_id, do: task["task_id"]
+    {:ok, update(socket, :notices, &Map.drop(&1, ids))}
   end
 
   def update(%{session_id: session}, %{assigns: %{session_id: session}} = socket),
@@ -47,12 +42,12 @@ defmodule SynapsisWeb.AgentLive.LocalTaskPanel do
     start_async(socket, :history, fn -> LocalTasks.history(session, before) end)
   end
 
-  defp recover(socket, agent_id) do
+  defp recover(socket) do
     session = socket.assigns.session_id
 
     socket
     |> assign(:checking, true)
-    |> start_async(:recover, fn -> LocalTasks.recover_session(session, agent_id) end)
+    |> start_async(:recover, fn -> LocalTasks.recover_session(session) end)
   end
 
   @impl true
@@ -66,7 +61,7 @@ defmodule SynapsisWeb.AgentLive.LocalTaskPanel do
     socket =
       assign(socket, tasks: tasks, next: next, expanded: expanded, error: false, initial: false)
 
-    {:noreply, if(check, do: recover(socket, nil), else: socket)}
+    {:noreply, if(check, do: recover(socket), else: socket)}
   end
 
   def handle_async(:history, _, socket), do: {:noreply, assign(socket, :error, true)}
@@ -112,7 +107,7 @@ defmodule SynapsisWeb.AgentLive.LocalTaskPanel do
   def handle_event("toggle_tasks", _, socket), do: {:noreply, update(socket, :expanded, &(!&1))}
 
   def handle_event("refresh_tasks", _, %{assigns: %{checking: false}} = socket),
-    do: {:noreply, socket |> assign(:notices, %{}) |> load() |> recover(nil)}
+    do: {:noreply, socket |> assign(:notices, %{}) |> load() |> recover()}
 
   def handle_event("older_tasks", _, %{assigns: %{next: next}} = socket) when not is_nil(next),
     do: {:noreply, page(socket, [next | socket.assigns.cursors])}
