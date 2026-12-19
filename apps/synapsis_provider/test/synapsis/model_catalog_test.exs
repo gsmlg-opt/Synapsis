@@ -34,14 +34,19 @@ defmodule Synapsis.ModelCatalogTest do
   test "Backplane discovery imports only remote suggestions and retains configured choices" do
     bypass = Gaoxy.Test.open()
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       Plug.Conn.resp(
         Plug.Conn.put_resp_content_type(conn, "application/json"),
         200,
         Formata.JSON.encode!(%{
-          "data" => [
-            %{"id" => "backplane-existing", "context_window" => 384_000},
-            %{"id" => "backplane-new", "context_length" => 768_000}
+          "models" => [
+            %{"slug" => "backplane-existing", "context_window" => 384_000},
+            %{
+              "slug" => "backplane-new",
+              "display_name" => "New Model",
+              "context_window" => 768_000,
+              "input_modalities" => ["text", "image"]
+            }
           ]
         })
       )
@@ -79,14 +84,15 @@ defmodule Synapsis.ModelCatalogTest do
     assert :ok = Store.reload(:model)
     assert {:ok, ^existing} = Models.get(existing.id)
 
-    assert {:ok, %{context_window: 768_000, enabled: true}} =
+    assert {:ok,
+            %{name: "New Model", context_window: 768_000, enabled: true, input: ["text", "image"]}} =
              Models.get_by_identity(provider.id, "backplane-new")
   end
 
   test "authentication failure preserves discovered cache and configured models" do
     bypass = Gaoxy.Test.open()
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       Plug.Conn.resp(
         Plug.Conn.put_resp_content_type(conn, "application/json"),
         401,

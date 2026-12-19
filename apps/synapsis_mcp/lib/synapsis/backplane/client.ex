@@ -73,9 +73,12 @@ defmodule Synapsis.Backplane.Client do
   end
 
   defp do_fetch_models(connection, opts) do
-    with {:ok, %{"data" => models}} when is_list(models) <-
+    url =
+      Synapsis.Provider.Transport.OpenAI.models_url(connection.endpoint, %{preset: "backplane"})
+
+    with {:ok, body} <-
            get_json(
-             connection.endpoint <> "/v1/models",
+             url,
              auth_headers(connection),
              response_bound(
                opts,
@@ -85,10 +88,7 @@ defmodule Synapsis.Backplane.Client do
              ),
              opts
            ) do
-      {:ok, models}
-    else
-      {:ok, _body} -> {:error, :invalid_models_response}
-      error -> error
+      Synapsis.Provider.Transport.OpenAI.decode_models(body, url)
     end
   end
 

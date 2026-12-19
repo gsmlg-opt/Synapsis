@@ -3,16 +3,110 @@ defmodule Synapsis.Backplane.ClientTest do
 
   alias Synapsis.Backplane.{Client, Connection}
 
+  test "model catalog discovery preserves a reverse proxy prefix and model metadata" do
+    bypass = Gaoxy.Test.open()
+
+    connection =
+      connection!(bypass,
+        endpoint: Gaoxy.Test.url(bypass, "/gateway"),
+        credential: "catalog-token"
+      )
+
+    models = [
+      %{
+        "id" => "provider/model",
+        "name" => "Model",
+        "context_window" => 128_000,
+        "input" => ["text", "image"]
+      }
+    ]
+
+    Gaoxy.Test.expect_once(bypass, "GET", "/gateway/v1/model-catalog/synapsis", fn conn ->
+      assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer catalog-token"]
+
+      json(conn, %{
+        "models" => [
+          %{
+            "slug" => "provider/model",
+            "display_name" => "Model",
+            "context_window" => 128_000,
+            "input_modalities" => ["text", "image"],
+            "supported_reasoning_levels" => [%{"effort" => "high", "description" => "High"}],
+            "default_reasoning_level" => "high",
+            "priority" => 100,
+            "base_instructions" => "Codex-only instructions",
+            "model_messages" => %{"instructions_template" => "Codex-only template"}
+          }
+        ]
+      })
+    end)
+
+    assert {:ok, ^models} = Client.fetch_models(connection, timeout: 500)
+  end
+
+  test "dedicated discovery rejects generic and malformed model responses" do
+    for body <- [
+          %{"data" => []},
+          %{"models" => [nil]},
+          %{"models" => [%{"slug" => "a"}, %{"slug" => "a"}]}
+        ] do
+      bypass = Gaoxy.Test.open()
+      connection = connection!(bypass)
+
+      Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+        json(conn, body)
+      end)
+
+      assert {:error, :invalid_models_response} = Client.fetch_models(connection, timeout: 500)
+    end
+  end
+
+  test "named Backplane endpoints retain their restricted model list" do
+    bypass = Gaoxy.Test.open()
+
+    connection =
+      connection!(bypass, endpoint: Gaoxy.Test.url(bypass, "/gateway/endpoints/coding"))
+
+    Gaoxy.Test.expect_once(bypass, "GET", "/gateway/endpoints/coding/v1/models", fn conn ->
+      json(conn, %{
+        "data" => [
+          %{"id" => "restricted", "name" => "Restricted", "metadata" => %{"source" => "named"}}
+        ]
+      })
+    end)
+
+    assert {:ok,
+            [
+              %{
+                "id" => "restricted",
+                "name" => "Restricted",
+                "metadata" => %{"source" => "named"}
+              }
+            ]} =
+             Client.fetch_models(connection, timeout: 500)
+  end
+
+  test "unavailable model catalog does not fall back to the generic list" do
+    bypass = Gaoxy.Test.open()
+    connection = connection!(bypass)
+
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      Plug.Conn.send_resp(conn, 404, "")
+    end)
+
+    assert {:error, {:http_status, 404}} = Client.fetch_models(connection, timeout: 500)
+  end
+
   test "discovers the exact Backplane REST and MCP contracts into one snapshot", %{test: test} do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass, credential: "client-secret")
     archive = archive!(test, "review", "Review from the archive.")
     parent = self()
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       send(parent, :models)
       assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer client-secret"]
-      json(conn, %{"object" => "list", "data" => [%{"id" => "model-a"}]})
+      json(conn, %{"models" => [%{"slug" => "model-a"}]})
     end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn ->
@@ -149,8 +243,8 @@ defmodule Synapsis.Backplane.ClientTest do
     connection = connection!(bypass)
     parent = self()
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
-      json(conn, %{"data" => []})
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      json(conn, %{"models" => []})
     end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn ->
@@ -243,7 +337,9 @@ defmodule Synapsis.Backplane.ClientTest do
     connection = connection!(bypass)
     parent = self()
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn -> json(conn, %{"data" => []}) end)
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      json(conn, %{"models" => []})
+    end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn -> json(conn, %{"data" => []}) end)
 
@@ -502,8 +598,8 @@ defmodule Synapsis.Backplane.ClientTest do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass)
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
-      json(conn, %{"data" => []})
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      json(conn, %{"models" => []})
     end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn ->
@@ -591,7 +687,7 @@ defmodule Synapsis.Backplane.ClientTest do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass)
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       Plug.Conn.send_resp(conn, 503, "offline")
     end)
 
@@ -618,8 +714,8 @@ defmodule Synapsis.Backplane.ClientTest do
         %{"id" => slug, "slug" => slug, "name" => slug, "source_kind" => "generated"}
       end
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
-      json(conn, %{"data" => []})
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      json(conn, %{"models" => []})
     end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn ->
@@ -650,8 +746,8 @@ defmodule Synapsis.Backplane.ClientTest do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass)
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
-      chunked_json(conn, %{"data" => [%{"id" => String.duplicate("m", 5_000)}]})
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      chunked_json(conn, %{"models" => [%{"slug" => String.duplicate("m", 5_000)}]})
     end)
 
     assert {:error, :models_response_too_large} =
@@ -730,7 +826,7 @@ defmodule Synapsis.Backplane.ClientTest do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass)
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       conn =
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
@@ -738,7 +834,7 @@ defmodule Synapsis.Backplane.ClientTest do
 
       send_slow_chunks(
         conn,
-        Formata.JSON.encode!(%{"data" => [%{"id" => String.duplicate("m", 100)}]}),
+        Formata.JSON.encode!(%{"models" => [%{"slug" => String.duplicate("m", 100)}]}),
         8,
         20
       )
@@ -752,8 +848,8 @@ defmodule Synapsis.Backplane.ClientTest do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass)
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
-      payload = Formata.JSON.encode!(%{"data" => [%{"id" => String.duplicate("m", 5_000)}]})
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      payload = Formata.JSON.encode!(%{"models" => [%{"slug" => String.duplicate("m", 5_000)}]})
 
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
@@ -770,7 +866,7 @@ defmodule Synapsis.Backplane.ClientTest do
     connection = connection!(bypass)
     owner = self()
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       conn
       |> Plug.Conn.put_resp_header("location", Gaoxy.Test.url(bypass, "/redirected"))
       |> Plug.Conn.send_resp(302, "")
@@ -790,8 +886,8 @@ defmodule Synapsis.Backplane.ClientTest do
     connection = connection!(bypass)
     models = for index <- 1..101, do: %{"id" => "model-#{index}"}
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
-      json(conn, %{"object" => "list", "data" => models})
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      json(conn, %{"models" => Enum.map(models, fn model -> %{"slug" => model["id"]} end)})
     end)
 
     assert {:ok, ^models} =
@@ -805,7 +901,9 @@ defmodule Synapsis.Backplane.ClientTest do
     connection = connection!(bypass)
     archive = archive!(test, "archive", "Archive body.")
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn -> json(conn, %{"data" => []}) end)
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      json(conn, %{"models" => []})
+    end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn ->
       json(conn, %{
@@ -907,8 +1005,8 @@ defmodule Synapsis.Backplane.ClientTest do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass, credential: "never-print-this")
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
-      json(conn, %{"data" => []})
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
+      json(conn, %{"models" => []})
     end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn ->
@@ -1154,9 +1252,9 @@ defmodule Synapsis.Backplane.ClientTest do
     bypass = Gaoxy.Test.open()
     connection = connection!(bypass, credential: "  ")
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       assert Plug.Conn.get_req_header(conn, "authorization") == []
-      json(conn, %{"data" => []})
+      json(conn, %{"models" => []})
     end)
 
     assert {:ok, []} = Client.fetch_models(connection, timeout: 500)
@@ -1235,7 +1333,7 @@ defmodule Synapsis.Backplane.ClientTest do
     {:ok, connection} =
       Connection.new(%{
         name: "http",
-        endpoint: String.trim_trailing(Gaoxy.Test.url(bypass), "/"),
+        endpoint: Keyword.get(opts, :endpoint, String.trim_trailing(Gaoxy.Test.url(bypass), "/")),
         credential: Keyword.get(opts, :credential),
         connection_options: %{"skill_protocol" => "legacy"}
       })

@@ -172,7 +172,7 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
   } do
     bypass = Gaoxy.Test.open()
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       Plug.Conn.send_resp(conn, 401, "")
     end)
 
@@ -456,6 +456,82 @@ defmodule SynapsisWeb.ModelTierLive.IndexTest do
     view |> element("[phx-click='import_all_models']") |> render_click()
     assert {:ok, ^existing} = Models.get(existing.id)
     assert {:ok, %{context_window: 500_000}} = Models.get_by_identity(provider.id, "another")
+  end
+
+  test "discovers the Synapsis Backplane catalog and imports it with one action", %{
+    conn: conn,
+    provider: provider
+  } do
+    bypass = Gaoxy.Test.open()
+
+    Gaoxy.Test.expect_once(bypass, "GET", "/proxy/v1/model-catalog/synapsis", fn conn ->
+      assert get_req_header(conn, "authorization") == ["Bearer backplane-catalog-key"]
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(
+        200,
+        Formata.JSON.encode!(%{
+          "models" => [
+            %{
+              "slug" => "coding/existing",
+              "display_name" => "Remote name",
+              "context_window" => 128_000
+            },
+            %{
+              "slug" => "coding/vision",
+              "display_name" => "Vision",
+              "context_window" => 500_000,
+              "input_modalities" => ["text", "image"]
+            }
+          ]
+        })
+      )
+    end)
+
+    {:ok, provider} =
+      Providers.update(provider.id, %{
+        preset: "backplane",
+        base_url: Gaoxy.Test.url(bypass, "/proxy/v1"),
+        api_key_encrypted: "backplane-catalog-key",
+        config: %{"model_catalog_migrated" => true}
+      })
+
+    {:ok, existing} =
+      Models.create(%{
+        provider_id: provider.id,
+        model: "coding/existing",
+        name: "My name",
+        context_window: 768_000,
+        enabled: false
+      })
+
+    {:ok, agent} =
+      Synapsis.AgentConfigs.create(%{
+        name: "catalog-default",
+        provider: provider.name,
+        model: "coding/existing"
+      })
+
+    {:ok, agent_config} = Store.get(:agent, agent.id)
+
+    {:ok, view, _} = live(conn, ~p"/settings/models")
+    assert has_element?(view, "[phx-click='import_all_models'][disabled]")
+    view |> element("[phx-click='refresh_models']") |> render_click()
+    assert render_async(view) =~ "Model suggestions refreshed"
+    assert {:error, :not_found} = Models.get_by_identity(provider.id, "coding/vision")
+
+    view |> element("[phx-click='import_all_models']") |> render_click()
+    assert {:ok, ^existing} = Models.get(existing.id)
+
+    assert {:ok, %{name: "Vision", context_window: 500_000, input: ["text", "image"]}} =
+             Models.get_by_identity(provider.id, "coding/vision")
+
+    assert {:ok, current} = Providers.get(provider.id)
+    assert current.credential_id == provider.credential_id
+    assert current.api_key_encrypted == provider.api_key_encrypted
+    assert current.base_url == provider.base_url
+    assert {:ok, ^agent_config} = Store.get(:agent, agent.id)
   end
 
   test "imports discovery suggestions repeatedly without resetting user choices", %{

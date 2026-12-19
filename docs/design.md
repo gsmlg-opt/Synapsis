@@ -16,6 +16,7 @@ OpenClaw 只作为**产品形态参考**（常驻、记忆、技能、自动化�
 
 - Agent 执行统一使用 Backplane 系列（`backplane_agent_runtime`、`backplane_ai_protocol`、`backplane_mcp_protocol`、`backplane_skill_protocol`）。会话回合由 Backplane `Conversation` 执行。
 - OpenAI 兼容提供方（包括 Backplane）统一使用 Responses API。已有提供方沿用原地址和凭据，端点须支持 `POST /v1/responses`。Perplexity 网页搜索使用 Search API（`POST /search`）。
+- Backplane 提供方与共享连接从 `GET /v1/model-catalog/synapsis` 发现独立模型选单，沿用已保存的地址前缀和凭据。目录统一使用 Codex 的 `models` 数组，将 `slug`、`display_name`、`context_window`、`input_modalities` 转为本地模型的 ID、显示名、上下文窗口和输入类型；Codex 指令不会导入。命名端点继续使用自身的 `/endpoints/{name}/v1/models` 与 `data` 数组。在 Settings → Models 点击 **Discover Models** 后，可用 **Import All** 一次导入目录，并保留已有模型的显示名、上下文窗口、启停状态与 ID。空目录或请求失败不会回退到全量模型列表。
 - 实时语音可选择 Backplane Realtime 或使用服务端 API Key 直连 OpenAI Live。Voice Agent 使用浏览器设备；每台宿主最多有一个 Device Voice Agent，独占宿主麦克风、扬声器，并始终使用同一个持久会话。参见 [实时语音 Agent](realtime-voice.md)。
 - Skills、MCP、Memory 与 Sigma 等其他 Backplane agent 共享相同的运行时代码和调用方式，Synapsis 不另造一套协议。
 - 存储沿用 ADR-006：会话进程是在途回合的读权威，Concord 保存每回合快照，配置为 TOML，记忆为文件。

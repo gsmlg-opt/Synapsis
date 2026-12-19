@@ -582,13 +582,13 @@ defmodule Synapsis.ProvidersTest do
     test "filters discovered Backplane models through source and local availability" do
       bypass = Gaoxy.Test.open()
 
-      Gaoxy.Test.stub(bypass, "GET", "/v1/models", fn conn ->
+      Gaoxy.Test.stub(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
         |> Plug.Conn.send_resp(
           200,
           Formata.JSON.encode!(%{
-            "data" => [%{"id" => "disabled-model"}, %{"id" => "enabled-model"}]
+            "models" => [%{"slug" => "disabled-model"}, %{"slug" => "enabled-model"}]
           })
         )
       end)
@@ -632,13 +632,13 @@ defmodule Synapsis.ProvidersTest do
     test "keeps locally unchecked source models in the admin catalog and refreshed cache" do
       bypass = Gaoxy.Test.open()
 
-      Gaoxy.Test.stub(bypass, "GET", "/v1/models", fn conn ->
+      Gaoxy.Test.stub(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
         |> Plug.Conn.send_resp(
           200,
           Formata.JSON.encode!(%{
-            "data" => [%{"id" => "enabled-model"}, %{"id" => "unchecked-model"}]
+            "models" => [%{"slug" => "enabled-model"}, %{"slug" => "unchecked-model"}]
           })
         )
       end)
@@ -720,7 +720,7 @@ defmodule Synapsis.ProvidersTest do
     test "loads keyless Backplane models without authorization" do
       bypass = Gaoxy.Test.open()
 
-      Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+      Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
         headers = Map.new(conn.req_headers)
         refute Map.has_key?(headers, "authorization")
 
@@ -728,7 +728,7 @@ defmodule Synapsis.ProvidersTest do
         |> Plug.Conn.put_resp_content_type("application/json")
         |> Plug.Conn.send_resp(
           200,
-          Formata.JSON.encode!(%{"data" => [%{"id" => "backplane-model"}]})
+          Formata.JSON.encode!(%{"models" => [%{"slug" => "backplane-model"}]})
         )
       end)
 
@@ -738,6 +738,7 @@ defmodule Synapsis.ProvidersTest do
       attrs =
         preset
         |> Map.take([:name, :type])
+        |> Map.put(:preset, "backplane")
         |> Map.put(:base_url, String.trim_trailing(Gaoxy.Test.url(bypass), "/"))
 
       assert {:ok, provider} = Providers.create(attrs)

@@ -1897,9 +1897,9 @@ defmodule Synapsis.Backplane.SyncTest do
         credential: "client-secret"
       })
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer client-secret"]
-      json(conn, %{"object" => "list", "data" => [%{"id" => "model-a"}]})
+      json(conn, %{"models" => [%{"slug" => "model-a"}]})
     end)
 
     Gaoxy.Test.expect_once(bypass, "GET", "/skills", fn conn ->
@@ -1961,9 +1961,9 @@ defmodule Synapsis.Backplane.SyncTest do
         credential: "  "
       })
 
-    Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+    Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
       assert Plug.Conn.get_req_header(conn, "authorization") == []
-      json(conn, %{"data" => []})
+      json(conn, %{"models" => []})
     end)
 
     assert {:ok, []} = Client.fetch_models(connection, timeout: 500)

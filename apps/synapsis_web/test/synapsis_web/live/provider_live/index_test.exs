@@ -198,14 +198,14 @@ defmodule SynapsisWeb.ProviderLive.IndexTest do
          %{conn: conn} do
       bypass = Gaoxy.Test.open()
 
-      Gaoxy.Test.expect_once(bypass, "GET", "/v1/models", fn conn ->
+      Gaoxy.Test.expect_once(bypass, "GET", "/v1/model-catalog/synapsis", fn conn ->
         assert Plug.Conn.get_req_header(conn, "authorization") == []
 
         conn
         |> Plug.Conn.put_resp_content_type("application/json")
         |> Plug.Conn.send_resp(
           200,
-          Formata.JSON.encode!(%{"data" => [%{"id" => "backplane-model"}]})
+          Formata.JSON.encode!(%{"models" => [%{"slug" => "backplane-model"}]})
         )
       end)
 
