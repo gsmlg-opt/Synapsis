@@ -199,6 +199,7 @@ defmodule Synapsis.Session.PendingInputStore do
              [turn],
              meta,
              updated_meta,
+             delivery_id: input.delivery_id,
              timeout: timeout
            ) do
         :ok ->

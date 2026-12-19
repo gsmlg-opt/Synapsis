@@ -26,6 +26,7 @@ defmodule Synapsis.Session.Store do
   """
 
   alias Concord.Turso, as: KV
+  alias Synapsis.Session.LocalTaskStore
 
   @turn_pad 12
   @default_batch_size 500
@@ -249,7 +250,7 @@ defmodule Synapsis.Session.Store do
           [
             {:put, meta_key(id), meta, %{}},
             {:put, value_key(id, "pending_inputs"), entries, %{}}
-          ],
+          ] ++ LocalTaskStore.completion_ops(id, opts[:delivery_id]),
       failure: []
     }
 
@@ -1167,6 +1168,7 @@ defmodule Synapsis.Session.Store do
         compare: [comparison],
         success: [
           {:put, deletion_key(id), lease, %{}},
+          LocalTaskStore.delete_pending_op(id),
           {:delete, {:key, meta_key(id)}, %{}},
           {:delete, {:key, value_key(id, "title")}, %{}}
         ],
