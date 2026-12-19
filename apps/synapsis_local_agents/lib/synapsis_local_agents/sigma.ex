@@ -422,6 +422,7 @@ defmodule SynapsisLocalAgents.Sigma do
     with :ok <- Client.reconnect(state.client),
          {:ok, _} <- initialize(state.client) do
       Logger.info("sigma_reconnected", agent_id: state.config.id)
+      notify(state, %Event{type: :status, data: %{state: :running}})
       {:ok, recover(%{state | generation: state.generation + 1}, state.followed)}
     else
       {:error, %Error{code: code}} -> {:error, code}

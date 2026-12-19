@@ -114,11 +114,15 @@ up to 4 KiB of the final public answer. **Open thread** opens the full local
 conversation. **Cancel task** requests an interruption. A task marked
 `recovery_required` may still be running and can also be interrupted.
 
-After a restart, reopen the original chat. Synapsis checks the saved thread
-and turn with the running Codex or Sigma instance. If the instance is stopped,
-start it in **Local Agents**. The open chat checks again when it connects.
-You can also use **Check again**. A confirmed active turn resumes observation.
-The chat receives a confirmed result once, after any busy turn finishes.
+Synapsis checks pending tasks in the background on startup and when Codex or
+Sigma reconnects. You can leave the original chat closed. If the instance is
+stopped, start it in **Local Agents**. Recovery never starts it for you.
+Synapsis resumes watching a confirmed active turn and posts the confirmed
+result once in the original chat, after any busy turn finishes.
+
+For tasks created in v0.4.9 or earlier, reopen the original chat once to
+check its saved tasks and register unresolved turns for background recovery.
+You can also use **Check again** to request a fresh check.
 
 If the turn ID is missing, the destination changed, or Codex history or Sigma
 replay cannot confirm the turn, the outcome stays unknown. Synapsis never

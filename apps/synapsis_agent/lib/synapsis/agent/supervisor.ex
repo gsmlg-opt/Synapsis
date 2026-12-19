@@ -18,6 +18,7 @@ defmodule Synapsis.Agent.Supervisor do
       {Registry, keys: :unique, name: Synapsis.Agent.Runtime.RunRegistry},
       {Registry, keys: :unique, name: Synapsis.Agent.RunRegistry},
       Synapsis.Agent.RunSupervisor,
+      Synapsis.Agent.LocalTaskRecovery,
       Synapsis.Agent.Daemon.Supervisor
     ]
 

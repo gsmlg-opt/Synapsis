@@ -89,13 +89,13 @@ defmodule Synapsis.Agent.LocalTasks do
     do: observed(session, task, true) |> public()
 
   defp history_entry(_, task, read) do
-    case read.(announcement_id(task)) do
+    case read.(Store.announcement_id(task)) do
       {:ok, receipt} -> Map.put(public(task), "delivery", receipt)
       :not_found -> Map.put(public(task), "delivery", %{"status" => "missing"})
     end
   end
 
-  @doc "Check this conversation on reopen or when its adapter comes online. Run outside the LiveView."
+  @doc "Check one conversation when reopened or refreshed, including receipts predating the index."
   def recover_session(session, agent_id \\ nil) do
     recover_page(session, agent_id, nil, nil)
   end
@@ -143,22 +143,51 @@ defmodule Synapsis.Agent.LocalTasks do
       if task["status"] == "starting" or owner(session, id) != [] do
         {:ok, detail(session, task)}
       else
-        with {:ok, pid, reply_to} <-
-               start_observer(fn reply_to ->
-                 recover_owned(session, task, reply_to)
-               end) do
-          await_receipt(session, id, pid, reply_to, @recovery_wait_ms)
+        # Enroll older turns before probing so an agent reconnecting during
+        # the check can already find the receipt in the pending index.
+        if Store.track_pending(session, task) == {:error, :unknown_outcome} do
+          Logger.warning("local_task_tracking_unconfirmed", session_id: session, task_id: id)
+        end
+
+        case check(session, id) do
+          {:error, :checking} -> status(session, id)
+          result -> result
         end
       end
     end
   end
 
-  defp recover_owned(session, %{"task_id" => id} = task, reply_to) do
+  @doc "Check an indexed task without disturbing its live observer."
+  def recover_pending(session, id) do
+    case owner(session, id) do
+      [] ->
+        check(session, id)
+
+      [{_, %{target: {_, adapter}}}] ->
+        # A replacement may become ready before the old observer handles DOWN.
+        if Process.alive?(adapter), do: :ok, else: {:error, :checking}
+
+      [{_, :checking}] ->
+        {:error, :checking}
+    end
+  end
+
+  defp check(session, id) do
+    with {:ok, pid, reply_to} <-
+           start_observer(fn reply_to -> recover_owned(session, id, reply_to) end) do
+      await_receipt(session, id, pid, reply_to, @recovery_wait_ms)
+    end
+  end
+
+  defp recover_owned(session, id, reply_to) do
     key = {__MODULE__, session, id}
 
     case Registry.register(@registry, key, :checking) do
       {:ok, _} ->
-        case reconcile(session, task) do
+        # A page or another check may predate a just-committed result.
+        result = with {:ok, task} <- Store.fetch(session, id), do: reconcile(session, task)
+
+        case result do
           {:observe, task, target, monitor, output} ->
             Registry.update_value(@registry, key, fn _ -> %{target: target, progress: nil} end)
             changed(session)
@@ -170,18 +199,21 @@ defmodule Synapsis.Agent.LocalTasks do
         end
 
       {:error, {:already_registered, _}} ->
-        send(reply_to, {reply_to, status(session, id)})
+        send(reply_to, {reply_to, {:error, :checking}})
     end
   end
 
   defp reconcile(session, %{"status" => state} = task) when state in @terminal do
-    case AutomationDelivery.announcement(session, announcement_id(task)) do
+    case AutomationDelivery.announcement(session, Store.announcement_id(task)) do
       :not_found -> announce(session, task)
       {:ok, %{"status" => "deferred"}} -> Sessions.ensure_running(session)
-      _ -> :ok
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
     end
-
-    status(session, task["task_id"])
+    |> case do
+      :ok -> status(session, task["task_id"])
+      {:error, _} = error -> error
+    end
   end
 
   defp reconcile(session, %{"thread_id" => thread, "turn_id" => turn, "kind" => kind} = task)
@@ -207,7 +239,7 @@ defmodule Synapsis.Agent.LocalTasks do
       end
     else
       false -> {:error, :target_changed}
-      {:error, :not_running} = error -> error
+      {:error, reason} = error when reason in [:not_running, :busy] -> error
       _ -> {:error, :unconfirmed}
     end
   end
@@ -413,20 +445,13 @@ defmodule Synapsis.Agent.LocalTasks do
     end
   end
 
-  # A previous uncertainty notice is a separate message. Resolution has its
-  # own stable ID so replay cannot suppress the answer or post it twice.
-  defp announcement_id(%{"resolved" => true, "status" => state} = task) when state in @terminal,
-    do: task["task_id"] <> "/result"
-
-  defp announcement_id(task), do: task["task_id"]
-
   defp announce(session, task) do
     heading = "#{task["agent_name"]} · local task #{task["task_id"]} · #{task["status"]}"
     summary = if task["truncated"], do: task["summary"] <> "…", else: task["summary"]
     text = Enum.join(Enum.reject([heading, summary || task["reason"]], &is_nil/1), "\n\n")
 
     case Sessions.append_automation_result(session, text,
-           run_id: announcement_id(task),
+           run_id: Store.announcement_id(task),
            timeout: 5_000
          ) do
       {:ok, _} ->
@@ -467,7 +492,7 @@ defmodule Synapsis.Agent.LocalTasks do
 
   defp detail(session, task) do
     delivery =
-      case AutomationDelivery.announcement(session, announcement_id(task)) do
+      case AutomationDelivery.announcement(session, Store.announcement_id(task)) do
         {:ok, receipt} -> receipt
         _ -> %{"status" => "unknown_outcome"}
       end

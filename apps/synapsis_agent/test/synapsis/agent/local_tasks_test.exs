@@ -3,7 +3,7 @@ defmodule Synapsis.Agent.LocalTasksTest do
 
   import Synapsis.Agent.DaemonCase, only: [wait_for: 1]
 
-  alias Synapsis.Agent.LocalTasks
+  alias Synapsis.Agent.{LocalTaskRecovery, LocalTasks}
   alias Synapsis.Agent.TestSupport.SessionHarness
   alias Synapsis.{LocalAgentConfigs, Sessions}
   alias Synapsis.Session.{DynamicSupervisor, LocalTaskStore, PendingInputStore, Store}
@@ -47,7 +47,11 @@ defmodule Synapsis.Agent.LocalTasksTest do
                     %Event{agent_id: ^id, type: :status, data: %{state: :running}}},
                    2_000
 
-    %{agent: id, session: session, adapter: Local.Runner.adapter(id)}
+    # The runner broadcasts to its local topic before it publishes globally.
+    # Finish that startup pass before creating and immediately losing an observer.
+    adapter = Local.Runner.adapter(id)
+    await_recovery()
+    %{agent: id, session: session, adapter: adapter}
   end
 
   test "one invocation creates one turn and announces only that turn's final public text", ctx do
@@ -137,7 +141,9 @@ defmodule Synapsis.Agent.LocalTasksTest do
     :ok = Local.start(ctx.agent)
     assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
     assert {:error, :not_running} = Local.start_turn(target, "th-new", "Retry")
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 2_000
     assert {:ok, %{"interrupt_requested" => false}} = LocalTasks.interrupt(ctx.session, id)
+    assert {:ok, %{"status" => "unknown_outcome"}} = LocalTasks.status(ctx.session, id)
     refute_receive {:fake_adapter_call, _, _}
   end
 
@@ -168,6 +174,188 @@ defmodule Synapsis.Agent.LocalTasksTest do
 
     assert [%{role: "assistant", parts: [%{content: text}]}] = Sessions.get_messages(ctx.session)
     assert text =~ "unknown_outcome"
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "agent readiness recovers the original turn without an open chat or session worker", ctx do
+    id = abandon(ctx)
+    :ok = DynamicSupervisor.stop_session(ctx.session)
+    FakeAdapter.recover_as(ctx.adapter, {:ok, %{status: "completed", text: "Finished offline"}})
+
+    emit(ctx, :status, %{state: :running})
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 2_000
+    receipt = delivered(ctx.session, id)
+    :ok = DynamicSupervisor.stop_session(ctx.session)
+
+    emit(ctx, :status, %{state: :running})
+    refute_receive {:fake_adapter_call, _, _}
+    assert [%{id: message_id, parts: [%{content: text}]}] = Sessions.get_messages(ctx.session)
+    assert message_id == receipt.id
+    assert text =~ "Finished offline"
+  end
+
+  test "boot reattaches an active turn and repeated readiness leaves its observer alone", ctx do
+    id = abandon(ctx)
+    :ok = DynamicSupervisor.stop_session(ctx.session)
+    FakeAdapter.recover_as(ctx.adapter, {:ok, %{status: "running", text: nil}})
+    restart_recovery()
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 2_000
+    await_recovery()
+    assert [] = Registry.lookup(Synapsis.Session.Registry, ctx.session)
+    assert {:ok, %{"status" => "running"}} = LocalTasks.status(ctx.session, id)
+
+    assert [{observer, _}] =
+             Registry.lookup(Synapsis.Agent.RunRegistry, {LocalTasks, ctx.session, id})
+
+    for _ <- 1..5, do: emit(ctx, :status, %{state: :running})
+    refute_receive {:fake_adapter_call, _, _}
+
+    assert [{^observer, _}] =
+             Registry.lookup(Synapsis.Agent.RunRegistry, {LocalTasks, ctx.session, id})
+
+    emit(ctx, :item_completed, %{item: %{type: "agentMessage", text: "After restart"}})
+    emit(ctx, :turn_completed, %{status: "completed"})
+    receipt = delivered(ctx.session, id)
+    :ok = DynamicSupervisor.stop_session(ctx.session)
+    restart_recovery()
+    await_recovery()
+    assert [] = Registry.lookup(Synapsis.Session.Registry, ctx.session)
+    assert [%{id: message_id, parts: [%{content: text}]}] = Sessions.get_messages(ctx.session)
+    assert text =~ "After restart"
+    assert receipt.id == message_id
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "boot repairs saved but unannounced results with the local agent stopped", ctx do
+    id = abandon(ctx)
+    :ok = Local.stop(ctx.agent)
+    :ok = DynamicSupervisor.stop_session(ctx.session)
+    {:ok, active} = LocalTaskStore.fetch(ctx.session, id)
+    final = Map.merge(active, %{"status" => "completed", "summary" => "Ready before shutdown"})
+    :ok = LocalTaskStore.update(ctx.session, active, final)
+    restart_recovery()
+    receipt = delivered(ctx.session, id)
+    assert [%{id: message_id, parts: [%{content: text}]}] = Sessions.get_messages(ctx.session)
+    assert receipt.id == message_id
+    assert text =~ "Ready before shutdown"
+    assert %{state: :stopped} = Local.status(ctx.agent)
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "boot restores queued delivery with the same message ID", ctx do
+    {id, message_id} = queued_result(ctx)
+    restart_recovery()
+    assert delivered(ctx.session, id).id == message_id
+    restart_recovery()
+    await_recovery()
+
+    assert [%{id: ^message_id, parts: [%{content: "Queued result"}]}] =
+             Sessions.get_messages(ctx.session)
+
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "readiness reaches a later page without delivering another agent's answers", ctx do
+    id = abandon(ctx)
+    {:ok, active} = LocalTaskStore.fetch(ctx.session, id)
+    other = Ecto.UUID.generate()
+    # These sort ahead of the selected turn and would require no live
+    # adapter to post. None should be reconciled on this agent's event.
+    for n <- 1..25 do
+      task =
+        Map.merge(active, %{
+          "agent_id" => other,
+          "task_id" =>
+            "ffffffff-ffff-4fff-8fff-" <> String.pad_leading(Integer.to_string(n), 12, "0"),
+          "status" => "completed",
+          "summary" => "Other agent's result"
+        })
+
+      :ok = LocalTaskStore.reserve(ctx.session, task)
+    end
+
+    assert {:ok, page, cursor} = LocalTaskStore.pending_page()
+    refute is_nil(cursor)
+    refute {ctx.session, id, ctx.agent} in page
+    FakeAdapter.recover_as(ctx.adapter, {:ok, %{status: "completed", text: "Only this one"}})
+    emit(ctx, :status, %{state: :running})
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 2_000
+    delivered(ctx.session, id)
+    await_recovery()
+    assert [%{parts: [%{content: text}]}] = Sessions.get_messages(ctx.session)
+    assert text =~ "Only this one"
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "readiness during a boot check schedules a fresh pass without dispatching again", ctx do
+    id = abandon(ctx)
+    :ok = :sys.suspend(ctx.adapter)
+
+    try do
+      restart_recovery()
+
+      assert {:ok, _} =
+               wait_for(fn ->
+                 case Registry.lookup(Synapsis.Agent.RunRegistry, {LocalTasks, ctx.session, id}) do
+                   [{pid, :checking}] -> {:ok, pid}
+                   _ -> :retry
+                 end
+               end)
+
+      for _ <- 1..3 do
+        send(
+          LocalTaskRecovery,
+          {:local_agent_event,
+           %Event{agent_id: ctx.agent, type: :status, data: %{state: :running}}}
+        )
+      end
+
+      assert :sys.get_state(LocalTaskRecovery).pending == MapSet.new([ctx.agent])
+    after
+      :sys.resume(ctx.adapter)
+    end
+
+    for _ <- 1..2,
+        do: assert_receive({:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 2_000)
+
+    await_recovery()
+    assert {:ok, %{"status" => "unknown_outcome"}} = LocalTasks.status(ctx.session, id)
+    assert [] = Sessions.get_messages(ctx.session)
+    refute_receive {:fake_adapter_call, _, _}
+  end
+
+  test "a replacement ready before the previous observer exits still recovers the answer", ctx do
+    id = submit(ctx)["task_id"]
+    [{owner, _}] = Registry.lookup(Synapsis.Agent.RunRegistry, {LocalTasks, ctx.session, id})
+    true = :erlang.suspend_process(owner)
+
+    try do
+      :ok = Local.stop(ctx.agent)
+      :ok = Local.start(ctx.agent)
+      assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
+      adapter = Local.Runner.adapter(ctx.agent)
+      FakeAdapter.recover_as(adapter, {:ok, %{status: "completed", text: "Reconnected"}})
+
+      assert {:ok, :waiting} =
+               wait_for(fn ->
+                 if :sys.get_state(LocalTaskRecovery).retry == MapSet.new([ctx.agent]),
+                   do: {:ok, :waiting},
+                   else: :retry
+               end)
+
+      refute_receive {:fake_adapter_call, _, _}
+    after
+      :erlang.resume_process(owner)
+    end
+
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 3_000
+    await_recovery()
+
+    assert [%{parts: [%{content: notice}]}, %{parts: [%{content: result}]}] =
+             Sessions.get_messages(ctx.session)
+
+    assert notice =~ "unknown_outcome"
+    assert result =~ "Reconnected"
     refute_receive {:fake_adapter_call, _, _}
   end
 
@@ -235,6 +423,8 @@ defmodule Synapsis.Agent.LocalTasksTest do
 
     :ok = Local.start(ctx.agent)
     assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
+    assert is_pid(Local.Runner.adapter(ctx.agent))
+    await_recovery()
     assert {:error, :target_changed} = LocalTasks.recover(ctx.session, id)
     assert {:ok, %{"interrupt_requested" => false}} = LocalTasks.interrupt(ctx.session, id)
     assert [] = Sessions.get_messages(ctx.session)
@@ -245,15 +435,29 @@ defmodule Synapsis.Agent.LocalTasksTest do
     id = submit(ctx)["task_id"]
     :ok = Local.stop(ctx.agent)
     unknown = delivered(ctx.session, id)
-    :ok = Local.start(ctx.agent)
-    assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
+    restart_recovery()
+    await_recovery()
+    assert %{state: :stopped} = Local.status(ctx.agent)
+    refute_receive {:fake_adapter_call, _, _}
 
-    FakeAdapter.recover_as(
-      Local.Runner.adapter(ctx.agent),
-      {:ok, %{status: "completed", text: "Confirmed answer"}}
-    )
+    # Configure the new adapter before the queued running event is handled.
+    :ok = :sys.suspend(LocalTaskRecovery)
 
-    assert {:ok, %{"status" => "completed"} = result} = LocalTasks.recover(ctx.session, id)
+    try do
+      :ok = Local.start(ctx.agent)
+      assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
+
+      FakeAdapter.recover_as(
+        Local.Runner.adapter(ctx.agent),
+        {:ok, %{status: "completed", text: "Confirmed answer"}}
+      )
+    after
+      :sys.resume(LocalTaskRecovery)
+    end
+
+    assert_receive {:fake_adapter_call, :recover_turn, ["th-new", "tu-2"]}, 2_000
+    await_recovery()
+    assert {:ok, %{"status" => "completed"} = result} = LocalTasks.status(ctx.session, id)
     refute Map.has_key?(result, "reason")
 
     assert {:ok, %{"delivery" => %{"message_id" => message_id}}} =
@@ -266,7 +470,6 @@ defmodule Synapsis.Agent.LocalTasksTest do
 
     assert notice =~ "unknown_outcome"
     assert answer =~ "Confirmed answer"
-    assert_receive {:fake_adapter_call, :recover_turn, _}
     refute_receive {:fake_adapter_call, _, _}
   end
 
@@ -326,6 +529,9 @@ defmodule Synapsis.Agent.LocalTasksTest do
     inflight = Map.merge(entry, %{status: "inflight", completion_claim: claim})
     assert :ok = Store.compare_put_pending_inputs(ctx.session, snapshot, [inflight])
 
+    restart_recovery()
+    await_recovery()
+    assert [] = Registry.lookup(Synapsis.Session.Registry, ctx.session)
     assert :ok = LocalTasks.recover_session(ctx.session)
 
     assert {:ok, %{"status" => "completed", "delivery" => %{"status" => "unknown_outcome"}}} =
@@ -336,6 +542,22 @@ defmodule Synapsis.Agent.LocalTasksTest do
 
     assert {:ok, []} = Store.list_turns(ctx.session)
     refute_receive {:fake_adapter_call, _, _}
+  end
+
+  defp restart_recovery do
+    supervisor = Synapsis.Agent.Supervisor
+    assert :ok = Supervisor.terminate_child(supervisor, LocalTaskRecovery)
+    assert {:ok, _} = Supervisor.restart_child(supervisor, LocalTaskRecovery)
+  end
+
+  defp await_recovery do
+    assert {:ok, :idle} =
+             wait_for(fn ->
+               case :sys.get_state(LocalTaskRecovery) do
+                 %{task: nil, retry: nil} -> {:ok, :idle}
+                 _ -> :retry
+               end
+             end)
   end
 
   defp queued_result(ctx) do

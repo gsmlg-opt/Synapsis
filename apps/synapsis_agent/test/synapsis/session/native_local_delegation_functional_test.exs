@@ -155,7 +155,7 @@ defmodule Synapsis.Session.NativeLocalDelegationFunctionalTest do
     refute_receive {:sent, _, %{"method" => "turn/start"}}
   end
 
-  test "a lost observer recovers its original tool result while Conversation is still busy",
+  test "boot recovers a lost observer's original tool result while Conversation is still busy",
        ctx do
     assert :ok = Worker.send_message(ctx.session, "Ask the local developer for a review")
     {handler, _} = request()
@@ -174,7 +174,10 @@ defmodule Synapsis.Session.NativeLocalDelegationFunctionalTest do
     Process.exit(observer, :kill)
     assert_receive {:DOWN, ^ref, :process, ^observer, :killed}
 
-    recovery = Task.async(fn -> LocalTasks.recover_session(ctx.session) end)
+    supervisor = Synapsis.Agent.Supervisor
+    recovery = Synapsis.Agent.LocalTaskRecovery
+    assert :ok = Supervisor.terminate_child(supervisor, recovery)
+    assert {:ok, _} = Supervisor.restart_child(supervisor, recovery)
     item = %{"type" => "agentMessage", "phase" => "final_answer", "text" => "Recovered review"}
     complete = %{turn("completed") | "items" => [item]}
 
@@ -183,7 +186,6 @@ defmodule Synapsis.Session.NativeLocalDelegationFunctionalTest do
                "thread" => %{"id" => @thread, "turns" => [complete]}
              })
 
-    assert :ok = Task.await(recovery)
     queued = announcement(ctx.session, id, "queued")
     assert :ok = LocalTasks.recover_session(ctx.session)
     tool(handler, "synapsis::local_task_status", "status", %{"task_id" => id})

@@ -286,6 +286,7 @@ defmodule SynapsisLocalAgents.SigmaTest do
     assert_receive {:DOWN, ^ref, :process, ^socket, _}, 2_000
 
     assert_receive {:host_socket, socket2}, 2_000
+    assert_receive {:local_agent_event, %Event{type: :status, data: %{state: :running}}}, 2_000
     assert_receive {:host_request, "thread/resume", %{"thread_id" => "th-1"}, _, ^socket2}, 2_000
 
     send(
