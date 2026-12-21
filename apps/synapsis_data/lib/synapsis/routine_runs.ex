@@ -181,6 +181,8 @@ defmodule Synapsis.RoutineRuns do
         [
           {"mode", 32},
           {"status", 32},
+          {"condition", 32},
+          {"notification_reason", 32},
           {"suppression_reason", 64},
           {"error", 1_024},
           {"source_session_id", 36},

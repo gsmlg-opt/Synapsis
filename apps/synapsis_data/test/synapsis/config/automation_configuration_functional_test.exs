@@ -84,6 +84,60 @@ defmodule Synapsis.Config.AutomationConfigurationFunctionalTest do
     end
   end
 
+  test "on_change requires a recurring schedule and a durable chat binding on create and edit" do
+    monitor = attrs(%{"delivery" => %{"mode" => "on_change"}})
+    once = %{"kind" => "at", "at" => "2035-01-01T01:00:00Z"}
+    assert {:ok, saved} = Store.put(:routine, monitor)
+    assert_cold_reload(saved)
+
+    assert {:error, {:invalid_routine, :delivery}} =
+             Store.merge_existing(:routine, saved["id"], %{"schedule" => once})
+
+    assert {:ok, ^saved} = Store.get(:routine, saved["id"])
+
+    for invalid <- [
+          Map.delete(monitor, "automation_origin"),
+          put_in(monitor, ["automation_origin", "session_id"], "missing"),
+          Map.put(monitor, "schedule", once)
+        ] do
+      assert {:error, {:invalid_routine, :delivery}} =
+               Store.put(:routine, Map.put(invalid, "id", Ecto.UUID.generate()))
+    end
+
+    assert {:ok, updated} =
+             Store.merge_existing(:routine, saved["id"], %{
+               "schedule" => once,
+               "delivery" => %{"mode" => "announce"}
+             })
+
+    assert updated["automation_origin"] == saved["automation_origin"]
+    assert_cold_reload(updated)
+  end
+
+  test "a monitor can change cadence on disk without losing its delivery or source" do
+    input =
+      attrs(%{
+        "delivery" => %{"mode" => "on_change"},
+        "schedule" => %{"kind" => "every", "everyMs" => 300_000}
+      })
+
+    assert {:ok, saved} = Store.put(:routine, input)
+    assert_cold_reload(saved)
+    path = Store.file_path(:routine)
+    assert {:ok, document} = Formata.decode(File.read!(path), :toml)
+    [job] = document["routines"]
+    edited = put_in(job["schedule"]["everyMs"], 600_000)
+    assert {:ok, encoded} = Formata.encode(%{"routines" => [edited]}, :toml)
+    File.write!(path, encoded)
+    assert :ok = Store.reload(:routine)
+    assert {:ok, reloaded} = Store.get(:routine, saved["id"])
+    assert reloaded["schedule"]["everyMs"] == 600_000
+    assert reloaded["schedule_generation"] != saved["schedule_generation"]
+    assert reloaded["delivery"] == saved["delivery"]
+    assert reloaded["automation_origin"] == saved["automation_origin"]
+    assert_cold_reload(reloaded)
+  end
+
   test "delivery patches preserve omitted fields and clear only supplied optional overrides" do
     delivery = %{
       "mode" => "announce",

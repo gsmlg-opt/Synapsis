@@ -250,7 +250,9 @@ defmodule Synapsis.Session.Store do
           [
             {:put, meta_key(id), meta, %{}},
             {:put, value_key(id, "pending_inputs"), entries, %{}}
-          ] ++ LocalTaskStore.completion_ops(id, opts[:delivery_id]),
+          ] ++
+          LocalTaskStore.completion_ops(id, opts[:delivery_id]) ++
+          Synapsis.AutomationMonitor.completion_ops(id, opts[:delivery_id]),
       failure: []
     }
 
@@ -1166,12 +1168,13 @@ defmodule Synapsis.Session.Store do
     with {:ok, comparison} <- deletion_comparison(id) do
       spec = %{
         compare: [comparison],
-        success: [
-          {:put, deletion_key(id), lease, %{}},
-          LocalTaskStore.delete_pending_op(id),
-          {:delete, {:key, meta_key(id)}, %{}},
-          {:delete, {:key, value_key(id, "title")}, %{}}
-        ],
+        success:
+          [
+            {:put, deletion_key(id), lease, %{}},
+            LocalTaskStore.delete_pending_op(id),
+            {:delete, {:key, meta_key(id)}, %{}},
+            {:delete, {:key, value_key(id, "title")}, %{}}
+          ] ++ Synapsis.AutomationMonitor.delete_session_ops(id),
         failure: []
       }
 

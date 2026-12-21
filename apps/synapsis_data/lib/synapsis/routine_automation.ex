@@ -30,12 +30,30 @@ defmodule Synapsis.RoutineAutomation do
     case Map.fetch(attrs, "delivery") do
       :error -> :ok
       {:ok, %{"mode" => mode}} when mode in ["announce", "none"] -> :ok
+      {:ok, %{"mode" => "on_change"}} -> validate_monitor(attrs)
       {:ok, %{"mode" => "webhook", "to" => target}} -> validate_webhook_target(target)
       _ -> {:error, {:invalid_routine, :delivery}}
     end
   end
 
   def validate_delivery(_attrs), do: :ok
+
+  defp validate_monitor(%{
+         "automation_origin" => %{"session_id" => session, "agent_id" => agent},
+         "schedule" => schedule,
+         "kind" => kind
+       })
+       when kind in ["schedule", "heartbeat"] do
+    recurring? =
+      is_binary(schedule) or match?(%{"kind" => k} when k in ["cron", "every"], schedule)
+
+    if recurring? and
+         Enum.all?([agent, session], &(is_binary(&1) and Ecto.UUID.cast(&1) == {:ok, &1})),
+       do: :ok,
+       else: {:error, {:invalid_routine, :delivery}}
+  end
+
+  defp validate_monitor(_), do: {:error, {:invalid_routine, :delivery}}
 
   defp validate_webhook_target(target) when is_binary(target) do
     case URI.new(target) do

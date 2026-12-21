@@ -116,9 +116,9 @@ defmodule Synapsis.AgentRun.Store do
     end
   end
 
-  def commit(%AgentRun{} = expected, %AgentRun{} = proposed, body) do
+  def commit(%AgentRun{} = expected, %AgentRun{} = proposed, body, monitor \\ nil) do
     case committed(body) do
-      :not_found -> commit_new(expected, proposed, body)
+      :not_found -> commit_new(expected, proposed, body, monitor, 5)
       result -> result
     end
   end
@@ -133,25 +133,37 @@ defmodule Synapsis.AgentRun.Store do
     end
   end
 
-  defp commit_new(expected, proposed, body) do
+  defp commit_new(expected, proposed, body, monitor, attempts) do
     with {:ok, raw} <- read(@runs <> expected.id),
          true <- AgentRun.from_store(raw) == expected,
          :ok <- check_history(expected),
-         :not_found <- read(event_key(body)) do
-      {compares, puts} = event_operations(proposed, body)
+         :not_found <- read(event_key(body)),
+         {:ok, projection, checks, updates} <-
+           Synapsis.AutomationMonitor.prepare(adapter(), proposed, monitor) do
+      {compares, puts} = event_operations(projection, body)
 
       spec = %{
-        compare: [{:value, @runs <> expected.id, :==, raw} | compares],
+        compare: [{:value, @runs <> expected.id, :==, raw} | compares] ++ checks,
         success:
-          [{:put, @runs <> expected.id, AgentRun.to_store_map(proposed), %{}} | puts] ++
-            Synapsis.AgentRun.History.operations(expected, proposed),
+          [{:put, @runs <> expected.id, AgentRun.to_store_map(projection), %{}} | puts] ++
+            Synapsis.AgentRun.History.operations(expected, projection) ++ updates,
         failure: []
       }
 
       case adapter().txn(spec, timeout: @timeout) do
-        {:ok, %{succeeded: true}} -> {:ok, proposed, :committed}
-        {:ok, %{succeeded: false}} -> reconcile(body, {:error, :stale_run})
-        {:error, _} = error -> reconcile(body, error)
+        {:ok, %{succeeded: true}} ->
+          {:ok, projection, :committed}
+
+        # A different run of this monitor may have advanced its checkpoint.
+        # Recheck the run and event fences before recomputing the decision.
+        {:ok, %{succeeded: false}} when monitor != nil and attempts > 1 ->
+          commit_new(expected, proposed, body, monitor, attempts - 1)
+
+        {:ok, %{succeeded: false}} ->
+          reconcile(body, {:error, :stale_run})
+
+        {:error, _} = error ->
+          reconcile(body, error)
       end
     else
       false -> reconcile(body, {:error, :stale_run})

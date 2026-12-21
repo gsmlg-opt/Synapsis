@@ -1,10 +1,11 @@
 defmodule Synapsis.AutomationDelivery do
   @moduledoc """
-  Reconcile announce deliveries on a page of terminal runs without changing
+  Reconcile chat deliveries on a page of terminal runs without changing
   execution history. Completion commits atomically with the source message.
   A queued acknowledgement can therefore become delivered after the run ends.
   """
 
+  alias Synapsis.AutomationMonitor
   alias Synapsis.Session.PendingInputStore
 
   @prefix "coord/agent_run_deliveries/"
@@ -13,9 +14,9 @@ defmodule Synapsis.AutomationDelivery do
   def observation_entries(%{
         event_type: "automation.delivery",
         work_id: id,
-        payload: %{"mode" => "announce"} = payload
+        payload: %{"mode" => mode} = payload
       })
-      when is_binary(id) do
+      when is_binary(id) and mode in ["announce", "on_change"] do
     [{@prefix <> id, Map.take(payload, ~w(source_session_id status message_id))}]
   end
 
@@ -35,7 +36,7 @@ defmodule Synapsis.AutomationDelivery do
        fn id ->
          case Map.get(receipts, "#{source}/#{id}/announce") do
            nil -> :not_found
-           receipt -> outcome(receipt, source, id, deadline)
+           receipt -> outcome(receipt)
          end
        end}
     end
@@ -58,20 +59,24 @@ defmodule Synapsis.AutomationDelivery do
   defp project(
          %{
            id: id,
-           status: "completed",
+           status: status,
            metadata: %{
              "automation_delivery" =>
-               %{"mode" => "announce", "status" => "pending", "source_session_id" => source} =
+               %{"mode" => mode, "status" => "pending", "source_session_id" => source} =
                  delivery
            }
          } = run,
          sources,
          deadline
        )
-       when is_binary(id) and (is_binary(source) or is_nil(source)) do
+       when is_binary(id) and (is_binary(source) or is_nil(source)) and
+              ((mode == "announce" and status == "completed") or
+                 (mode == "on_change" and
+                    status in ["completed", "failed", "timed_out", "interrupted"])) do
+    receipt_id = "#{source}/#{AutomationMonitor.announcement_id(run)}/announce"
+
     with {:ok, receipts} <- receipts(source, sources, deadline),
-         {:ok, status} <-
-           outcome(Map.get(receipts, "#{source}/#{id}/announce"), source, id, deadline) do
+         {:ok, status} <- delivery_status(receipts, receipt_id, mode, source, id, deadline) do
       updated = Map.merge(delivery, status)
 
       {:ok, put_in(run.metadata["automation_delivery"], updated),
@@ -100,17 +105,24 @@ defmodule Synapsis.AutomationDelivery do
     end
   end
 
-  defp outcome(%{status: "consumed", completion_offset: offset, id: message_id}, _, _, _)
+  defp delivery_status(receipts, receipt_id, mode, source, id, deadline) do
+    case Map.get(receipts, receipt_id) do
+      nil -> unconfirmed(source, id, mode, receipt_id, deadline)
+      receipt -> outcome(receipt)
+    end
+  end
+
+  defp outcome(%{status: "consumed", completion_offset: offset, id: message_id})
        when is_integer(offset) and offset >= 0 and is_binary(message_id),
        do: {:ok, %{"status" => "delivered", "message_id" => message_id}}
 
-  defp outcome(%{status: "queued", id: message_id}, _, _, _),
+  defp outcome(%{status: "queued", id: message_id}),
     do: {:ok, %{"status" => "deferred", "message_id" => message_id}}
 
   # An interrupted owner may have committed, so do not infer failure or retry.
-  defp outcome(%{}, _, _, _), do: {:ok, %{"status" => "unknown_outcome"}}
+  defp outcome(%{}), do: {:ok, %{"status" => "unknown_outcome"}}
 
-  defp outcome(nil, source, id, deadline) do
+  defp unconfirmed(source, id, mode, receipt_id, deadline) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
     if remaining > 0 do
@@ -118,6 +130,9 @@ defmodule Synapsis.AutomationDelivery do
         {:ok, %{"source_session_id" => ^source, "status" => status} = observation}
         when status in ["delivered", "unavailable", "unknown_outcome"] ->
           {:ok, Map.take(observation, ~w(status message_id))}
+
+        {:error, :not_found} when mode == "on_change" ->
+          AutomationMonitor.unobserved_status(receipt_id, deadline)
 
         {:error, :not_found} ->
           {:ok, %{"status" => "unknown_outcome"}}
