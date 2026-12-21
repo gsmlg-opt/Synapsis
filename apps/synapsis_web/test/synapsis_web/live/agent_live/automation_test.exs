@@ -157,7 +157,7 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
                  status: "completed",
                  assistant_name: agent.name,
                  prompt: "Check service",
-                 summary: "Result #{n}.",
+                 summary: if(n == 12, do: "Result 12.\n  Detail.", else: "Result #{n}."),
                  finished_at: DateTime.add(~U[2026-01-01 00:00:00.000000Z], n, :second),
                  metadata: %{
                    "automation_ref" => %{"source" => "routine", "id" => routine["id"]},
@@ -175,7 +175,12 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
     refute has_element?(view, "section[aria-label='Run history']")
     view |> element("#{row(routine)} button", "Run history") |> render_click()
     html = render_async(view)
-    assert html =~ "Result 12."
+
+    assert html
+           |> LazyHTML.from_fragment()
+           |> LazyHTML.query("section[aria-label='Run history'] li:first-child p")
+           |> LazyHTML.text() == "Result 12.\n  Detail."
+
     assert html =~ "Quiet · Unchanged"
     refute html =~ "Result 1."
     view |> element("button", "Older runs") |> render_click()

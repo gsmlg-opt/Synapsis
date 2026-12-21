@@ -512,9 +512,7 @@ defmodule SynapsisWeb.AgentLive.Automation do
             <span>{run.status}</span>
             <span :if={run[:automation_delivery]}>{delivery_label(run.automation_delivery)}</span>
           </div>
-          <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {run.summary || run.error}<span :if={run.truncated[:summary] || run.truncated[:error]}>…</span>
-          </p>
+          <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{run_text(run)}</p>
         </li>
       </ol>
       <.dm_btn :if={@history.has_more} type="button" size="sm" phx-click="older_runs" disabled={@busy}>
@@ -522,6 +520,12 @@ defmodule SynapsisWeb.AgentLive.Automation do
       </.dm_btn>
     </section>
     """
+  end
+
+  defp run_text(run) do
+    field = if run.summary, do: :summary, else: :error
+    text = run[field] || ""
+    if run.truncated[field], do: text <> "…", else: text
   end
 
   defp delivery_label(%{"suppression_reason" => "baseline"}), do: "Quiet · Initial result"
