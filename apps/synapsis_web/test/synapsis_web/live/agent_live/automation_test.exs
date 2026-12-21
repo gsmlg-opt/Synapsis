@@ -149,6 +149,7 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
     routine = store_routine(agent.name)
     other = store_routine(create_agent().name)
     view = open_automation(conn, agent)
+    execution = Ecto.UUID.generate()
 
     for n <- 1..12 do
       assert {:ok, _} =
@@ -157,6 +158,7 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
                  status: "completed",
                  assistant_name: agent.name,
                  prompt: "Check service",
+                 session_id: if(n == 12, do: execution),
                  summary: if(n == 12, do: "Result 12.\n  Detail.", else: "Result #{n}."),
                  finished_at: DateTime.add(~U[2026-01-01 00:00:00.000000Z], n, :second),
                  metadata: %{
@@ -181,10 +183,17 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
            |> LazyHTML.query("section[aria-label='Run history'] li:first-child p")
            |> LazyHTML.text() == "Result 12.\n  Detail."
 
+    assert has_element?(
+             view,
+             "a[href='/agent/agents/#{agent.name}/sessions/#{execution}']",
+             "View run"
+           )
+
     assert html =~ "Quiet · Unchanged"
     refute html =~ "Result 1."
     view |> element("button", "Older runs") |> render_click()
     assert render_async(view) =~ "Quiet · Initial result"
+    refute has_element?(view, "section[aria-label='Run history'] a")
     refute has_element?(view, "button", "Older runs")
     view |> element("button", "Refresh history") |> render_click()
     assert render_async(view) =~ "Result 12."

@@ -81,6 +81,20 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
 
     assert {:ok, page} = Synapsis.RoutineRuns.page(fixture.agent.name, "routine", id)
     assert Enum.map(page.runs, & &1.id) == Enum.reverse(runs)
+
+    for limit <- [1, 50] do
+      assert {:ok, [visible], []} = Sessions.list_sidebar(fixture.agent.name, limit)
+      assert visible.id == source.id
+    end
+
+    assert {:ok, execution} = Sessions.get(hd(page.runs).session_id)
+    assert execution.id != source.id
+    assert execution.messages != []
+    assert {:ok, fork} = Sessions.fork(execution.id)
+    on_exit(fn -> Sessions.delete(fork.id) end)
+    assert {:ok, visible, []} = Sessions.list_sidebar(fixture.agent.name, 50)
+    assert MapSet.new(visible, & &1.id) == MapSet.new([source.id, fork.id])
+
     assert requests(fixture, "source-model") == []
     assert length(requests(fixture, "automation-model")) == 14
   end
@@ -315,6 +329,8 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
     assert completed.metadata["automation_context"]["status"] == "omitted"
     assert delivery(completed)["status"] == "suppressed"
     assert history_delivery(fixture, config, completed)["status"] == "suppressed"
+    assert {:ok, visible, []} = Sessions.list_sidebar(fixture.agent.name, 50)
+    assert MapSet.new(visible, & &1.id) == MapSet.new([source.id, completed.session_id])
     assert assistant_texts(source.id) == ["Source reply"]
     assert length(requests(fixture, "source-model")) == 1
   end

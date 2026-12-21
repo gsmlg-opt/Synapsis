@@ -71,7 +71,7 @@ Settings → Tools → MCP 的操作列支持单独启用、禁用服务器，�
 
 在 Agents → 具体 Agent → Automation 中添加定时任务时，任务绑定当前 Agent 并使用其配置的工具。执行时间可填 UTC cron 或带时区偏移的一次性时间。页面默认只记录执行历史。可立即运行、启停，或在 Run history 中逐页查看每次执行的结果和通知状态。全局队列和 Daemon 就绪状态可通过 `/api/agent/daemon/status` 查看，调度器健康可通过 `/api/health` 查看。
 
-周期任务可选 **Notify on change**，例如用 `*/5 * * * *` 每五分钟检查一次服务。选择当前 Agent 的一个未归档文字会话接收通知。页面创建的检查在独立会话中运行。原生工具 `automations_create` 和 `automations_update` 可为周期任务（`cron` 或 `every`）设置 `delivery.mode = "on_change"`，通知始终发往创建任务时的会话。一次性任务不支持此模式。
+周期任务可选 **Notify on change**，例如用 `*/5 * * * *` 每五分钟检查一次服务。选择当前 Agent 的一个未归档文字会话接收通知。页面创建的检查在独立会话中运行。此模式的执行会话不占用聊天侧栏的最近会话名额，可从 Run history → View run 打开。原生工具 `automations_create` 和 `automations_update` 可为周期任务（`cron` 或 `every`）设置 `delivery.mode = "on_change"`，通知始终发往创建任务时的会话。一次性任务不支持此模式。
 
 检查时，运行时要求模型以 JSON 返回 `status`（`ok` 或 `alert`）、稳定的状态标识 `key` 和可读摘要 `summary`。首次正常结果只建立基准。状态或标识变化才通知，摘要里的时间和测量值不参与比较。首次异常或检查执行失败立即通知，持续相同异常或连续执行失败时保持安静，接下来明确返回正常时通知恢复。纯文本结果按合并空白后的全文比较，首次只记入历史，不推断健康状态。取消检查不改变基准。
 

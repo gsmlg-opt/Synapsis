@@ -64,7 +64,7 @@ defmodule Synapsis.Session.Fork do
       model: session.model,
       agent: session.agent,
       title: title,
-      config: session.config || %{},
+      config: Map.delete(session.config || %{}, "daemon_run_delivery"),
       status: "idle",
       inserted_at: now,
       updated_at: now

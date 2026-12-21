@@ -511,6 +511,13 @@ defmodule SynapsisWeb.AgentLive.Automation do
             )}</time>
             <span>{run.status}</span>
             <span :if={run[:automation_delivery]}>{delivery_label(run.automation_delivery)}</span>
+            <.dm_link
+              :if={is_binary(run.session_id)}
+              navigate={~p"/agent/agents/#{@history.requester.name}/sessions/#{run.session_id}"}
+              class="underline"
+            >
+              View run
+            </.dm_link>
           </div>
           <p class="whitespace-pre-wrap [overflow-wrap:anywhere]">{run_text(run)}</p>
         </li>

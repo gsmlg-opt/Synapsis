@@ -1618,13 +1618,20 @@ defmodule Synapsis.Agent.Daemon.Execution do
   defp assistant_text(_message), do: nil
 
   defp create_session(sessions, run) do
+    config = %{"daemon_run_id" => run.id, "daemon_run_tool_contract_version" => 1}
+
+    config =
+      if Monitor.enabled?(run),
+        do: Map.put(config, "daemon_run_delivery", "on_change"),
+        else: config
+
     opts =
       %{
         agent: run.assistant_name || "main",
         provider: run.provider,
         model: run.model,
         title: "Agent run #{run.id}",
-        config: %{"daemon_run_id" => run.id, "daemon_run_tool_contract_version" => 1}
+        config: config
       }
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)
       |> Map.new()

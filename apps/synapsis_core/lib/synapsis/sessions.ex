@@ -182,10 +182,20 @@ defmodule Synapsis.Sessions do
 
   def list_sidebar(agent_name, limit) do
     with {:ok, metas} <- matching_metas(&(&1 == agent_name), with_archive: true),
+         metas = Enum.reject(metas, &monitor_execution?/1),
          {:ok, metas} <- Titles.project_many(metas) do
       {archived, active} = Enum.split_with(metas, & &1[:archived])
       {:ok, sidebar_group(active, limit), sidebar_group(archived, limit)}
     end
+  end
+
+  # Monitor transcripts are opened from run history. Exclude them before
+  # projecting titles and taking the most recent chats.
+  defp monitor_execution?({_id, meta}) do
+    match?(
+      %{"daemon_run_id" => id, "daemon_run_delivery" => "on_change"} when is_binary(id),
+      meta[:config] || meta["config"]
+    )
   end
 
   @doc "Recent unarchived text chats, excluding detached runs before applying the limit."
