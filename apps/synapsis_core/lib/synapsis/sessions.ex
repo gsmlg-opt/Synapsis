@@ -188,6 +188,46 @@ defmodule Synapsis.Sessions do
     end
   end
 
+  @doc "Recent unarchived text chats, excluding detached runs before applying the limit."
+  def notification_chats(agent_name) do
+    with {:ok, metas} <- matching_metas(&(&1 == agent_name), with_archive: true) do
+      chats =
+        metas
+        |> Enum.filter(fn {_id, meta} ->
+          notification_chat?(Session.from_meta(meta)) and meta[:archived] != true
+        end)
+        |> Enum.sort_by(
+          fn {_id, meta} ->
+            meta[:updated_at] || meta["updated_at"] || ~U[1970-01-01 00:00:00Z]
+          end,
+          {:desc, DateTime}
+        )
+        |> Enum.take(50)
+
+      with {:ok, projected} <- Titles.project_many(chats) do
+        {:ok, Enum.map(projected, &Session.from_meta/1)}
+      end
+    end
+  end
+
+  @doc "Recheck a selected chat without scanning all sessions or loading the transcript."
+  def notification_chat?(agent_name, id) when is_binary(id) do
+    with {:ok, ^id} <- Ecto.UUID.cast(id),
+         {:ok, meta} <- Store.get_meta(id, timeout: 5_000),
+         true <- meta_agent(meta) == agent_name and notification_chat?(Session.from_meta(meta)),
+         :not_found <- Store.value_snapshot(id, "archived") do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  def notification_chat?(_, _), do: false
+
+  defp notification_chat?(session) do
+    interactive?(session) and not voice?(session) and is_nil(session.config["daemon_run_id"])
+  end
+
   defp sidebar_group(metas, limit) do
     metas |> Enum.map(&Session.from_meta/1) |> sort_recent() |> Enum.take(limit)
   end

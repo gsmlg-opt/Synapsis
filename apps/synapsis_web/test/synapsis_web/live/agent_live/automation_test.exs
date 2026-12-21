@@ -5,6 +5,7 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
   alias Synapsis.Agent.Heartbeat.LocalScheduler
   alias Synapsis.AgentConfigs
   alias Synapsis.Config.Store
+  alias Synapsis.Session.Store, as: SessionStore
 
   test "Automation opens from Agent settings and lists the stored schedule and result", %{
     conn: conn
@@ -81,6 +82,111 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
     refute Enum.any?(Routines.list(), &(&1["agent_name"] == agent.name))
   end
 
+  test "Notify on change binds a recurring check to a selected active chat for this Agent", %{
+    conn: conn
+  } do
+    agent = create_agent()
+    other = create_agent()
+    chat = chat(agent, "My chat")
+    foreign = chat(other, "Other chat")
+    archived = chat(agent, "Old chat")
+    assert :ok = SessionStore.set_archived(archived, true)
+    chat(agent, "Detached run", %{"daemon_run_id" => Ecto.UUID.generate()})
+    chat(agent, "Voice chat", %{"agent_kind" => "voice"})
+
+    view = open_automation(conn, agent)
+    view |> element("button", "Add schedule") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#routine_session_id")
+
+    params = %{
+      "schedule" => "*/5 * * * *",
+      "prompt" => "Check service",
+      "delivery" => "on_change"
+    }
+
+    view |> form("#agent-schedule-form", %{"routine" => params}) |> render_change()
+    render_async(view)
+    assert has_element?(view, "#routine_session_id option[value='#{chat}']", "My chat")
+
+    for label <- ["Other chat", "Old chat", "Detached run", "Voice chat"] do
+      refute has_element?(view, "#routine_session_id option", label)
+    end
+
+    for invalid <- [foreign, archived, ""] do
+      render_submit(view, "save_schedule", %{"routine" => Map.put(params, "session_id", invalid)})
+      assert render_async(view) =~ "Choose an active chat"
+    end
+
+    params = Map.put(params, "session_id", chat)
+    assert :ok = SessionStore.set_archived(chat, true)
+    render_submit(view, "save_schedule", %{"routine" => params})
+    assert render_async(view) =~ "Choose an active chat"
+    assert :ok = SessionStore.set_archived(chat, false)
+    once = Map.put(params, "schedule", "2035-01-01T01:00:00Z")
+    render_submit(view, "save_schedule", %{"routine" => once})
+    assert render_async(view) =~ "recurring UTC cron schedule"
+    refute Enum.any?(Routines.list(), &(&1["agent_name"] == agent.name))
+    view |> form("#agent-schedule-form", %{"routine" => params}) |> render_submit()
+    assert render_async(view) =~ "Schedule added"
+    [routine] = Enum.filter(Routines.list(), &(&1["agent_name"] == agent.name))
+    cleanup_routine(routine["id"])
+    assert routine["automation_origin"] == %{"agent_id" => agent.id, "session_id" => chat}
+    assert routine["session_target"] == "isolated"
+    assert routine["delivery"] == %{"mode" => "on_change"}
+    assert routine["schedule"]["expr"] == "*/5 * * * *"
+    assert has_element?(view, row(routine), "Notify on change")
+
+    assert has_element?(
+             view,
+             "#{row(routine)} a[href='/agent/agents/#{agent.name}/sessions/#{chat}']",
+             "Open chat"
+           )
+  end
+
+  test "run history shows quiet checks, pages back and isolates the selected Agent", %{conn: conn} do
+    agent = create_agent()
+    routine = store_routine(agent.name)
+    other = store_routine(create_agent().name)
+    view = open_automation(conn, agent)
+
+    for n <- 1..12 do
+      assert {:ok, _} =
+               Runs.create(%{
+                 kind: "schedule",
+                 status: "completed",
+                 assistant_name: agent.name,
+                 prompt: "Check service",
+                 summary: "Result #{n}.",
+                 finished_at: DateTime.add(~U[2026-01-01 00:00:00.000000Z], n, :second),
+                 metadata: %{
+                   "automation_ref" => %{"source" => "routine", "id" => routine["id"]},
+                   "automation_delivery" => %{
+                     "mode" => "on_change",
+                     "status" => "suppressed",
+                     "suppression_reason" => if(n == 1, do: "baseline", else: "unchanged")
+                   }
+                 }
+               })
+    end
+
+    render_click(view, "run_history", %{"source" => "routine", "id" => other["id"]})
+    assert render_async(view) =~ "Unable to load run history"
+    refute has_element?(view, "section[aria-label='Run history']")
+    view |> element("#{row(routine)} button", "Run history") |> render_click()
+    html = render_async(view)
+    assert html =~ "Result 12."
+    assert html =~ "Quiet · Unchanged"
+    refute html =~ "Result 1."
+    view |> element("button", "Older runs") |> render_click()
+    assert render_async(view) =~ "Quiet · Initial result"
+    refute has_element?(view, "button", "Older runs")
+    view |> element("button", "Refresh history") |> render_click()
+    assert render_async(view) =~ "Result 12."
+    view |> element("button", "Close") |> render_click()
+    refute has_element?(view, "section[aria-label='Run history']")
+  end
+
   test "Run now queues the assigned routine and enable state is persisted per Agent", %{
     conn: conn
   } do
@@ -139,6 +245,21 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
 
     on_exit(fn -> AgentConfigs.delete(agent) end)
     agent
+  end
+
+  defp chat(agent, title, config \\ %{}) do
+    id = Ecto.UUID.generate()
+
+    assert :ok =
+             SessionStore.put_meta(id, %{
+               id: id,
+               agent: agent.name,
+               title: title,
+               config: Map.put(config, "interactive", true)
+             })
+
+    on_exit(fn -> SessionStore.delete_session(id) end)
+    id
   end
 
   defp store_routine(agent_name, attrs \\ %{}) do
