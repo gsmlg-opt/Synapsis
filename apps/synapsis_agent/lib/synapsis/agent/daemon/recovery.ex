@@ -1,6 +1,7 @@
 defmodule Synapsis.Agent.Daemon.Recovery do
   @moduledoc false
 
+  alias Synapsis.Agent.Automation.Execution, as: AutomationExecution
   alias Synapsis.Agent.Daemon.Execution
 
   def run(deps, capacity, task_supervisor, event_timeout, observed \\ fn _runs -> :ok end) do
@@ -16,12 +17,24 @@ defmodule Synapsis.Agent.Daemon.Recovery do
     errors = scan_errors ++ interrupt_errors
 
     if errors == [] do
+      warnings = resume_notifications(deps, task_supervisor)
       {selected, backlog} = select(queued, MapSet.new(), capacity)
-      {:ok, selected, backlog, event_errors}
+      {:ok, selected, backlog, event_errors ++ warnings}
     else
       {:retry, errors}
     end
   end
+
+  defp resume_notifications(%{runs: Synapsis.Agent.Runs, sessions: sessions}, supervisor) do
+    case Task.Supervisor.start_child(supervisor, fn ->
+           AutomationExecution.recover_notifications(sessions)
+         end) do
+      {:ok, _pid} -> []
+      {:error, reason} -> [{:automation_notification_recovery_unavailable, reason}]
+    end
+  end
+
+  defp resume_notifications(_deps, _supervisor), do: []
 
   def refill(deps, excluded_ids, limit, observed \\ fn _runs -> :ok end) do
     case deps.runs.list_by_status_result("queued", limit: :all) do
@@ -38,8 +51,8 @@ defmodule Synapsis.Agent.Daemon.Recovery do
   defp interrupt(deps, task_supervisor, event_timeout, runs) do
     Enum.reduce(runs, {[], [], []}, fn run, {errors, event_errors, interrupted} ->
       attrs =
-        if Synapsis.Agent.Automation.Execution.webhook?(run) do
-          recovered = Synapsis.Agent.Automation.Execution.interrupted_webhook(run)
+        if AutomationExecution.webhook?(run) do
+          recovered = AutomationExecution.interrupted_webhook(run)
 
           %{
             error: "daemon_restarted",

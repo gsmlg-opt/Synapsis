@@ -445,7 +445,8 @@ defmodule Synapsis.Agent.Routines do
     value = stringify_keys(value)
 
     Map.keys(value) -- ["mode", "to"] == [] and
-      (not Map.has_key?(value, "mode") or value["mode"] in ["announce", "none", "webhook"]) and
+      (not Map.has_key?(value, "mode") or
+         value["mode"] in ["announce", "on_change", "none", "webhook"]) and
       (not Map.has_key?(value, "to") or is_nil(value["to"]) or is_binary(value["to"]))
   end
 

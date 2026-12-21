@@ -93,8 +93,8 @@ defmodule Synapsis.Agent.Tools.AutomationMutationFunctionalTest do
 
     on_exit(fn -> SessionStore.delete_session(ctx.context.session_id) end)
 
-    for descriptor <- [update, remove] do
-      assert descriptor.tool_revision == 1
+    for {descriptor, revision} <- [{update, 3}, {remove, 1}] do
+      assert descriptor.tool_revision == revision
       assert descriptor.backend == AutomationMutation
       assert descriptor.backend_context == ctx.context
       assert descriptor.tool_name in Profiles.supported_names()
@@ -121,7 +121,7 @@ defmodule Synapsis.Agent.Tools.AutomationMutationFunctionalTest do
         caller: identity.caller,
         run_id: identity.run_id,
         grants: [descriptor.tool_name],
-        tool_revisions: %{descriptor.tool_name => 1}
+        tool_revisions: %{descriptor.tool_name => revision}
       }
 
       assert {:ok, %{bundle: bundle, snapshot: snapshot}} =
@@ -138,6 +138,7 @@ defmodule Synapsis.Agent.Tools.AutomationMutationFunctionalTest do
     assert Enum.sort(remove.schema["required"]) == ~w(id source)
 
     for patch <- [
+          %{"delivery" => %{"mode" => "on_change"}},
           %{
             "schedule" => %{
               "kind" => "cron",
@@ -284,7 +285,7 @@ defmodule Synapsis.Agent.Tools.AutomationMutationFunctionalTest do
   defp operation(context, name, arguments) do
     Map.merge(context, %{
       tool_name: name,
-      tool_revision: 1,
+      tool_revision: AutomationMutation.revision(name),
       arguments: arguments,
       backend_context:
         Map.put(context, :effect_deadline, fn -> {:ok, %{remaining_ms: 30_000}} end)

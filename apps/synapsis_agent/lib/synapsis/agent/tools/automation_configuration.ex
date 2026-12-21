@@ -11,7 +11,7 @@ defmodule Synapsis.Agent.Tools.AutomationConfiguration do
   alias Synapsis.Agent.Tools.CatalogBinding
 
   @name "synapsis::automations_create"
-  @revision 2
+  @revision 3
   @context_keys [
     :session_id,
     :creator_agent_id,
@@ -35,7 +35,7 @@ defmodule Synapsis.Agent.Tools.AutomationConfiguration do
            tool_name: @name,
            tool_revision: @revision,
            description:
-             "Create a stored agent-turn automation with cron, at or every scheduling. Uses a fresh detached session; current prepends recent context from this creation session, isolated omits it. Defaults: enabled, current, local announce, native_agent, and deleteAfterRun for at. Authored prompt bytes are retained. provider/model optionally override execution. agent_name changes execution routing, while the creating Agent and source session stay fixed. Returns the generated UUID, acknowledged persistence and scheduler reload observation; this does not mean the automation ran. Local announce appends a completed result to the original conversation; none suppresses it. Webhook requires delivery.to as an absolute HTTP(S) URL and awaits primary JSON delivery before the Run becomes terminal. Does not update, disable, remove or wake existing jobs.",
+             "Create a stored agent-turn automation with cron, at or every scheduling. Uses a fresh detached session; current prepends recent context from this creation session, isolated omits it. Defaults: enabled, current, local announce, native_agent, and deleteAfterRun for at. Authored prompt bytes are retained. provider/model optionally override execution. agent_name changes execution routing, while the creating Agent and source session stay fixed. Returns the generated UUID, acknowledged persistence and scheduler reload observation; this does not mean the automation ran. Local announce appends a completed result to the original conversation. Use on_change for recurring checks and none to suppress delivery. Webhook requires delivery.to as an absolute HTTP(S) URL and awaits primary JSON delivery before the Run becomes terminal. Does not update, disable, remove or wake existing jobs.",
            schema: schema(),
            safety: %{read_only: false, retry_safe: false, parallel_safe: false},
            backend: __MODULE__,
@@ -113,7 +113,12 @@ defmodule Synapsis.Agent.Tools.AutomationConfiguration do
         "delivery" => %{
           "type" => "object",
           "properties" => %{
-            "mode" => %{"type" => "string", "enum" => ~w(announce none webhook)},
+            "mode" => %{
+              "type" => "string",
+              "enum" => ~w(announce on_change none webhook),
+              "description" =>
+                "For recurring checks, on_change posts changes, alerts, check failures and recovery in the original chat. The first healthy result and unchanged conditions stay in run history."
+            },
             "to" => %{"type" => "string"}
           },
           "required" => ["mode"],

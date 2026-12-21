@@ -132,7 +132,8 @@ defmodule Synapsis.Agent.Runs do
                  :ok <- check_write_failures() do
               proposed = new_state |> RunState.to_run() |> maybe_merge_attrs(attrs)
               proposed = %{proposed | updated_at: utc_now()}
-              Store.commit(run, proposed, body) |> committed_result(event)
+              monitor = Synapsis.Agent.Automation.Monitor.transition(proposed)
+              Store.commit(run, proposed, body, monitor) |> committed_result(event)
             end
         end
     end

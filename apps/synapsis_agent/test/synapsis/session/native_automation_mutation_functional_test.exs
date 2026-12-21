@@ -57,6 +57,30 @@ defmodule Synapsis.Session.NativeAutomationMutationFunctionalTest do
     :ok
   end
 
+  test "native create and update support recurring monitors and keep the original destination",
+       %{tmp_dir: root} do
+    f = fixture(root, %{"enabled" => false, "delivery" => %{"mode" => "on_change"}})
+    original = source(f)
+    {created, _} = invoke(original, f, "Create a monitor", @create, create_args(f))
+    assert created["delivery"] == %{"mode" => "on_change"}
+    enable_mutation_tools(f)
+
+    for mode <- ["none", "on_change"] do
+      {updated, _} =
+        invoke(source(f), f, "Change notifications", @update, %{
+          "source" => "routine",
+          "id" => created["id"],
+          "patch" => %{"delivery" => %{"mode" => mode}}
+        })
+
+      assert updated["delivery"] == %{"mode" => mode}
+      assert :ok = ConfigStore.reload(:routine)
+      assert {:ok, saved} = ConfigStore.get(:routine, created["id"])
+      assert saved["delivery"] == updated["delivery"]
+      assert saved["automation_origin"]["session_id"] == original.id
+    end
+  end
+
   test "a later same-Agent session updates a native creation and its real timer announces to the original source",
        %{tmp_dir: root} do
     f = fixture(root, %{"enabled" => false})
@@ -125,7 +149,13 @@ defmodule Synapsis.Session.NativeAutomationMutationFunctionalTest do
     assert [effect_result] = tool_results(completed.session_id)
     assert effect_result.is_error == false
     assert_receive {:effect_request, true, following}, 5_000
-    assert {"tool", effect_result.content} in wire_texts(following)
+
+    assert %{
+             "type" => "function_call_output",
+             "call_id" => effect_result.tool_use_id,
+             "output" => effect_result.content
+           } in following["input"]
+
     assert_durable_tool_result(completed.session_id, effect_result)
 
     assert {:ok, :announced} =
@@ -148,7 +178,13 @@ defmodule Synapsis.Session.NativeAutomationMutationFunctionalTest do
     assert :ok = Worker.send_message(original.id, "Recall the original result")
     assert_receive {:replay_request, replay}, 5_000
     assert {"assistant", @result} in wire_texts(replay)
-    assert {"tool", creation_result.content} in wire_texts(replay)
+
+    assert %{
+             "type" => "function_call_output",
+             "call_id" => creation_result.tool_use_id,
+             "output" => creation_result.content
+           } in replay["input"]
+
     assert_receive {:run_event, %{type: "session.completed"}}, 10_000
     assert length(requests(f, "automation-model")) == 2
   end
@@ -221,7 +257,13 @@ defmodule Synapsis.Session.NativeAutomationMutationFunctionalTest do
     assert :ok = ConfigStore.reload(:routine)
     assert :ok = Worker.send_message(manager.id, "Recall the original result")
     assert_receive {:replay_request, replay}, 5_000
-    assert {"tool", native_result.content} in wire_texts(replay)
+
+    assert %{
+             "type" => "function_call_output",
+             "call_id" => native_result.tool_use_id,
+             "output" => native_result.content
+           } in replay["input"]
+
     assert_receive {:run_event, %{type: "session.completed"}}, 10_000
     assert length(requests(f, "held-model")) == 1
   end
@@ -246,7 +288,13 @@ defmodule Synapsis.Session.NativeAutomationMutationFunctionalTest do
     assert_receive {:run_event, %{type: "session.completed"}}, 10_000
     assert [result] = tool_results(session.id)
     assert result.is_error == false
-    assert {"tool", result.content} in wire_texts(request)
+
+    assert %{
+             "type" => "function_call_output",
+             "call_id" => result.tool_use_id,
+             "output" => result.content
+           } in request["input"]
+
     assert_durable_tool_result(session.id, result)
     {Formata.JSON.decode!(result.content), result}
   end

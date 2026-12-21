@@ -142,7 +142,13 @@ defmodule Synapsis.Session.NativeAutomationConfigurationFunctionalTest do
     assert :ok = Worker.send_message(source.id, "Recall the created result")
     assert_receive {:source_replay, replay}, 5_000
     assert {"assistant", @result} in wire_texts(replay)
-    assert {"tool", result.content} in wire_texts(replay)
+
+    assert %{
+             "type" => "function_call_output",
+             "call_id" => result.tool_use_id,
+             "output" => result.content
+           } in replay["input"]
+
     assert_receive {:run_event, %{type: "session.completed"}}, 10_000
     assert Enum.count(assistant_texts(source.id), &(&1 == @result)) == 1
     assert length(requests(f, "automation-model")) == 2
@@ -212,7 +218,13 @@ defmodule Synapsis.Session.NativeAutomationConfigurationFunctionalTest do
              )
 
     assert result.is_error == false
-    assert {"tool", result.content} in wire_texts(request)
+
+    assert %{
+             "type" => "function_call_output",
+             "call_id" => result.tool_use_id,
+             "output" => result.content
+           } in request["input"]
+
     assert {:ok, turns} = Store.list_turns(source.id)
 
     assert Enum.any?(
@@ -235,7 +247,13 @@ defmodule Synapsis.Session.NativeAutomationConfigurationFunctionalTest do
              )
 
     assert_receive {:automation_request, true, following}, 5_000
-    assert {"tool", result.content} in wire_texts(following)
+
+    assert %{
+             "type" => "function_call_output",
+             "call_id" => result.tool_use_id,
+             "output" => result.content
+           } in following["input"]
+
     assert {:ok, turns} = Store.list_turns(run.session_id)
 
     assert Enum.any?(

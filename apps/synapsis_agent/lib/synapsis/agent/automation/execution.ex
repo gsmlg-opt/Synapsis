@@ -1,13 +1,17 @@
 defmodule Synapsis.Agent.Automation.Execution do
   @moduledoc """
-  Versioned automation context and completed source-result delivery.
+  Versioned automation context and source-result delivery.
 
   The daemon owns execution and task budgets. These helpers use its frozen Run
   metadata and the existing Session owner; observational events are not durable
   delivery receipts or a retry queue.
   """
 
-  alias Synapsis.Agent.RunEvents
+  require Logger
+
+  alias Synapsis.Agent.Automation.Monitor
+  alias Synapsis.Agent.{RunEvents, Runs}
+  alias Synapsis.AutomationMonitor
 
   @config_fields ~w(automation_contract_version automation_origin session_target wake_mode delivery)a
   @empty_summary ~r/\A[\x{0009}-\x{000D}\x{0020}\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]*\z/u
@@ -24,7 +28,7 @@ defmodule Synapsis.Agent.Automation.Execution do
       captured =
         custom
         |> Map.drop(
-          ~w(automation_ref automation_job automation_delivery automation_completion_status routine_schedule routine_name heartbeat_name)
+          ~w(automation_ref automation_job automation_delivery automation_completion_status automation_signal routine_schedule routine_name heartbeat_name)
         )
         |> Map.merge(base_metadata)
         |> Map.drop(Enum.map(@config_fields, &Atom.to_string/1))
@@ -248,7 +252,7 @@ defmodule Synapsis.Agent.Automation.Execution do
       prompt =
         if is_binary(block) and block != "", do: block <> "\n\n" <> base_prompt, else: base_prompt
 
-      {prompt, Map.put(run.metadata, "automation_context", observation)}
+      {Monitor.prompt(run, prompt), Map.put(run.metadata, "automation_context", observation)}
     else
       {base_prompt, run.metadata}
     end
@@ -260,6 +264,10 @@ defmodule Synapsis.Agent.Automation.Execution do
       webhook?(run) ->
         run.metadata
 
+      Monitor.enabled?(run) ->
+        # Only a valid checkpoint transaction can authorize a notice.
+        Map.put(run.metadata, "automation_delivery", delivery_observation(run, "unavailable"))
+
       automated?(run) ->
         status = if delivery_mode(run) == "none", do: "suppressed", else: "pending"
         Map.put(run.metadata, "automation_delivery", delivery_observation(run, status))
@@ -269,21 +277,97 @@ defmodule Synapsis.Agent.Automation.Execution do
     end
   end
 
-  @doc "Attempt completed delivery once; a deferred acknowledgement remains ephemeral."
+  @doc "Send only committed decisions. The session owns the durable per-run receipt."
   def deliver(run, sessions, timeout) do
+    with :ok <- resume_earlier(run, sessions, timeout) do
+      deliver_one(run, sessions, timeout)
+    end
+  end
+
+  defp resume_earlier(
+         %{metadata: %{"automation_delivery" => %{"mode" => "on_change", "sequence" => n}}} = run,
+         sessions,
+         timeout
+       )
+       when n > 1 do
+    # A timeout before admission can otherwise silence the only alert until
+    # restart. Reuse the original receipt IDs and leave the new notice pending
+    # if the older one cannot be admitted in this bounded pass.
+    with {:ok, ids, next} <- AutomationMonitor.pending_before(run),
+         :ok <- resume_notices(ids, sessions, timeout),
+         nil <- next do
+      :ok
+    else
+      _ -> {:error, :automation_delivery_unknown_outcome}
+    end
+  end
+
+  defp resume_earlier(_run, _sessions, _timeout), do: :ok
+
+  defp deliver_one(run, sessions, timeout) do
     observation =
       case delivery_mode(run) do
         "none" -> delivery_observation(run, "suppressed")
         "announce" -> announce(run, sessions, timeout)
+        "on_change" -> notify_change(run, sessions, timeout)
         _ -> delivery_observation(run, "unavailable")
       end
 
+    observation = Map.delete(observation, "sequence")
     RunEvents.append_observational(run, "automation.delivery", observation)
 
     case observation["status"] do
       "unknown_outcome" -> {:error, :automation_delivery_unknown_outcome}
       "unavailable" -> {:error, :automation_delivery_unavailable}
       _ -> {:ok, observation}
+    end
+  end
+
+  defp notify_change(run, sessions, timeout) do
+    case run.metadata["automation_delivery"] do
+      %{"mode" => "on_change", "status" => "pending", "sequence" => _} = decision ->
+        notice = %{run | summary: Monitor.message(run)}
+        Map.merge(decision, announce(notice, sessions, timeout))
+
+      %{"mode" => "on_change", "status" => "suppressed"} = decision ->
+        decision
+
+      _ ->
+        delivery_observation(run, "unavailable")
+    end
+  end
+
+  @doc "Resume committed monitor notices after restart, without resubmitting a check."
+  def recover_notifications(sessions, cursor \\ nil) do
+    case AutomationMonitor.pending_page(cursor) do
+      {:ok, ids, next} ->
+        Enum.each(ids, fn id -> resume_notice(id, sessions, 5_000, &deliver/3) end)
+        if next, do: recover_notifications(sessions, next), else: :ok
+
+      {:error, _} ->
+        Logger.warning("automation_notification_index_unavailable")
+    end
+  end
+
+  defp resume_notices(ids, sessions, timeout) do
+    Enum.reduce_while(ids, :ok, fn id, :ok ->
+      case resume_notice(id, sessions, timeout, &deliver_one/3) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp resume_notice(id, sessions, timeout, send_notice) do
+    with {:ok, run} <- Runs.fetch(id),
+         true <- Monitor.enabled?(run),
+         %{"status" => "pending"} <- run.metadata["automation_delivery"],
+         {:ok, _} <- send_notice.(run, sessions, timeout) do
+      :ok
+    else
+      _ ->
+        Logger.warning("automation_notification_unconfirmed", run_id: id)
+        {:error, :automation_delivery_unknown_outcome}
     end
   end
 
@@ -324,7 +408,13 @@ defmodule Synapsis.Agent.Automation.Execution do
     id = source_session_id(run)
 
     if is_binary(id) and id != "" and is_binary(run.summary) do
-      case append_result(sessions, id, run.summary, run.id, timeout) do
+      case append_result(
+             sessions,
+             id,
+             run.summary,
+             AutomationMonitor.announcement_id(run),
+             timeout
+           ) do
         {:ok, %{status: status} = result} when status in [:delivered, :deferred] ->
           delivery_observation(run, Atom.to_string(status))
           |> Map.put("message_id", Map.get(result, :message_id))

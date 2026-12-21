@@ -57,14 +57,15 @@ defmodule Synapsis.Agent.Tools.AutomationConfigurationFunctionalTest do
     assert {:ok, [runner]} = AutomationManagement.descriptors(original)
     assert {:ok, [create]} = AutomationConfiguration.descriptors(ctx.context)
     assert create.tool_name == @name
-    assert create.tool_revision == 1
+    assert create.tool_revision == 3
     assert create.backend_context == ctx.context
     assert create.safety == %{read_only: false, retry_safe: false, parallel_safe: false}
 
     assert {:ok, _} =
              Backplane.AgentRuntime.InputSchema.validate(create.schema, %{
                "prompt" => "Reminder",
-               "schedule" => %{"kind" => "every", "everyMs" => 60_000}
+               "schedule" => %{"kind" => "every", "everyMs" => 60_000},
+               "delivery" => %{"mode" => "on_change"}
              })
 
     assert @name in Profiles.supported_names()

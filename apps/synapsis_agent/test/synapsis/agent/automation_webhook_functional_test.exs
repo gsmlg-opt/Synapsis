@@ -49,18 +49,20 @@ defmodule Synapsis.Agent.AutomationWebhookFunctionalTest do
     }
   end
 
-  test "create and update admit webhook at revision two while remove remains revision one", ctx do
+  test "revision three accepts webhook and on_change while remove remains revision one", ctx do
     assert {:ok, [create]} = AutomationConfiguration.descriptors(ctx.context)
     assert {:ok, [update, remove]} = AutomationMutation.descriptors(ctx.context)
-    assert create.tool_revision == 2
-    assert update.tool_revision == 2
+    assert create.tool_revision == 3
+    assert update.tool_revision == 3
     assert remove.tool_revision == 1
     assert remove.tool_name == @remove
 
     for {descriptor, arguments} <- [
           {create, create_args()},
+          {create, Map.put(create_args(), "delivery", %{"mode" => "on_change"})},
           {update, update_args(Ecto.UUID.generate(), %{"to" => @target})},
           {update, update_args(Ecto.UUID.generate(), %{"mode" => "webhook"})},
+          {update, update_args(Ecto.UUID.generate(), %{"mode" => "on_change"})},
           {update, update_args(Ecto.UUID.generate(), %{"mode" => "none", "to" => nil})},
           {remove, %{"source" => "routine", "id" => Ecto.UUID.generate()}}
         ] do

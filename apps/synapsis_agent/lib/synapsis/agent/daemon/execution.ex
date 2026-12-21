@@ -3,6 +3,7 @@ defmodule Synapsis.Agent.Daemon.Execution do
 
   alias Synapsis.Agent.RunEvents
   alias Synapsis.Agent.Automation.Execution, as: AutomationExecution
+  alias Synapsis.Agent.Automation.Monitor
   alias Synapsis.Agent.Daemon.{NativeSelection, Toolsets}
   alias Synapsis.Memory.Adapter, as: MemoryAdapter
   alias Synapsis.Session.Store, as: SessionStore
@@ -639,13 +640,20 @@ defmodule Synapsis.Agent.Daemon.Execution do
   end
 
   def finalize(deps, run, {:ok, summary}, session_id, task_supervisor, event_timeout) do
-    finalize_transition(deps, run, :completed, task_supervisor, event_timeout, fn ->
-      deps.runs.mark_completed(
-        terminal_expected(deps, run),
-        summary,
-        terminal_attrs(run, "completed", summary, session_id)
-      )
-    end)
+    case Monitor.result(run, summary) do
+      {:ok, summary, signal} ->
+        attrs = terminal_attrs(run, "completed", summary, session_id)
+
+        attrs =
+          if signal, do: put_in(attrs, [:metadata, "automation_signal"], signal), else: attrs
+
+        finalize_transition(deps, run, :completed, task_supervisor, event_timeout, fn ->
+          deps.runs.mark_completed(terminal_expected(deps, run), summary, attrs)
+        end)
+
+      {:error, _} = error ->
+        finalize(deps, run, error, session_id, task_supervisor, event_timeout)
+    end
   end
 
   def finalize(deps, run, {:error, reason}, session_id, task_supervisor, event_timeout) do
@@ -1176,8 +1184,8 @@ defmodule Synapsis.Agent.Daemon.Execution do
            :ok <- announce_running(outer, daemon, running, event_errors),
            prompt = if(prepared, do: elem(prepared, 0), else: execution_prompt(deps, run)),
            :ok <- deps.sessions.send_message(session.id, prompt) do
-        {await_session(deps.sessions, session.id, [], AutomationExecution.webhook?(running)),
-         running, event_errors}
+        final_only? = AutomationExecution.webhook?(running) or Monitor.enabled?(running)
+        {await_session(deps.sessions, session.id, [], final_only?), running, event_errors}
       else
         {:error, reason} -> {{:error, reason}, fetch_current(deps.runs, run), []}
       end
@@ -1486,7 +1494,8 @@ defmodule Synapsis.Agent.Daemon.Execution do
           )
 
         delivery_errors =
-          if event == :completed and AutomationExecution.automated?(terminal_run) and
+          if (event == :completed or Monitor.enabled?(terminal_run)) and
+               AutomationExecution.automated?(terminal_run) and
                not AutomationExecution.webhook?(terminal_run) do
             bounded_tasks(
               task_supervisor,
@@ -1540,13 +1549,13 @@ defmodule Synapsis.Agent.Daemon.Execution do
     end
   end
 
-  defp await_session(sessions, session_id, chunks, webhook?) do
+  defp await_session(sessions, session_id, chunks, final_only?) do
     receive do
       {"text_delta", %{text: text}} when is_binary(text) ->
-        await_session(sessions, session_id, [text | chunks], webhook?)
+        await_session(sessions, session_id, [text | chunks], final_only?)
 
       {"done", _payload} ->
-        {:ok, final_summary(sessions, session_id, chunks, webhook?)}
+        {:ok, final_summary(sessions, session_id, chunks, final_only?)}
 
       {"error", payload} ->
         {:error, session_error(payload)}
@@ -1555,10 +1564,10 @@ defmodule Synapsis.Agent.Daemon.Execution do
         {:error, session_error(payload)}
 
       {"session_status", %{status: "idle"}} ->
-        {:ok, final_summary(sessions, session_id, chunks, webhook?)}
+        {:ok, final_summary(sessions, session_id, chunks, final_only?)}
 
       _other ->
-        await_session(sessions, session_id, chunks, webhook?)
+        await_session(sessions, session_id, chunks, final_only?)
     end
   end
 
