@@ -4,6 +4,9 @@ import { Markdown } from '@duskmoon-dev/components/markdown'
 import { Button } from '@duskmoon-dev/components/button'
 import { Form } from '@duskmoon-dev/components/form'
 import { Input } from '@duskmoon-dev/components/input'
+import { DmIcon } from '@duskmoon-dev/components/icon'
+import type { IconDefinition } from '@duskmoon-dev/icons'
+import { copyIcon, copiedIcon, steerIcon, queueRemoveIcon, messageActionIcons, contextIcons } from './chat-icons'
 import { copyChatText } from './chat-clipboard'
 import { encodeChatImages } from './chat-image-input'
 import { useSynapsisChatSubmission } from './chat-submission'
@@ -75,30 +78,16 @@ function Part({ part }: { part: Record<string, any> }) {
   }
 }
 
-const copyIconPath = 'M8 16H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2M10 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z'
-const copiedIconPath = 'm5 12 4 4L19 6'
-const retryIconPath = 'M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6'
-const messageActionIcons = new Map([
-  ['edit_message', 'm14 5 5 5M5 19l4-1L20 7a1.4 1.4 0 0 0 0-2l-1-1a1.4 1.4 0 0 0-2 0L6 15l-1 4Z'],
-  ['fork_message', 'M6 8v8m12-8v1a6 6 0 0 1-6 6H6M8 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm12 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM8 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z'],
-  ['retry_message', retryIconPath],
-  ['regenerate', retryIconPath],
-  ['dismiss_heartbeat', 'M6 6l12 12M18 6 6 18']
-])
-
-function MessageActionButton({ label, title = label, iconPath, disabled, onClick }: {
+function MessageActionButton({ label, title = label, icon, disabled, onClick }: {
   label: string
   title?: string
-  iconPath?: string
+  icon?: IconDefinition
   disabled?: boolean
   onClick: () => void
 }) {
-  return <Button type="button" size={iconPath ? 'xs' : 'sm'} shape={iconPath ? 'square' : undefined}
+  return <Button type="button" size={icon ? 'xs' : 'sm'} shape={icon ? 'square' : undefined}
     color="neutral" appearance="ghost" aria-label={label} title={title} disabled={disabled} onClick={onClick}>
-    {iconPath ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-      <path d={iconPath} />
-    </svg> : label}
+    {icon ? <DmIcon icon={icon} size={16} /> : label}
   </Button>
 }
 
@@ -194,9 +183,9 @@ function Message(props: ChatProps) {
       </form>}
       <Chat.Actions hover>
         {message.content && <MessageActionButton label="Copy" title={copied ? 'Copied' : 'Copy'}
-          iconPath={copied ? copiedIconPath : copyIconPath} onClick={copy} />}
+          icon={copied ? copiedIcon : copyIcon} onClick={copy} />}
         {(message.actions || []).map((item: Record<string, any>) => <MessageActionButton key={item.id}
-          label={item.label} title={item.title} iconPath={messageActionIcons.get(item.id)}
+          label={item.label} title={item.title} icon={messageActionIcons.get(item.id)}
           disabled={disabled || item.disabled || item.eligible === false || (item.id === 'edit_message' && editText !== null)}
           onClick={() => {
             if (item.id === 'edit_message') {
@@ -264,9 +253,6 @@ function UserQuestion({ question, bridge, connected, synchronizing }: {
 
 type QueueItem = { id: string, text: string, attachment?: { src: string, alt: string } | null, steerable: boolean }
 
-const steerIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><path d="m15 4 5 5-5 5M20 9h-9a6 6 0 0 0-6 6v4" /></svg>
-const removeIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12" /></svg>
-
 // Queued prompts are server-owned; items leave once the server starts or withdraws them.
 function Queue({ items, canSteer, bridge, connected, synchronizing }: {
   items: QueueItem[]
@@ -301,10 +287,10 @@ function Queue({ items, canSteer, bridge, connected, synchronizing }: {
           <Button size="sm" appearance="ghost" shape="circle" disabled={pending || offline || !steerable}
             aria-label={`Steer waiting message ${index + 1}`}
             title={steerTitle}
-            onClick={() => act('steer_queued', item.id)}>{steerIcon}</Button>
+            onClick={() => act('steer_queued', item.id)}><DmIcon icon={steerIcon} size={16} /></Button>
           <Button size="sm" appearance="ghost" shape="circle" disabled={pending || offline}
             aria-label={`Remove waiting message ${index + 1}`} title={`Remove waiting message ${index + 1}`}
-            onClick={() => act('remove_queued', item.id)}>{removeIcon}</Button>
+            onClick={() => act('remove_queued', item.id)}><DmIcon icon={queueRemoveIcon} size={16} /></Button>
         </>
       }}
     />
@@ -333,17 +319,8 @@ function Status({ runtime, metadata, admission, active, bridge, connected, synch
   </>
 }
 
-const contextIcons = {
-  agent: 'M4 7h5l2 2h9v10H4z',
-  session: 'M4 4h16v12H4z M2 20h20',
-  access: 'm12 3 8 4v5c0 5-8 9-8 9s-8-4-8-9V7z M12 8v5 M12 16h.01',
-}
-
 function ContextIcon({ kind }: { kind: keyof typeof contextIcons }) {
-  return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={contextIcons[kind]} />
-  </svg>
+  return <DmIcon icon={contextIcons[kind]} size={16} />
 }
 
 function SessionContext({ metadata, connected, synchronizing, runtime }: ChatProps) {

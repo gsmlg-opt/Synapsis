@@ -1,0 +1,7 @@
+{
+  "packageRoots": [
+    "packages/hooks",
+    "apps/synapsis_web"
+  ],
+  "scope": "React chat action, queue and composer-context icons"
+}
