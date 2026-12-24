@@ -219,7 +219,7 @@ defmodule Synapsis.Session.NativeSessionUsageFunctionalTest do
       source: "native_committed",
       coverage: "retained_runs",
       observation: "sequential",
-      runtime_version: "1.10.141",
+      runtime_version: "1.10.142",
       retained_runs: runs,
       observed_runs: runs,
       provider_attempts: attempts,
