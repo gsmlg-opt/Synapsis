@@ -9,9 +9,9 @@ defmodule SynapsisHostAudio.MixProject do
       releases: [synapsis_host_audio: [include_erts: true]],
       compilers: Mix.compilers() ++ [:voice_duplex],
       deps: [
-        {:membrane_core, "~> 1.3.6"},
-        {:membrane_raw_audio_format, "~> 0.12.3"},
-        {:membrane_portaudio_plugin, "~> 0.19.6"}
+        {:membrane_core, "~> 1.4"},
+        {:membrane_raw_audio_format, "~> 0.12"},
+        {:membrane_portaudio_plugin, "~> 0.19"}
       ]
     ]
   end
