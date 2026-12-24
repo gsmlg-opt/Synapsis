@@ -29,8 +29,8 @@ defmodule SynapsisLocalAgents.MixProject do
     [
       {:synapsis_core, in_umbrella: true},
       {:synapsis_data, in_umbrella: true},
-      {:samgita_codex_driver, "~> 0.5"},
-      {:samgita_protocol_websocket, "~> 0.5"},
+      {:samgita_codex_driver, "~> 0.6"},
+      {:samgita_protocol_websocket, "~> 0.6"},
       {:formata, "~> 0.4"}
     ]
   end

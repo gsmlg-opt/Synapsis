@@ -35,10 +35,10 @@ defmodule SynapsisData.MixProject do
     # no Repo. Session/agent state lives in Concord; configs in files; memory in
     # the memory port.
     [
-      {:ecto, "~> 3.12"},
-      {:concord, "~> 3.2.0"},
-      {:crontab, "~> 1.2.1"},
-      {:file_system, "~> 1.0"},
+      {:ecto, "~> 3.15"},
+      {:concord, "~> 3.3"},
+      {:crontab, "~> 1.2"},
+      {:file_system, "~> 1.1"},
       {:formata, "~> 0.4"}
     ]
   end

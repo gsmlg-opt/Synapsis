@@ -37,20 +37,20 @@ defmodule SynapsisServer.MixProject do
       {:synapsis_mcp, in_umbrella: true},
       {:synapsis_sandbox, in_umbrella: true},
       {:synapsis_samgita, in_umbrella: true},
-      {:phoenix, "~> 1.8.17"},
-      {:phoenix_html, "~> 4.2"},
-      {:phoenix_live_view, "~> 1.2.15"},
-      {:telemetry_metrics, "~> 1.0"},
-      {:telemetry_poller, "~> 1.0"},
-      {:gaoxy_test, "~> 0.16.6", only: :test},
-      {:dns_cluster, "~> 0.3.1"},
-      {:gaoxy_http, "~> 0.16.6"},
-      {:websock_adapter, "~> 0.16.6", hex: :gaoxy_websock_adapter, override: true},
+      {:phoenix, "~> 1.8"},
+      {:phoenix_html, "~> 4.4"},
+      {:phoenix_live_view, "~> 1.2"},
+      {:telemetry_metrics, "~> 1.2"},
+      {:telemetry_poller, "~> 1.3"},
+      {:gaoxy_test, "~> 0.16", only: :test},
+      {:dns_cluster, "~> 0.3"},
+      {:gaoxy_http, "~> 0.16"},
+      {:websock_adapter, "~> 0.16", hex: :gaoxy_websock_adapter, override: true},
       {:cors_plug, "~> 3.0"},
-      {:duskmoon_bundler, "~> 10.1.16", runtime: Mix.env() in [:dev, :test]},
+      {:duskmoon_bundler, "~> 10.1", runtime: Mix.env() in [:dev, :test]},
       {:formata, "~> 0.4"},
-      {:http_fetch, "~> 1.0.0-rc.20"},
-      {:http_web_socket, "~> 1.0.0-rc.20"}
+      {:http_fetch, "~> 1.0"},
+      {:http_web_socket, "~> 1.0"}
     ]
   end
 end

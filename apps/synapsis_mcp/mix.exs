@@ -33,12 +33,12 @@ defmodule SynapsisMcp.MixProject do
       {:synapsis_core, in_umbrella: true},
       {:synapsis_data, in_umbrella: true},
       {:synapsis_provider, in_umbrella: true},
-      {:backplane_plugin_protocol, "~> 1.10.115"},
-      {:backplane_mcp_protocol, "~> 1.10.115"},
-      {:backplane_skill_protocol, "~> 1.10.115"},
-      {:gaoxy_test, "~> 0.16.6", only: :test},
+      {:backplane_plugin_protocol, "~> 1.10"},
+      {:backplane_mcp_protocol, "~> 1.10"},
+      {:backplane_skill_protocol, "~> 1.10"},
+      {:gaoxy_test, "~> 0.16", only: :test},
       {:formata, "~> 0.4"},
-      {:http_fetch, "~> 1.0.0-rc.20"}
+      {:http_fetch, "~> 1.0"}
     ]
   end
 end

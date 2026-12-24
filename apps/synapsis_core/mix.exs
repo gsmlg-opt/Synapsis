@@ -33,19 +33,19 @@ defmodule SynapsisCore.MixProject do
     [
       {:synapsis_data, in_umbrella: true},
       {:synapsis_provider, in_umbrella: true},
-      {:backplane_agent_runtime, "~> 1.10.126"},
-      {:backplane_skill_protocol, "~> 1.10.115"},
-      {:phoenix_pubsub, "~> 2.4.1"},
-      {:telemetry_metrics, "~> 1.0"},
-      {:telemetry_poller, "~> 1.0"},
-      {:tzdata, "~> 1.2.2"},
-      {:file_system, "~> 1.0"},
-      {:encoding_rs, "~> 0.5.0"},
-      {:vix, "~> 0.45.0"},
-      {:rasterling, "~> 0.1.0"},
-      {:gaoxy_test, "~> 0.16.6", only: :test},
+      {:backplane_agent_runtime, "~> 1.10"},
+      {:backplane_skill_protocol, "~> 1.10"},
+      {:phoenix_pubsub, "~> 2.4"},
+      {:telemetry_metrics, "~> 1.2"},
+      {:telemetry_poller, "~> 1.3"},
+      {:tzdata, "~> 1.2"},
+      {:file_system, "~> 1.1"},
+      {:encoding_rs, "~> 0.5"},
+      {:vix, "~> 0.46"},
+      {:rasterling, "~> 0.1"},
+      {:gaoxy_test, "~> 0.16", only: :test},
       {:formata, "~> 0.4"},
-      {:http_fetch, "~> 1.0.0-rc.20"}
+      {:http_fetch, "~> 1.0"}
     ]
   end
 

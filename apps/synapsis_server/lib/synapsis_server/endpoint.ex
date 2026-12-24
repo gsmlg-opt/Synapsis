@@ -43,11 +43,12 @@ defmodule SynapsisServer.Endpoint do
 
   plug SynapsisSamgita.AppServer.Plug
 
+  @parser_limit_bytes 8_000_000
   plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json],
+    parsers: [:urlencoded, {:multipart, file_length: @parser_limit_bytes}, :json],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library(),
-    length: 8_000_000
+    length: @parser_limit_bytes
 
   plug Plug.MethodOverride
   plug Plug.Head

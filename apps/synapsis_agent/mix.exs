@@ -45,14 +45,14 @@ defmodule SynapsisAgent.MixProject do
       {:synapsis_provider, in_umbrella: true},
       {:synapsis_mcp, in_umbrella: true},
       {:synapsis_workspace, in_umbrella: true},
-      {:backplane_agent_runtime, "~> 1.10.126"},
-      {:backplane_cdp, "~> 1.10.115"},
-      {:crontab, "~> 1.2.1"},
-      {:tzdata, "~> 1.2.2"},
-      {:gaoxy_test, "~> 0.16.6", only: :test},
+      {:backplane_agent_runtime, "~> 1.10"},
+      {:backplane_cdp, "~> 1.10"},
+      {:crontab, "~> 1.2"},
+      {:tzdata, "~> 1.2"},
+      {:gaoxy_test, "~> 0.16", only: :test},
       {:synapsis_sandbox, in_umbrella: true, only: :test},
       {:formata, "~> 0.4"},
-      {:http_fetch, "~> 1.0.0-rc.20"}
+      {:http_fetch, "~> 1.0"}
     ] ++ diagnostics_deps()
   end
 

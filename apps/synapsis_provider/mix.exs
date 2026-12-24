@@ -30,12 +30,12 @@ defmodule SynapsisProvider.MixProject do
   defp deps do
     [
       {:synapsis_data, in_umbrella: true},
-      {:phoenix_pubsub, "~> 2.4.1"},
-      {:backplane_ai_protocol, "~> 1.10.115"},
-      {:gaoxy_test, "~> 0.16.6", only: :test},
+      {:phoenix_pubsub, "~> 2.4"},
+      {:backplane_ai_protocol, "~> 1.10"},
+      {:gaoxy_test, "~> 0.16", only: :test},
       {:formata, "~> 0.4"},
-      {:http_fetch, "~> 1.0.0-rc.20"},
-      {:http_web_socket, "~> 1.0.0-rc.20"}
+      {:http_fetch, "~> 1.0"},
+      {:http_web_socket, "~> 1.0"}
     ]
   end
 end

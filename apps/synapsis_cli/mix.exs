@@ -30,10 +30,10 @@ defmodule SynapsisCli.MixProject do
 
   defp deps do
     [
-      {:owl, "~> 0.12"},
-      {:gaoxy_test, "~> 0.16.6", only: :test},
+      {:owl, "~> 0.13"},
+      {:gaoxy_test, "~> 0.16", only: :test},
       {:formata, "~> 0.4"},
-      {:http_fetch, "~> 1.0.0-rc.20"}
+      {:http_fetch, "~> 1.0"}
     ]
   end
 end
