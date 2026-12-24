@@ -40,7 +40,7 @@ defmodule SynapsisWeb.MixProject do
       {:phoenix, "~> 1.8"},
       {:phoenix_html, "~> 4.4"},
       {:phoenix_live_view, "~> 1.2"},
-      {:duskmoon_phoenix, "~> 2.7"},
+      {:duskmoon_phoenix, "~> 2.8"},
       {:mdex_native, "~> 0.5"},
       {:gettext, "~> 1.1"},
       {:gaoxy_test, "~> 0.16", only: :test},
