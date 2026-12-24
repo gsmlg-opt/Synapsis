@@ -171,7 +171,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
           </div>
           <.dm_link :if={@live_action == :index} navigate={new_toolset_path(@settings?)}>
             <.dm_btn variant="primary" size="sm">
-              <.dm_mdi name="plus" class="w-4 h-4" /> New Toolset
+              <.dm_icon name="ui:add" class="w-4 h-4" /> New Toolset
             </.dm_btn>
           </.dm_link>
         </div>
@@ -231,7 +231,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
                     size="sm"
                     aria-label={"Edit toolset #{toolset.name}"}
                   >
-                    <.dm_mdi name="pencil" class="w-4 h-4" />
+                    <.dm_icon name="ui:edit" class="w-4 h-4" />
                   </.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip
@@ -253,7 +253,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
                     phx-value-id={toolset.id}
                     confirm={"Remove toolset #{toolset.name}?"}
                   >
-                    <.dm_mdi name="delete" class="w-4 h-4" />
+                    <.dm_icon name="ui:trash" class="w-4 h-4" />
                   </.dm_btn>
                 </.dm_tooltip>
               </div>
@@ -263,7 +263,7 @@ defmodule SynapsisWeb.AgentLive.Toolsets do
 
         <.empty_state
           :if={@live_action == :index && @toolsets == []}
-          icon="tools"
+          icon="ui:tool"
           title="No toolsets"
           description="Create a toolset to assign tools to agents."
         />

@@ -465,7 +465,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                   phx-click="open_bulk_context"
                   disabled={@selected_count == 0}
                 >
-                  <.dm_mdi name="tune" class="size-4" />
+                  <.dm_icon name="ui:sliders" class="size-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={attrs} id="model-bulk-enable" content="Enable selected models">
@@ -479,7 +479,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                   phx-value-enabled="true"
                   disabled={@selected_count == 0}
                 >
-                  <.dm_mdi name="play" class="size-4" />
+                  <.dm_icon name="ui:enable" class="size-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={attrs} id="model-bulk-disable" content="Disable selected models">
@@ -493,7 +493,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                   phx-value-enabled="false"
                   disabled={@selected_count == 0}
                 >
-                  <.dm_mdi name="pause" class="size-4" />
+                  <.dm_icon name="ui:disable" class="size-4" />
                 </.dm_btn>
               </.dm_tooltip>
               <.dm_tooltip :let={attrs} id="model-bulk-remove" content="Delete selected models">
@@ -509,7 +509,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                   confirm_text="Delete"
                   disabled={@selected_count == 0}
                 >
-                  <.dm_mdi name="delete" class="size-4" />
+                  <.dm_icon name="ui:trash" class="size-4" />
                 </.dm_btn>
               </.dm_tooltip>
             </div>
@@ -588,7 +588,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                     phx-value-id={model.id}
                     aria-label={"Edit model #{model.model}"}
                   >
-                    <.dm_mdi name="pencil" class="w-4 h-4" />
+                    <.dm_icon name="ui:edit" class="w-4 h-4" />
                   </.dm_btn>
                 </.dm_tooltip>
                 <.dm_tooltip
@@ -610,7 +610,7 @@ defmodule SynapsisWeb.ModelTierLive.Index do
                     confirm={"Delete configured model #{model.model} from the catalog?"}
                     confirm_text="Delete"
                   >
-                    <.dm_mdi name="delete" class="w-4 h-4" />
+                    <.dm_icon name="ui:trash" class="w-4 h-4" />
                   </.dm_btn>
                 </.dm_tooltip>
               </div>

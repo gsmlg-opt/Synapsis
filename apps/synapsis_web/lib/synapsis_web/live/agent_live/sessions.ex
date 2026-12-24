@@ -1472,7 +1472,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
         aria-expanded={to_string(@show_sidebar)}
         class="md:hidden fixed top-16 left-2 z-20"
       >
-        <.dm_mdi name={if(@show_sidebar, do: "close", else: "menu")} class="w-5 h-5" />
+        <.dm_icon name={if(@show_sidebar, do: "ui:close", else: "ui:menu")} class="w-5 h-5" />
       </.dm_btn>
 
       <%!-- Sidebar --%>
@@ -1492,14 +1492,14 @@ defmodule SynapsisWeb.AgentLive.Sessions do
               navigate={~p"/agent/agents"}
               class="inline-flex items-center gap-1 text-xs text-on-surface-variant hover:text-on-surface transition-colors"
             >
-              <.dm_mdi name="chevron-left" class="w-3.5 h-3.5" /> Agents
+              <.dm_icon name="ui:chevron-left" class="w-3.5 h-3.5" /> Agents
             </.dm_link>
             <.dm_link
               navigate={~p"/agent/agents/#{@agent_id}/config"}
               aria-label="Agent settings"
               class="inline-flex h-8 w-8 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface transition-colors"
             >
-              <.dm_mdi name="cog-outline" class="w-4 h-4" />
+              <.dm_icon name="ui:settings" class="w-4 h-4" />
             </.dm_link>
           </div>
 
@@ -1517,7 +1517,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
 
           <%= if @provider_configured and @agent_config.kind != :host_voice do %>
             <.dm_btn variant="primary" class="w-full mt-3" phx-click="create_session">
-              <.dm_mdi name="plus" class="w-4 h-4" /> New Session
+              <.dm_icon name="ui:add" class="w-4 h-4" /> New Session
             </.dm_btn>
           <% else %>
             <.dm_tooltip
@@ -1527,7 +1527,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
               color="warning"
             >
               <.dm_btn variant="ghost" class="w-full mt-3 opacity-60 cursor-not-allowed" disabled>
-                <.dm_mdi name="plus" class="w-4 h-4" /> New Session
+                <.dm_icon name="ui:add" class="w-4 h-4" /> New Session
               </.dm_btn>
             </.dm_tooltip>
           <% end %>
@@ -1566,7 +1566,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
           </details>
           <.empty_state
             :if={@sessions == [] and @archived_sessions == []}
-            icon="chat-outline"
+            icon="ui:chat"
             title="No sessions"
             description="Create a new session to get started"
             class="py-8"
@@ -1613,7 +1613,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
                 size="xs"
                 phx-click="retry"
               >
-                <.dm_mdi name="refresh" class="w-4 h-4" /> Retry
+                <.dm_icon name="ui:refresh" class="w-4 h-4" /> Retry
               </.dm_btn>
             </div>
           </div>
@@ -1677,7 +1677,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
           <%!-- Empty state --%>
           <div class="flex-1 flex items-center justify-center">
             <.empty_state
-              icon="robot-outline"
+              icon="ui:agent"
               title={"#{String.capitalize(@agent_id)} Agent"}
               description={
                 if @provider_configured,
@@ -1688,12 +1688,12 @@ defmodule SynapsisWeb.AgentLive.Sessions do
               <:action>
                 <%= if @provider_configured do %>
                   <.dm_btn variant="secondary" phx-click="create_session">
-                    <.dm_mdi name="plus" class="w-4 h-4" /> New Session
+                    <.dm_icon name="ui:add" class="w-4 h-4" /> New Session
                   </.dm_btn>
                 <% else %>
                   <.dm_link navigate={~p"/agent/agents/#{@agent_id}/config"}>
                     <.dm_btn variant="secondary">
-                      <.dm_mdi name="cog-outline" class="w-4 h-4" /> Go to Settings
+                      <.dm_icon name="ui:settings" class="w-4 h-4" /> Go to Settings
                     </.dm_btn>
                   </.dm_link>
                 <% end %>
@@ -1753,7 +1753,7 @@ defmodule SynapsisWeb.AgentLive.Sessions do
         >
           <div class="flex items-start gap-3 border-b border-outline-variant p-4">
             <div class="mt-0.5 rounded-md bg-error-container p-2 text-on-error-container">
-              <.dm_mdi name="delete-outline" class="h-5 w-5" />
+              <.dm_icon name="ui:trash" class="h-5 w-5" />
             </div>
             <div class="min-w-0">
               <h2 id="delete-session-title" class="text-base font-semibold">Delete session?</h2>

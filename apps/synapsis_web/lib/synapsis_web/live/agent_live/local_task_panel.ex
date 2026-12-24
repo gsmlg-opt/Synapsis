@@ -172,8 +172,10 @@ defmodule SynapsisWeb.AgentLive.LocalTaskPanel do
             aria-expanded={to_string(@expanded == true)}
             aria-controls="local-task-history"
           >
-            <.dm_mdi name={if @expanded, do: "chevron-down", else: "chevron-right"} class="size-4" />
-            Local tasks
+            <.dm_icon
+              name={if @expanded, do: "ui:chevron-down", else: "ui:chevron-right"}
+              class="size-4"
+            /> Local tasks
             <span :if={@tasks != []} class="text-on-surface-variant">
               {if tl(@cursors) == [], do: page_count(@tasks, @next), else: "Page #{length(@cursors)}"}
             </span>
@@ -190,7 +192,7 @@ defmodule SynapsisWeb.AgentLive.LocalTaskPanel do
             aria-label="Refresh local tasks"
             title="Refresh local tasks"
           >
-            <.dm_mdi name="refresh" class={["size-4", @checking && "animate-spin"]} />
+            <.dm_icon name="ui:refresh" class={["size-4", @checking && "animate-spin"]} />
           </.dm_btn>
         </div>
         <p :if={@error} class="px-4 pb-2 text-error" role="alert">

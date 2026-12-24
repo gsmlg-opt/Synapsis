@@ -112,7 +112,7 @@ defmodule Synapsis.Agent.Resolver do
       assistant_name: ac.assistant_name,
       assistant_profile: ac.assistant_profile,
       portrait: ac.portrait,
-      icon: ac.icon || "robot-outline",
+      icon: ac.icon || "ui:agent",
       description: ac.description || "",
       kind: ac.kind,
       voice_api: ac.voice_api,

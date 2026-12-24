@@ -62,7 +62,7 @@ defmodule SynapsisWeb.SkillLive.Show do
 
       <section id="skill-detail" class="min-w-0 space-y-5">
         <.dm_link navigate={~p"/settings/skills"} class="inline-flex items-center gap-2">
-          <.dm_mdi name="arrow-left" class="size-4" /> Back to Skills
+          <.dm_icon name="ui:arrow-left" class="size-4" /> Back to Skills
         </.dm_link>
         <h1 class="break-words text-2xl font-bold">{@skill.name}</h1>
 

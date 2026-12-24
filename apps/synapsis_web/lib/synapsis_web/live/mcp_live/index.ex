@@ -585,7 +585,7 @@ defmodule SynapsisWeb.MCPLive.Index do
           <.icon_action
             id="mcp-refresh"
             label={if @catalog_loading, do: "Refreshing tools…", else: "Refresh live tools"}
-            icon="refresh"
+            icon="ui:refresh"
             phx-click="refresh_catalog"
             disabled={@catalog_loading}
             aria-busy={to_string(@catalog_loading)}
@@ -594,14 +594,14 @@ defmodule SynapsisWeb.MCPLive.Index do
           <.icon_action
             id="mcp-import"
             label="Import JSON"
-            icon="code-json"
+            icon="ui:code"
             phx-click="show_import"
             aria-haspopup="dialog"
           />
           <.icon_action
             id="mcp-add"
             label="Add MCP Server"
-            icon="plus"
+            icon="ui:add"
             variant="primary"
             patch={~p"/settings/mcp/new"}
             aria-haspopup="dialog"
@@ -895,7 +895,7 @@ defmodule SynapsisWeb.MCPLive.Index do
               :if={!server.running && server.config.enabled}
               id={"mcp-start-#{server.id}"}
               label={"Start #{server_label(server)}"}
-              icon="play"
+              icon="ui:play"
               phx-click="start_plugin"
               phx-value-id={server.id}
             />
@@ -903,7 +903,7 @@ defmodule SynapsisWeb.MCPLive.Index do
               :if={server.running && server.config.enabled}
               id={"mcp-restart-#{server.id}"}
               label={"Restart #{server_label(server)}"}
-              icon="restart"
+              icon="ui:refresh"
               phx-click="restart_plugin"
               phx-value-id={server.id}
             />
@@ -911,7 +911,7 @@ defmodule SynapsisWeb.MCPLive.Index do
               :if={server.running}
               id={"mcp-stop-#{server.id}"}
               label={"Stop #{server_label(server)}"}
-              icon="stop"
+              icon="ui:stop"
               phx-click="stop_plugin"
               phx-value-id={server.id}
             />
@@ -919,7 +919,7 @@ defmodule SynapsisWeb.MCPLive.Index do
               :if={!server.plugin}
               id={"mcp-delete-#{server.id}"}
               label={"Delete #{server.name}"}
-              icon="delete-outline"
+              icon="ui:trash"
               class="text-error"
               confirm={"Delete #{server.name}?"}
               confirm_title="Delete MCP server"
@@ -992,7 +992,7 @@ defmodule SynapsisWeb.MCPLive.Index do
     <.icon_action
       id={"mcp-#{String.downcase(@action)}-#{if @server, do: @server.id, else: "selected"}"}
       label={@label}
-      icon={if @enabled, do: "check-circle-outline", else: "cancel"}
+      icon={if @enabled, do: "ui:enable", else: "ui:disable"}
       disabled={@updating || @count == 0}
       confirm_title={@action <> if(@server, do: " MCP server", else: " MCP servers")}
       confirm={@message}
@@ -1033,7 +1033,7 @@ defmodule SynapsisWeb.MCPLive.Index do
         confirm_text={@confirm_text}
         {@rest}
       >
-        <.dm_mdi name={@icon} class={["size-4", @icon_class]} />
+        <.dm_icon name={@icon} class={["size-4", @icon_class]} />
       </.dm_btn>
     </.dm_tooltip>
     """

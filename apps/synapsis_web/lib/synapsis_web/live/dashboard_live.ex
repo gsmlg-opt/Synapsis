@@ -65,29 +65,31 @@ defmodule SynapsisWeb.DashboardLive do
         </div>
         <.dm_link navigate={~p"/agent/agents"}>
           <.dm_btn variant="ghost" size="sm">
-            <.dm_mdi name="cog-outline" class="w-4 h-4" /> Manage
+            <.dm_icon name="ui:settings" class="w-4 h-4" /> Manage
           </.dm_btn>
         </.dm_link>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4 shrink-0">
         <.stat_card
-          icon="robot-outline"
+          icon="ui:agent"
           value={to_string(length(@agents))}
           label="Enabled agents"
           color="primary"
         />
         <.stat_card
-          icon="chat-processing-outline"
+          icon="ui:chat"
           value={to_string(@total_sessions)}
           label="Agent sessions"
           color="secondary"
         />
       </div>
 
+      <%!-- TODO(upstream): duskmoon-dev/duskmoon-web#18
+      WORKAROUND(upstream): duskmoon-dev/duskmoon-web#18 Use ui:agent-off when published. --%>
       <.empty_state
         :if={@agents == []}
-        icon="robot-off-outline"
+        icon="ui:agent"
         title="No enabled agents"
         description="Enable an agent to start sessions."
       >
@@ -120,7 +122,7 @@ defmodule SynapsisWeb.DashboardLive do
           <div class="flex items-center gap-2 mt-auto pt-4">
             <.dm_link navigate={~p"/agent/agents/#{agent.name}/sessions"} class="flex-1">
               <.dm_btn variant="secondary" size="sm" class="w-full">
-                <.dm_mdi name="message-text-outline" class="w-4 h-4" /> Sessions
+                <.dm_icon name="ui:chat-text" class="w-4 h-4" /> Sessions
               </.dm_btn>
             </.dm_link>
             <.dm_btn
@@ -129,7 +131,7 @@ defmodule SynapsisWeb.DashboardLive do
               phx-click="create_session"
               phx-value-agent={agent.name}
             >
-              <.dm_mdi name="plus" class="w-4 h-4" /> New
+              <.dm_icon name="ui:add" class="w-4 h-4" /> New
             </.dm_btn>
           </div>
         </.dm_card>

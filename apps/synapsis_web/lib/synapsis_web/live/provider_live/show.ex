@@ -873,7 +873,7 @@ defmodule SynapsisWeb.ProviderLive.Show do
                   This uses the same authentication as OpenAI Codex CLI.
                 </p>
                 <.dm_btn variant="secondary" phx-click="oauth_start">
-                  <.dm_mdi name="login" class="mr-2" /> Sign in with ChatGPT
+                  <.dm_icon name="ui:sign-in" class="mr-2" /> Sign in with ChatGPT
                 </.dm_btn>
               </div>
             <% :waiting_for_user -> %>
@@ -964,8 +964,8 @@ defmodule SynapsisWeb.ProviderLive.Show do
         <:title>
           <div class="flex justify-between items-center w-full cursor-pointer" phx-click="toggle_chat">
             <span class="text-lg font-semibold">Test Chat</span>
-            <.dm_mdi
-              name={if @chat_open, do: "chevron-up", else: "chevron-down"}
+            <.dm_icon
+              name={if @chat_open, do: "ui:chevron-up", else: "ui:chevron-down"}
               class="text-on-surface-variant"
             />
           </div>

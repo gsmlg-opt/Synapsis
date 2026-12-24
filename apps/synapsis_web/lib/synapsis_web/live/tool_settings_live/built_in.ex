@@ -163,10 +163,9 @@ defmodule SynapsisWeb.ToolSettingsLive.BuiltIn do
                 </span>
                 <span class="line-clamp-2 text-sm text-on-surface-variant">{tool.description}</span>
               </span>
-              <.dm_mdi
-                name={if tool.section, do: "cog-outline", else: "information-outline"}
+              <.dm_icon
+                name={if tool.section, do: "ui:settings", else: "ui:info-circle"}
                 class="size-4 shrink-0 text-on-surface-variant group-hover:text-primary"
-                aria-hidden="true"
               />
             </button>
           </li>

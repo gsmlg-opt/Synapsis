@@ -33,7 +33,7 @@ defmodule SynapsisWeb.SettingsLive do
           checked
         />
         <label for="theme-auto" class="theme-controller-label min-h-11 gap-1 px-1">
-          <.dm_mdi name="monitor" class="size-5" aria-hidden="true" /> Auto
+          <.dm_icon name="ui:theme-auto" class="size-5" /> Auto
         </label>
         <input
           id="theme-light"
@@ -43,7 +43,7 @@ defmodule SynapsisWeb.SettingsLive do
           class="theme-controller-item"
         />
         <label for="theme-light" class="theme-controller-label min-h-11 gap-1 px-1">
-          <.dm_mdi name="white-balance-sunny" class="size-5" aria-hidden="true" /> Light
+          <.dm_icon name="ui:sun" class="size-5" /> Light
         </label>
         <input
           id="theme-dark"
@@ -53,7 +53,7 @@ defmodule SynapsisWeb.SettingsLive do
           class="theme-controller-item"
         />
         <label for="theme-dark" class="theme-controller-label min-h-11 gap-1 px-1">
-          <.dm_mdi name="weather-night" class="size-5" aria-hidden="true" /> Dark
+          <.dm_icon name="ui:moon" class="size-5" /> Dark
         </label>
       </div>
     </.settings_layout>

@@ -257,7 +257,7 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
           <.dm_card variant="bordered">
             <:title>
               <div class="flex items-center gap-2">
-                <.dm_mdi name="folder-outline" class="w-5 h-5" />
+                <.dm_icon name="ui:folder" class="w-5 h-5" />
                 <span class="font-mono text-sm">{@current_path}</span>
               </div>
             </:title>
@@ -270,7 +270,7 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
                 phx-click="navigate"
                 phx-value-path={parent_path(@current_path)}
               >
-                <.dm_mdi name="arrow-up" class="w-4 h-4 mr-1" /> Up
+                <.dm_icon name="ui:arrow-up" class="w-4 h-4 mr-1" /> Up
               </.dm_btn>
             </div>
 
@@ -278,7 +278,7 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
               :if={display_resources(assigns) == []}
               class="text-center py-8 text-on-surface-variant"
             >
-              <.dm_mdi name="folder-open-outline" class="w-8 h-8 mx-auto mb-2" />
+              <.dm_icon name="ui:folder-open" class="w-8 h-8 mx-auto mb-2" />
               <p>No documents found</p>
             </div>
 
@@ -292,7 +292,7 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
                 phx-click="select"
                 phx-value-id={resource.id}
               >
-                <.dm_mdi
+                <.dm_icon
                   name={kind_icon(resource.kind)}
                   class={"w-5 h-5 #{kind_color(resource.kind)}"}
                 />
@@ -317,7 +317,7 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
             <:title>
               <div class="flex items-center justify-between w-full">
                 <div class="flex items-center gap-2">
-                  <.dm_mdi name={kind_icon(@selected.kind)} class="w-5 h-5" />
+                  <.dm_icon name={kind_icon(@selected.kind)} class="w-5 h-5" />
                   <span class="font-mono text-sm">{filename(@selected.path)}</span>
                 </div>
                 <div class="flex gap-1">
@@ -326,17 +326,20 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
                     variant="ghost"
                     size="sm"
                     phx-click="promote"
+                    aria-label="Promote to agent level"
                     title="Promote to agent level"
                   >
-                    <.dm_mdi name="arrow-up-bold" class="w-4 h-4 text-success" />
+                    <.dm_icon name="ui:arrow-up" class="w-4 h-4 text-success" />
                   </.dm_btn>
                   <.dm_btn
                     :if={!@editing}
                     variant="ghost"
                     size="sm"
                     phx-click="edit"
+                    aria-label="Edit document"
+                    title="Edit document"
                   >
-                    <.dm_mdi name="pencil" class="w-4 h-4" />
+                    <.dm_icon name="ui:edit" class="w-4 h-4" />
                   </.dm_btn>
                   <.dm_btn
                     variant="ghost"
@@ -344,8 +347,10 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
                     phx-click="delete"
                     phx-value-id={@selected.id}
                     data-confirm="Delete this document?"
+                    aria-label="Delete document"
+                    title="Delete document"
                   >
-                    <.dm_mdi name="delete-outline" class="w-4 h-4 text-error" />
+                    <.dm_icon name="ui:trash" class="w-4 h-4 text-error" />
                   </.dm_btn>
                 </div>
               </div>
@@ -429,14 +434,18 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
     path |> String.split("/") |> List.last() || path
   end
 
-  defp kind_icon(:document), do: "file-document-outline"
-  defp kind_icon(:attachment), do: "paperclip"
-  defp kind_icon(:handoff), do: "swap-horizontal"
-  defp kind_icon(:session_scratch), do: "pencil-outline"
-  defp kind_icon(:skill), do: "lightning-bolt"
-  defp kind_icon(:memory), do: "brain"
-  defp kind_icon(:todo), do: "checkbox-marked-outline"
-  defp kind_icon(_), do: "file-outline"
+  # Projections use atoms and file metadata stores kind names as strings.
+  defp kind_icon(kind) when is_atom(kind), do: kind_icon(Atom.to_string(kind))
+  defp kind_icon("document"), do: "ui:file-text"
+  defp kind_icon("attachment"), do: "ui:attachment"
+  # TODO(upstream): duskmoon-dev/duskmoon-web#18
+  # WORKAROUND(upstream): duskmoon-dev/duskmoon-web#18 Use ui:swap-horizontal when published.
+  defp kind_icon("handoff"), do: "ui:workflow"
+  defp kind_icon("session_scratch"), do: "ui:edit"
+  defp kind_icon("skill"), do: "ui:bolt"
+  defp kind_icon("memory"), do: "ui:brain"
+  defp kind_icon("todo"), do: "ui:checkbox-checked"
+  defp kind_icon(_), do: "ui:file"
 
   defp kind_color(:document), do: "text-primary"
   defp kind_color(:attachment), do: "text-warning"

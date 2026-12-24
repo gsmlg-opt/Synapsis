@@ -271,7 +271,7 @@ defmodule SynapsisWeb.SkillLive.Index do
               phx-value-enabled="true"
               disabled={!@bulk_enabled?}
             >
-              <.dm_mdi name="play" class="size-4" />
+              <.dm_icon name="ui:enable" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={attrs} id="skills-disable-selected" content="Disable selected skills">
@@ -285,7 +285,7 @@ defmodule SynapsisWeb.SkillLive.Index do
               phx-value-enabled="false"
               disabled={!@bulk_enabled?}
             >
-              <.dm_mdi name="pause" class="size-4" />
+              <.dm_icon name="ui:disable" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
           <.dm_tooltip :let={attrs} id="skills-remote-sources" content="Remote skill sources">
@@ -299,7 +299,7 @@ defmodule SynapsisWeb.SkillLive.Index do
               commandfor="skill-sources-modal"
               disabled={!@catalog.ok?}
             >
-              <.dm_mdi name="cloud-outline" class="size-4" />
+              <.dm_icon name="ui:cloud" class="size-4" />
             </.dm_btn>
           </.dm_tooltip>
         </div>

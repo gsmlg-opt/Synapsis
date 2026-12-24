@@ -30,6 +30,7 @@ defmodule Synapsis.AgentConfigSeedTest do
     assert :ok = AgentConfigs.seed_defaults()
     assert [main] = Store.list(:agent)
     assert main["name"] == "main"
+    assert main["icon"] == "ui:agent"
     assert main["is_default"] == true
     assert "web::fetch" in main["tools"]
     assert "synapsis::web_search" in main["tools"]

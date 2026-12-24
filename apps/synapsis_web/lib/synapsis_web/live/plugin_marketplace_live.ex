@@ -431,7 +431,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                         aria-label={"Edit #{marketplace["name"]} marketplace"}
                         disabled={@busy != nil}
                       >
-                        <.dm_mdi name="pencil" />
+                        <.dm_icon name="ui:edit" />
                       </.dm_btn>
                     </.dm_tooltip>
                     <.dm_tooltip
@@ -451,7 +451,9 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                         aria-label={"#{if marketplace["enabled"], do: "Disable", else: "Enable"} #{marketplace["name"]} marketplace"}
                         disabled={@busy != nil}
                       >
-                        <.dm_mdi name={if marketplace["enabled"], do: "pause", else: "play"} />
+                        <.dm_icon name={
+                          if marketplace["enabled"], do: "ui:disable", else: "ui:enable"
+                        } />
                       </.dm_btn>
                     </.dm_tooltip>
                     <.dm_tooltip
@@ -471,7 +473,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                         aria-label={"Delete #{marketplace["name"]} marketplace"}
                         disabled={@busy != nil}
                       >
-                        <.dm_mdi name="delete" />
+                        <.dm_icon name="ui:trash" />
                       </.dm_btn>
                     </.dm_tooltip>
                   </div>
@@ -494,7 +496,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                   phx-value-action="enable"
                   disabled={@busy != nil or Enum.all?(@selected_plugins, & &1.enabled)}
                 >
-                  <.dm_mdi name="play" /> Enable selected
+                  <.dm_icon name="ui:enable" /> Enable selected
                 </.dm_btn>
                 <.dm_btn
                   :if={@plugin_rows != []}
@@ -505,7 +507,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                   phx-value-action="disable"
                   disabled={@busy != nil or not Enum.any?(@selected_plugins, & &1.enabled)}
                 >
-                  <.dm_mdi name="pause" /> Disable selected
+                  <.dm_icon name="ui:disable" /> Disable selected
                 </.dm_btn>
                 <.dm_tooltip
                   :let={attrs}
@@ -522,7 +524,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                     phx-click="refresh"
                     disabled={@busy != nil}
                   >
-                    <.dm_mdi name="refresh" class="size-4" />
+                    <.dm_icon name="ui:refresh" class="size-4" />
                   </.dm_btn>
                 </.dm_tooltip>
               </div>
@@ -571,8 +573,8 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                   <div class="flex gap-1">
                     <% {action, label, icon} =
                       if row.enabled,
-                        do: {"disable", "Disable", "pause"},
-                        else: {"enable", "Enable", "play"} %>
+                        do: {"disable", "Disable", "ui:disable"},
+                        else: {"enable", "Enable", "ui:enable"} %>
                     <.dm_tooltip :let={attrs} id={"plugin-#{row.id}-#{action}"} content={label}>
                       <.dm_btn
                         {attrs}
@@ -585,7 +587,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                         aria-label={"#{label} #{row.name}"}
                         disabled={@busy != nil}
                       >
-                        <.dm_mdi name={icon} />
+                        <.dm_icon name={icon} />
                       </.dm_btn>
                     </.dm_tooltip>
                     <.dm_tooltip
@@ -605,7 +607,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                         aria-label={"Configure MCP credentials for #{row.name}"}
                         disabled={@busy != nil}
                       >
-                        <.dm_mdi name="key" />
+                        <.dm_icon name="ui:key" />
                       </.dm_btn>
                     </.dm_tooltip>
                     <.dm_tooltip
@@ -625,7 +627,7 @@ defmodule SynapsisWeb.PluginMarketplaceLive do
                         aria-label={"Update #{row.name}"}
                         disabled={@busy != nil}
                       >
-                        <.dm_mdi name="update" />
+                        <.dm_icon name="ui:sync" />
                       </.dm_btn>
                     </.dm_tooltip>
                   </div>

@@ -30,7 +30,7 @@ defmodule SynapsisWeb.CoreComponents do
     <.dm_card variant="bordered" class={@class}>
       <div class="flex items-center gap-4">
         <div class={"text-#{@color}"}>
-          <.dm_mdi name={@icon} class="w-8 h-8" />
+          <.dm_icon name={@icon} class="w-8 h-8" />
         </div>
         <div>
           <div class={"text-2xl font-bold text-#{@color}"}>{@value}</div>
@@ -53,7 +53,7 @@ defmodule SynapsisWeb.CoreComponents do
   def empty_state(assigns) do
     ~H"""
     <div class={["text-center py-12", @class]}>
-      <.dm_mdi name={@icon} class="w-12 h-12 text-on-surface-variant/50 mx-auto mb-3" />
+      <.dm_icon name={@icon} class="w-12 h-12 text-on-surface-variant/50 mx-auto mb-3" />
       <h3 class="text-lg font-medium text-on-surface-variant">{@title}</h3>
       <p :if={@description} class="text-sm text-on-surface-variant mt-1">{@description}</p>
       <div :if={@action != []} class="mt-4">
@@ -141,10 +141,10 @@ defmodule SynapsisWeb.CoreComponents do
       <details class="group w-full max-w-[90%]">
         <summary class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant hover:text-on-surface-variant py-2">
           <div class="flex-1 border-t border-outline-variant" />
-          <.dm_mdi name="archive-outline" class="w-4 h-4 shrink-0" />
+          <.dm_icon name="ui:archive" class="w-4 h-4 shrink-0" />
           <span class="shrink-0">{@count} messages compacted</span>
-          <.dm_mdi
-            name="chevron-down"
+          <.dm_icon
+            name="ui:chevron-down"
             class="w-3.5 h-3.5 transition-transform group-open:rotate-180 shrink-0"
           />
           <div class="flex-1 border-t border-outline-variant" />
@@ -171,7 +171,7 @@ defmodule SynapsisWeb.CoreComponents do
     <div class={["flex justify-start", @class]}>
       <div class="rounded-lg px-3 py-2 max-w-[80%] text-sm bg-secondary/10 border border-secondary/20">
         <div class="flex items-center gap-2 mb-1 text-xs text-secondary">
-          <.dm_mdi name="heart-pulse" class="w-3.5 h-3.5" />
+          <.dm_icon name="ui:activity" class="w-3.5 h-3.5" />
           <span class="font-medium">{@name}</span>
           <span :if={@timestamp} class="text-on-surface-variant">{@timestamp}</span>
         </div>
@@ -200,7 +200,7 @@ defmodule SynapsisWeb.CoreComponents do
       open={@status == "running"}
     >
       <summary class="bg-surface-container px-3 py-2 flex items-center gap-2 cursor-pointer select-none list-none">
-        <.dm_mdi name="robot-outline" class="w-4 h-4 text-primary shrink-0" />
+        <.dm_icon name="ui:agent" class="w-4 h-4 text-primary shrink-0" />
         <span class="font-medium text-xs text-primary">Code Agent</span>
         <span class="flex-1 text-xs text-on-surface-variant italic truncate pl-1" title={@prompt}>
           {String.slice(@prompt, 0, 60)}{if String.length(@prompt) > 60, do: "…", else: ""}
@@ -242,7 +242,7 @@ defmodule SynapsisWeb.CoreComponents do
   def memory_indicator(assigns) do
     ~H"""
     <div class={["flex items-center gap-1.5 text-xs text-info/70 py-1", @class]}>
-      <.dm_mdi name="brain" class="w-3.5 h-3.5" />
+      <.dm_icon name="ui:brain" class="w-3.5 h-3.5" />
       <span class="italic">Recalled from {@source}</span>
     </div>
     """
@@ -268,7 +268,7 @@ defmodule SynapsisWeb.CoreComponents do
     >
       <:name_slot>
         <span class="inline-flex items-center gap-2">
-          <.dm_mdi name="wrench" class="h-4 w-4 text-on-surface-variant" />
+          <.dm_icon name="ui:wrench" class="h-4 w-4 text-on-surface-variant" />
           <span class="font-medium">{@name}</span>
         </span>
       </:name_slot>
@@ -357,7 +357,7 @@ defmodule SynapsisWeb.CoreComponents do
                       )
                     ]}
                   >
-                    <.dm_mdi name={item.icon} class="size-4 shrink-0" /> {item.label}
+                    <.dm_icon name={item.icon} class="size-4 shrink-0" /> {item.label}
                   </.dm_link>
                 </li>
               </ul>
@@ -382,10 +382,10 @@ defmodule SynapsisWeb.CoreComponents do
 
   def settings_sidebar(assigns) do
     items = [
-      %{to: ~p"/settings", icon: "cog-outline", label: "General"},
-      %{to: ~p"/settings/plugins", icon: "puzzle-outline", label: "Plugins"},
-      %{to: ~p"/settings/skills", icon: "book-open-variant", label: "Skills"},
-      %{to: ~p"/settings/tools", icon: "tools", label: "Tools"}
+      %{to: ~p"/settings", icon: "ui:settings", label: "General"},
+      %{to: ~p"/settings/plugins", icon: "ui:puzzle", label: "Plugins"},
+      %{to: ~p"/settings/skills", icon: "ui:book-open", label: "Skills"},
+      %{to: ~p"/settings/tools", icon: "ui:tool", label: "Tools"}
     ]
 
     assigns =
@@ -440,7 +440,7 @@ defmodule SynapsisWeb.CoreComponents do
           title={item.label}
           class={settings_sidebar_item_class(@active_path == item.to)}
         >
-          <.dm_mdi name={item.icon} class="w-5 h-5 shrink-0" aria-hidden="true" />
+          <.dm_icon name={item.icon} class="w-5 h-5 shrink-0" />
           <span data-left-menu-label>{item.label}</span>
         </.dm_link>
       </:menu>
@@ -517,7 +517,7 @@ defmodule SynapsisWeb.CoreComponents do
     <nav aria-label="Breadcrumb" class={["text-sm", @class]}>
       <ol class="flex items-center gap-1 text-on-surface-variant">
         <li :for={{crumb, idx} <- Enum.with_index(@crumb)} class="flex items-center gap-1">
-          <.dm_mdi :if={idx > 0} name="chevron-right" class="w-4 h-4 text-on-surface-variant/50" />
+          <.dm_icon :if={idx > 0} name="ui:chevron-right" class="w-4 h-4 text-on-surface-variant/50" />
           <.dm_link
             :if={crumb[:to]}
             navigate={crumb.to}
@@ -547,15 +547,15 @@ defmodule SynapsisWeb.CoreComponents do
           navigate={~p"/agent/agents"}
           class="flex items-center gap-1.5 text-xs text-on-surface-variant hover:text-on-surface transition-colors"
         >
-          <.dm_mdi name="robot-outline" class="w-3.5 h-3.5" />
-          <span class="hidden sm:inline">Agents</span>
+          <.dm_icon name="ui:agent" class="w-3.5 h-3.5" />
+          <span class="max-sm:sr-only">Agents</span>
         </.dm_link>
         <.dm_link
           navigate={~p"/workspace"}
           class="flex items-center gap-1.5 text-xs text-on-surface-variant hover:text-on-surface transition-colors"
         >
-          <.dm_mdi name="file-tree-outline" class="w-3.5 h-3.5" />
-          <span class="hidden sm:inline">Workspace</span>
+          <.dm_icon name="ui:file-tree" class="w-3.5 h-3.5" />
+          <span class="max-sm:sr-only">Workspace</span>
         </.dm_link>
       </div>
       <div class="flex items-center gap-3">
@@ -567,8 +567,8 @@ defmodule SynapsisWeb.CoreComponents do
           navigate={~p"/settings"}
           class="flex items-center gap-1 text-xs text-on-surface-variant hover:text-on-surface transition-colors"
         >
-          <.dm_mdi name="cog-outline" class="w-3.5 h-3.5" />
-          <span class="hidden sm:inline">Settings</span>
+          <.dm_icon name="ui:settings" class="w-3.5 h-3.5" />
+          <span class="max-sm:sr-only">Settings</span>
         </.dm_link>
       </div>
     </div>
@@ -588,12 +588,12 @@ defmodule SynapsisWeb.CoreComponents do
 
   defp general_settings_items do
     [
-      %{to: ~p"/settings", icon: "theme-light-dark", label: "Appearance"},
-      %{to: ~p"/settings/session-titles", icon: "format-title", label: "Session titles"},
-      %{to: ~p"/settings/credentials", icon: "key", label: "Credentials"},
-      %{to: ~p"/settings/providers", icon: "cloud", label: "Providers"},
-      %{to: ~p"/settings/models", icon: "tune", label: "Models"},
-      %{to: ~p"/settings/memory", icon: "brain", label: "Memory"}
+      %{to: ~p"/settings", icon: "ui:palette", label: "Appearance"},
+      %{to: ~p"/settings/session-titles", icon: "ui:heading", label: "Session titles"},
+      %{to: ~p"/settings/credentials", icon: "ui:key", label: "Credentials"},
+      %{to: ~p"/settings/providers", icon: "ui:cloud", label: "Providers"},
+      %{to: ~p"/settings/models", icon: "ui:sliders", label: "Models"},
+      %{to: ~p"/settings/memory", icon: "ui:brain", label: "Memory"}
     ]
   end
 
@@ -677,7 +677,7 @@ defmodule SynapsisWeb.CoreComponents do
         <% %Synapsis.Part.File{path: path, content: content} -> %>
           <div class="border border-outline-variant rounded-lg p-2 text-xs">
             <div class="flex items-center gap-1 mb-1 text-on-surface-variant">
-              <.dm_mdi name="file-document-outline" class="w-3.5 h-3.5" />
+              <.dm_icon name="ui:file-text" class="w-3.5 h-3.5" />
               <span class="font-mono">{path}</span>
             </div>
             <pre class="whitespace-pre-wrap max-h-64 overflow-y-auto">{content}</pre>
@@ -714,7 +714,7 @@ defmodule SynapsisWeb.CoreComponents do
         phx-value-id={@message.id}
         class="gap-1 text-on-surface-variant/60 hover:text-on-surface-variant"
       >
-        <.dm_mdi name="refresh" class="w-3.5 h-3.5" /> Regenerate
+        <.dm_icon name="ui:refresh" class="w-3.5 h-3.5" /> Regenerate
       </.dm_btn>
     </div>
     """
@@ -763,7 +763,7 @@ defmodule SynapsisWeb.CoreComponents do
     <.dm_chat_reasoning summary="Thinking" open={!@collapsed} class={@class}>
       <:summary_slot>
         <span class="inline-flex items-center gap-2 text-xs text-on-surface-variant">
-          <.dm_mdi name="thought-bubble-outline" class="h-4 w-4" /> Thinking
+          <.dm_icon name="ui:brain" class="h-4 w-4" /> Thinking
         </span>
       </:summary_slot>
       <div class="max-h-48 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-on-surface-variant">
@@ -786,7 +786,9 @@ defmodule SynapsisWeb.CoreComponents do
     ~H"""
     <.dm_card variant="bordered" class={["border-warning/50", @class]}>
       <div class="flex items-start gap-3">
-        <.dm_mdi name="shield-alert-outline" class="w-5 h-5 text-warning shrink-0 mt-0.5" />
+        <%!-- TODO(upstream): duskmoon-dev/duskmoon-web#18
+        WORKAROUND(upstream): duskmoon-dev/duskmoon-web#18 Use ui:shield-alert when published. --%>
+        <.dm_icon name="ui:shield" class="w-5 h-5 text-warning shrink-0 mt-0.5" />
         <div class="flex-1 min-w-0">
           <div class="flex items-center gap-2 mb-1">
             <span class="font-medium text-sm">{@tool}</span>
@@ -867,7 +869,7 @@ defmodule SynapsisWeb.CoreComponents do
         phx-click={@on_cancel}
         class="text-error hover:bg-error/10"
       >
-        <.dm_mdi name="stop" class="w-4 h-4" />
+        <.dm_icon name="ui:stop" class="w-4 h-4" />
         <span>Stop</span>
       </.dm_btn>
     </div>
@@ -905,7 +907,7 @@ defmodule SynapsisWeb.CoreComponents do
           )
         ]}
       >
-        <.dm_mdi name="chat-outline" class="size-4 shrink-0 opacity-75" aria-hidden="true" />
+        <.dm_icon name="ui:chat" class="size-4 shrink-0 opacity-75" />
         <span class="min-w-0 flex-1 truncate">{@title}</span>
         <span class="shrink-0 font-mono text-xs opacity-75" aria-hidden="true">
           {String.slice(@session.id, 0, 8)}
@@ -921,7 +923,7 @@ defmodule SynapsisWeb.CoreComponents do
         aria-label={"Actions for #{@title}, #{String.slice(@session.id, 0, 8)}"}
         class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface focus-visible:outline-2 focus-visible:outline-primary"
       >
-        <.dm_mdi name="dots-vertical" class="size-5" aria-hidden="true" />
+        <.dm_icon name="ui:more-vertical" class="size-5" />
       </button>
       <.dm_menu
         :if={@manageable}
@@ -930,21 +932,21 @@ defmodule SynapsisWeb.CoreComponents do
         label={"Actions for #{@title}"}
         class="session-actions-menu"
       >
-        <.dm_menu_item icon="pencil-outline" phx-click="edit_session_title" phx-value-id={@session.id}>
+        <.dm_menu_item icon="ui:edit" phx-click="edit_session_title" phx-value-id={@session.id}>
           Rename
         </.dm_menu_item>
-        <.dm_menu_item icon="source-fork" phx-click="fork_session" phx-value-id={@session.id}>
+        <.dm_menu_item icon="ui:git-branch" phx-click="fork_session" phx-value-id={@session.id}>
           Fork
         </.dm_menu_item>
         <.dm_menu_item
-          icon={if @archived, do: "archive-arrow-up-outline", else: "archive-outline"}
+          icon={if @archived, do: "ui:archive-restore", else: "ui:archive"}
           phx-click={if @archived, do: "restore_session", else: "archive_session"}
           phx-value-id={@session.id}
         >
           {if @archived, do: "Restore", else: "Archive"}
         </.dm_menu_item>
         <.dm_menu_item
-          icon="delete-outline"
+          icon="ui:trash"
           phx-click="confirm_delete_session"
           phx-value-id={@session.id}
         >

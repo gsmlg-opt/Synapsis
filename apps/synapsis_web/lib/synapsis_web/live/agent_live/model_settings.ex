@@ -202,7 +202,7 @@ defmodule SynapsisWeb.AgentLive.ModelSettings do
           formnovalidate
           class="btn btn-secondary btn-sm"
         >
-          <.dm_mdi name="plus" class="size-4" /> Add backup
+          <.dm_icon name="ui:add" class="size-4" /> Add backup
         </button>
       </div>
       <input type="hidden" name="model_options[configured]" value="true" />
@@ -243,7 +243,7 @@ defmodule SynapsisWeb.AgentLive.ModelSettings do
           class="btn btn-ghost"
           aria-label={"Remove backup #{index + 1}"}
         >
-          <.dm_mdi name="trash-can-outline" class="size-4" />
+          <.dm_icon name="ui:trash" class="size-4" />
         </button>
       </div>
     </div>

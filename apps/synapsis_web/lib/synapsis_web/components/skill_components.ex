@@ -96,7 +96,7 @@ defmodule SynapsisWeb.SkillComponents do
               phx-value-enabled={to_string(!skill.enabled)}
               aria-label={"#{action} #{skill.name}"}
             >
-              <.dm_mdi name={if skill.enabled, do: "pause", else: "play"} class="w-4 h-4" />
+              <.dm_icon name={if skill.enabled, do: "ui:disable", else: "ui:enable"} class="w-4 h-4" />
             </.dm_btn>
           </.dm_tooltip>
         </:col>

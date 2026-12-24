@@ -35,6 +35,20 @@ defmodule SynapsisWeb.DashboardLiveTest do
              )
 
       assert has_element?(view, "header.appbar .appbar-trailing a[href='/settings']", "Settings")
+
+      for {path, icon} <- [
+            {"/agent/agents", "ui:agent"},
+            {"/local-agents", "ui:terminal"},
+            {"/samgita", "ui:network"},
+            {"/settings", "ui:settings"}
+          ] do
+        assert has_element?(
+                 view,
+                 "header.appbar a[href='#{path}'] svg[data-icon='#{icon}'][aria-hidden='true']"
+               )
+      end
+
+      refute has_element?(view, "[data-icon-missing], [data-icon-provider^='legacy-']")
       refute has_element?(view, "header.appbar [phx-hook='ThemeSwitcher']")
       refute has_element?(view, "header.appbar input[type='radio']")
 

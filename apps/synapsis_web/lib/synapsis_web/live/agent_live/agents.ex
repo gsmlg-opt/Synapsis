@@ -473,7 +473,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
             navigate={~p"/agent/agents/new"}
             class="btn btn-primary btn-sm"
           >
-            <.dm_mdi name="plus" class="w-4 h-4" /> New Agent
+            <.dm_icon name="ui:add" class="w-4 h-4" /> New Agent
           </.dm_link>
         </div>
 
@@ -533,13 +533,13 @@ defmodule SynapsisWeb.AgentLive.Agents do
               <div class="shrink-0 flex items-center gap-2">
                 <.dm_link navigate={~p"/agent/agents/#{agent.name}/sessions"}>
                   <.dm_btn variant="secondary" size="xs">
-                    <.dm_mdi name="message-text-outline" class="w-3.5 h-3.5" />
+                    <.dm_icon name="ui:chat-text" class="w-3.5 h-3.5" />
                     {if agent.kind == :host_voice, do: "Open conversation", else: "Sessions"}
                   </.dm_btn>
                 </.dm_link>
                 <.dm_link navigate={~p"/agent/agents/#{agent.id}/config"}>
                   <.dm_btn variant="ghost" size="xs">
-                    <.dm_mdi name="cog-outline" class="w-3.5 h-3.5" /> Config
+                    <.dm_icon name="ui:settings" class="w-3.5 h-3.5" /> Config
                   </.dm_btn>
                 </.dm_link>
               </div>
@@ -695,7 +695,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
           navigate={~p"/agent/agents/#{@agent.name}/sessions"}
           class="btn btn-secondary btn-sm mt-4"
         >
-          <.dm_mdi name="message-text-outline" class="w-3.5 h-3.5" /> Sessions
+          <.dm_icon name="ui:chat-text" class="w-3.5 h-3.5" /> Sessions
         </.dm_link>
       </section>
 
@@ -1300,7 +1300,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
       aria-current={@current && "page"}
       class={@class}
     >
-      <.dm_mdi name={@icon} class="w-4 h-4 shrink-0" />
+      <.dm_icon name={@icon} class="w-4 h-4 shrink-0" />
       <span>{@label}</span>
     </.link>
     <button
@@ -1311,7 +1311,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
       aria-current={@current && "true"}
       class={@class}
     >
-      <.dm_mdi name={@icon} class="w-4 h-4 shrink-0" />
+      <.dm_icon name={@icon} class="w-4 h-4 shrink-0" />
       <span>{@label}</span>
     </button>
     """
@@ -1334,7 +1334,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
               <div class="font-semibold">{label}</div>
               <div class="text-sm text-on-surface-variant">{description}</div>
             </div>
-            <.dm_mdi name="chevron-right" class="w-5 h-5 shrink-0" />
+            <.dm_icon name="ui:chevron-right" class="w-5 h-5 shrink-0" />
           </.dm_link>
         </li>
       </ul>
@@ -1641,7 +1641,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
               size="sm"
               phx-click="refresh_voice_devices"
             >
-              <.dm_mdi name="refresh" class="size-4" /> Refresh host devices
+              <.dm_icon name="ui:refresh" class="size-4" /> Refresh host devices
             </.dm_btn>
             <.dm_btn
               :if={mode == "browser"}
@@ -1650,7 +1650,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
               size="sm"
               data-voice-discover-browser
             >
-              <.dm_mdi name="refresh" class="size-4" /> Discover browser devices
+              <.dm_icon name="ui:refresh" class="size-4" /> Discover browser devices
             </.dm_btn>
           </div>
           <p
@@ -1674,8 +1674,8 @@ defmodule SynapsisWeb.AgentLive.Agents do
             <.voice_device_settings
               :for={
                 {kind, label, icon, direction, list} <- [
-                  {"microphone", "Microphone", "microphone-outline", :input, "inputs"},
-                  {"speaker", "Speaker", "volume-high", :output, "outputs"}
+                  {"microphone", "Microphone", "ui:microphone", :input, "inputs"},
+                  {"speaker", "Speaker", "ui:volume", :output, "outputs"}
                 ]
               }
               mode={mode}
@@ -1735,7 +1735,7 @@ defmodule SynapsisWeb.AgentLive.Agents do
       class="min-w-0 rounded-lg border border-outline-variant bg-surface-container-low p-4"
     >
       <h4 id={"#{@card_id}-heading"} class="mb-4 flex items-center gap-2 font-semibold">
-        <.dm_mdi name={@icon} class="size-5 text-primary" /> {@label}
+        <.dm_icon name={@icon} class="size-5 text-primary" /> {@label}
       </h4>
       <.dm_select
         id={voice_field_id(@device)}
@@ -2598,24 +2598,24 @@ defmodule SynapsisWeb.AgentLive.Agents do
 
   defp config_tabs(:new, :standard) do
     [
-      {"Overview", "overview", "view-dashboard-outline"},
-      {"Model", "model", "brain"},
-      {"Workspace", "workspace", "folder-outline"},
-      {"Tools", "tools", "tools"},
-      {"Skills", "skills", "lightning-bolt"},
-      {"Prompt", "prompt", "text-box-outline"}
+      {"Overview", "overview", "ui:dashboard"},
+      {"Model", "model", "ui:brain"},
+      {"Workspace", "workspace", "ui:folder"},
+      {"Tools", "tools", "ui:tool"},
+      {"Skills", "skills", "ui:bolt"},
+      {"Prompt", "prompt", "ui:file-text"}
     ]
   end
 
   defp config_tabs(:new, kind) when kind in [:voice, :host_voice] do
     [
-      {"Voice setup", "overview", "microphone-outline"},
-      {"Model", "model", "brain"},
-      {"Audio", "audio", "tune-variant"},
-      {"Tools & delegation", "tools", "tools"},
-      {"Prompt", "prompt", "text-box-outline"},
-      {"Workspace", "workspace", "folder-outline"},
-      {"Skills", "skills", "lightning-bolt"}
+      {"Voice setup", "overview", "ui:microphone"},
+      {"Model", "model", "ui:brain"},
+      {"Audio", "audio", "ui:sliders"},
+      {"Tools & delegation", "tools", "ui:tool"},
+      {"Prompt", "prompt", "ui:file-text"},
+      {"Workspace", "workspace", "ui:folder"},
+      {"Skills", "skills", "ui:bolt"}
     ]
   end
 
@@ -2623,8 +2623,8 @@ defmodule SynapsisWeb.AgentLive.Agents do
     do:
       config_tabs(:new, kind) ++
         [
-          {"Automation", "automation", "calendar-clock"},
-          {"Management", "management", "cog-outline"}
+          {"Automation", "automation", "ui:calendar"},
+          {"Management", "management", "ui:settings"}
         ]
 
   defp wizard_steps(:standard), do: @wizard_steps

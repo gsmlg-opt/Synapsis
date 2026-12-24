@@ -33,15 +33,33 @@ defmodule SynapsisWeb.WorkspaceLive.ExplorerTest do
     end
 
     test "shows empty state when no documents", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/workspace")
+      {:ok, view, html} = live(conn, ~p"/workspace")
       assert html =~ "No documents found"
+      assert has_element?(view, "svg[data-icon='ui:folder-open']")
     end
 
     test "lists documents after creating some", %{conn: conn} do
       Synapsis.Workspace.write("/shared/notes/explorer-test.md", "# Test", %{author: "test"})
 
-      {:ok, _view, html} = live(conn, ~p"/workspace?path=/shared/notes")
+      {:ok, view, html} = live(conn, ~p"/workspace?path=/shared/notes")
       assert html =~ "explorer-test.md"
+      assert has_element?(view, "[phx-click=select] svg[data-icon='ui:file-text']")
+    end
+
+    test "shows the handoff icon in both the list and preview", %{conn: conn} do
+      {:ok, resource} =
+        Synapsis.Workspace.write("/shared/notes/handoff.md", "Handoff", %{
+          author: "test",
+          kind: :handoff
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/workspace?path=/shared/notes")
+      row = "[phx-click=select][phx-value-id='#{resource.id}']"
+      assert has_element?(view, "#{row} svg[data-icon='ui:workflow']")
+
+      html = view |> element(row) |> render_click()
+      icons = html |> LazyHTML.from_fragment() |> LazyHTML.query("svg[data-icon='ui:workflow']")
+      assert Enum.count(icons) == 2
     end
 
     test "navigates to parent path", %{conn: conn} do
@@ -65,6 +83,12 @@ defmodule SynapsisWeb.WorkspaceLive.ExplorerTest do
         |> render_click()
 
       assert html =~ "Preview content here"
+
+      for {label, icon} <- [{"Edit document", "ui:edit"}, {"Delete document", "ui:trash"}] do
+        assert has_element?(view, "button[aria-label='#{label}'] svg[data-icon='#{icon}']")
+      end
+
+      refute has_element?(view, "[data-icon-missing]")
     end
 
     test "search returns matching documents", %{conn: conn} do

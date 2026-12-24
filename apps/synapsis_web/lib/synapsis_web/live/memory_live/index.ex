@@ -431,7 +431,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
           phx-click="switch_tab"
           phx-value-tab="knowledge"
         >
-          <.dm_mdi name="brain" /> Knowledge
+          <.dm_icon name="ui:brain" /> Knowledge
         </.dm_btn>
         <.dm_btn
           variant={if @active_tab == "events", do: "primary", else: "ghost"}
@@ -439,7 +439,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
           phx-click="switch_tab"
           phx-value-tab="events"
         >
-          <.dm_mdi name="timeline-text" /> Events
+          <.dm_icon name="ui:timeline" /> Events
         </.dm_btn>
         <.dm_btn
           variant={if @active_tab == "checkpoints", do: "primary", else: "ghost"}
@@ -447,7 +447,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
           phx-click="switch_tab"
           phx-value-tab="checkpoints"
         >
-          <.dm_mdi name="content-save-check" /> Checkpoints
+          <.dm_icon name="ui:save-check" /> Checkpoints
         </.dm_btn>
       </div>
 
@@ -637,7 +637,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
           <div class="flex-1" />
 
           <.dm_btn variant="primary" size="sm" phx-click="show_create">
-            <.dm_mdi name="plus" /> New Memory
+            <.dm_icon name="ui:add" /> New Memory
           </.dm_btn>
         </div>
 
@@ -707,7 +707,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
         <%!-- Memory list --%>
         <%= if @memories == [] do %>
           <.empty_state
-            icon="brain"
+            icon="ui:brain"
             title="No memories yet"
             description="Memories are created by agents during sessions, or you can add them manually."
           />
@@ -758,7 +758,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
                     phx-click="archive"
                     phx-value-id={memory.id}
                   >
-                    <.dm_mdi name="archive" />
+                    <.dm_icon name="ui:archive" />
                   </.dm_btn>
                 </div>
               </.dm_card>
@@ -792,7 +792,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
 
         <%= if @events == [] do %>
           <.empty_state
-            icon="timeline-text"
+            icon="ui:timeline"
             title="No events yet"
             description="Events are recorded as agents work — tool calls, completions, and memory changes."
           />
@@ -822,7 +822,7 @@ defmodule SynapsisWeb.MemoryLive.Index do
       <%= if @active_tab == "checkpoints" do %>
         <%= if @checkpoints == [] do %>
           <.empty_state
-            icon="content-save-check"
+            icon="ui:save-check"
             title="No checkpoints yet"
             description="Checkpoints are created during agent sessions for crash recovery."
           />

@@ -51,7 +51,7 @@ defmodule Synapsis.AgentConfig do
     field(:assistant_profile, :string)
     field(:portrait, :string)
     field(:label, :string)
-    field(:icon, :string, default: "robot-outline")
+    field(:icon, :string, default: "ui:agent")
     field(:description, :string)
     field(:kind, Ecto.Enum, values: [:standard, :voice, :host_voice], default: :standard)
     field(:provider, :string)

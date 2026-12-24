@@ -198,7 +198,7 @@ defmodule Synapsis.AgentConfigs do
       %{
         name: "main",
         label: "Main",
-        icon: "robot-outline",
+        icon: "ui:agent",
         description: "AI coding assistant with full workspace access, tools, and memory.",
         system_prompt: default_system_prompt(),
         tools: @build_tools,

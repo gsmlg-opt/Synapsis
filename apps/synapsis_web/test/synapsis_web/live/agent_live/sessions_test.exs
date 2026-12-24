@@ -499,6 +499,10 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
         assert has_element?(view, "#session-actions-#{session.id} [role='menuitem']", label)
       end
 
+      for icon <- ~w(ui:edit ui:git-branch ui:archive ui:trash) do
+        assert has_element?(view, "#session-actions-#{session.id} svg[data-icon='#{icon}']")
+      end
+
       assert html =~ "Sessions"
       assert html =~ "New Session"
       refute has_element?(view, "div[data-session-row='#{session.id}']", "anthropic/test")
@@ -581,6 +585,7 @@ defmodule SynapsisWeb.AgentLive.SessionsTest do
       refute has_element?(reloaded, "nav > [data-session-row='#{session.id}']")
       assert [%{parts: [%{content: "Keep this message"}]}] = Sessions.get_messages(session.id)
 
+      assert has_element?(reloaded, "#{menu} svg[data-icon='ui:archive-restore']")
       reloaded |> element("#{menu} button", "Restore") |> render_click()
 
       assert has_element?(reloaded, "nav > [data-session-row='#{session.id}']")

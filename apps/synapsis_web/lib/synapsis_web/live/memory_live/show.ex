@@ -184,10 +184,10 @@ defmodule SynapsisWeb.MemoryLive.Show do
             </.dm_btn>
           <% else %>
             <.dm_btn variant="ghost" size="sm" phx-click="edit">
-              <.dm_mdi name="pencil" /> Edit
+              <.dm_icon name="ui:edit" /> Edit
             </.dm_btn>
             <.dm_btn variant="ghost" size="sm" phx-click="archive">
-              <.dm_mdi name="archive" /> Archive
+              <.dm_icon name="ui:archive" /> Archive
             </.dm_btn>
           <% end %>
         </:action>

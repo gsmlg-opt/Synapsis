@@ -337,12 +337,15 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
       render_async(view)
       toolbar = "#mcp-server-actions[role='toolbar']"
 
-      for control <- [
-            "button[phx-click='refresh_catalog']",
-            "button[phx-click='show_import']",
-            "a[href='/settings/mcp/new']"
+      for {control, icon} <- [
+            {"button[phx-click='refresh_catalog']", "ui:refresh"},
+            {"button[phx-click='show_import']", "ui:code"},
+            {"a[href='/settings/mcp/new']", "ui:add"}
           ] do
-        assert has_element?(view, "#{toolbar} #{control}[aria-label][title] svg")
+        assert has_element?(
+                 view,
+                 "#{toolbar} #{control}[aria-label][title] svg[data-icon='#{icon}']"
+               )
       end
 
       assert has_element?(view, "##{@grid}[data-grid-selection-event='select_servers']")
@@ -354,7 +357,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
 
         assert has_element?(
                  view,
-                 "#{toolbar} ##{id}[disabled][command='show-modal'][aria-label] svg"
+                 "#{toolbar} ##{id}[disabled][command='show-modal'][aria-label] svg[data-icon='ui:#{action}']"
                )
 
         refute has_element?(view, "##{id}[phx-click]")
@@ -752,7 +755,7 @@ defmodule SynapsisWeb.MCPLive.IndexTest do
     assert grid_has_element?(
              view,
              @grid,
-             "#{cell} #{trigger}[command='show-modal'][aria-label] svg"
+             "#{cell} #{trigger}[command='show-modal'][aria-label] svg[data-icon='ui:#{action}']"
            )
 
     refute grid_has_element?(view, @grid, "#{trigger}[phx-click]")

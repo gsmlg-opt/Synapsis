@@ -49,11 +49,12 @@ Top-level navigation represents existing business domains; specific features liv
 
 - Prefer `dm_table` for structured configuration, with clear column names, readable status, and a separate **Actions** column; `hover` and `zebra` may be used to improve scanning.
 - **All table actions use icon buttons**, not rows of Edit / Enable / Delete text buttons. Page-level Add and modal Save / Cancel keep their text labels.
-- Buttons use `dm_btn`; icons use `dm_mdi` / `dm_bsi`. Buttons in the same table share size and shape, usually compact circular buttons; never make an unlabeled SVG alone the click target.
+- Use `dm_btn` for buttons and only original [DuskMoon icons](https://duskmoon-dev.github.io/design/icons/). Use `dm_icon` with canonical `ui:*` IDs in HEEx and `DmIcon` with individual `@duskmoon-dev/icons/ui/*` imports in React. Request missing symbols in [duskmoon-dev/design](https://github.com/duskmoon-dev/design/issues) following the upstream issue process in [AGENTS.md](AGENTS.md).
+- Buttons in the same table share size and shape, usually compact circular buttons. Give every icon button an accessible name.
 - Every button needs an accessible name and a tooltip. The `aria-label` includes the action and the object, for example `Edit openai route`; the tooltip is short, for example `Edit`; `sr-only` text may be added. Tooltips work on both hover and keyboard focus.
 - The trigger attributes returned by `dm_tooltip` must be taken with `:let` and passed to the actual button; do not merely wrap the button in the component and lose the attributes.
 - Pass `patch` / `navigate` / `href` directly to `dm_btn` for navigation. It renders a link for navigation and a native button for actions. Pass tooltip attributes to that same control.
-- Action order is edit, enable/disable, other business actions, then delete. Common icons: edit `pencil`, disable `pause`, enable `play`, delete `delete`.
+- Order actions as edit, enable/disable, other business actions, then delete. Use `ui:edit`, `ui:enable`, `ui:disable` and `ui:trash` for those common actions.
 - The enable/disable button expresses **the action it will perform**: an enabled item shows Disable, a disabled item shows Enable. The current state appears as a text badge in the Status column and must not rely on color alone.
 - Delete uses destructive styling and requires confirmation. The confirmation states the object and the impact; cancelling must not trigger a write.
 - Row actions keep stable, unique DOM IDs. Asynchronous actions need a visible in-progress state and must prevent duplicate submission; a failed request must never appear successful.
@@ -74,7 +75,7 @@ Icon button example (adjust the accessible name to the business object):
     aria-label={"Edit #{service.provider.name} route"}
     phx-click={JS.push("edit", value: %{id: service.id}) |> JS.push_focus()}
   >
-    <.dm_mdi name="pencil" class="h-4 w-4" />
+    <.dm_icon name="ui:edit" class="h-4 w-4" />
     <span class="sr-only">Edit</span>
   </.dm_btn>
 </.dm_tooltip>
