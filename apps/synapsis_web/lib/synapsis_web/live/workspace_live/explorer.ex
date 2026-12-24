@@ -438,9 +438,7 @@ defmodule SynapsisWeb.WorkspaceLive.Explorer do
   defp kind_icon(kind) when is_atom(kind), do: kind_icon(Atom.to_string(kind))
   defp kind_icon("document"), do: "ui:file-text"
   defp kind_icon("attachment"), do: "ui:attachment"
-  # TODO(upstream): duskmoon-dev/duskmoon-web#18
-  # WORKAROUND(upstream): duskmoon-dev/duskmoon-web#18 Use ui:swap-horizontal when published.
-  defp kind_icon("handoff"), do: "ui:workflow"
+  defp kind_icon("handoff"), do: "ui:swap-horizontal"
   defp kind_icon("session_scratch"), do: "ui:edit"
   defp kind_icon("skill"), do: "ui:bolt"
   defp kind_icon("memory"), do: "ui:brain"

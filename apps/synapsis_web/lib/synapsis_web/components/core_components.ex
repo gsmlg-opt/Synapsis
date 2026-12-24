@@ -786,9 +786,7 @@ defmodule SynapsisWeb.CoreComponents do
     ~H"""
     <.dm_card variant="bordered" class={["border-warning/50", @class]}>
       <div class="flex items-start gap-3">
-        <%!-- TODO(upstream): duskmoon-dev/duskmoon-web#18
-        WORKAROUND(upstream): duskmoon-dev/duskmoon-web#18 Use ui:shield-alert when published. --%>
-        <.dm_icon name="ui:shield" class="w-5 h-5 text-warning shrink-0 mt-0.5" />
+        <.dm_icon name="ui:shield-alert" class="w-5 h-5 text-warning shrink-0 mt-0.5" />
         <div class="flex-1 min-w-0">
           <div class="flex items-center gap-2 mb-1">
             <span class="font-medium text-sm">{@tool}</span>

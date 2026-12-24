@@ -13,7 +13,7 @@ import copyIcon from '@duskmoon-dev/icons/ui/copy'
 import editIcon from '@duskmoon-dev/icons/ui/edit'
 import branchIcon from '@duskmoon-dev/icons/ui/git-branch'
 import refreshIcon from '@duskmoon-dev/icons/ui/refresh'
-import shieldIcon from '@duskmoon-dev/icons/ui/shield'
+import shieldAlertIcon from '@duskmoon-dev/icons/ui/shield-alert'
 import steerIcon from '@duskmoon-dev/icons/ui/steer'
 import { copyChatText } from './chat-clipboard'
 import { encodeChatImages } from './chat-image-input'
@@ -372,9 +372,7 @@ function SessionSettings({ props, onError }: { props: ChatProps; onError: (messa
   }
   return <ComposerSettings variant="menu" scopeKey={state.conversationId} revision={0}
     groups={[
-      // TODO(upstream): duskmoon-dev/duskmoon-web#18
-      // WORKAROUND(upstream): duskmoon-dev/duskmoon-web#18 Use ui:shield-alert when published.
-      { id: 'access', label: 'Access', settingIds: ['access'], appearance: 'access', icon: <DmIcon icon={shieldIcon} size={16} /> },
+      { id: 'access', label: 'Access', settingIds: ['access'], appearance: 'access', icon: <DmIcon icon={shieldAlertIcon} size={16} /> },
       { id: 'model', label: 'Session model', settingIds: ['model'], appearance: 'model' },
     ]}
     settings={[

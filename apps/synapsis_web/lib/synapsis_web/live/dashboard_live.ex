@@ -85,11 +85,9 @@ defmodule SynapsisWeb.DashboardLive do
         />
       </div>
 
-      <%!-- TODO(upstream): duskmoon-dev/duskmoon-web#18
-      WORKAROUND(upstream): duskmoon-dev/duskmoon-web#18 Use ui:agent-off when published. --%>
       <.empty_state
         :if={@agents == []}
-        icon="ui:agent"
+        icon="ui:agent-off"
         title="No enabled agents"
         description="Enable an agent to start sessions."
       >

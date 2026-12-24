@@ -55,10 +55,13 @@ defmodule SynapsisWeb.WorkspaceLive.ExplorerTest do
 
       {:ok, view, _html} = live(conn, ~p"/workspace?path=/shared/notes")
       row = "[phx-click=select][phx-value-id='#{resource.id}']"
-      assert has_element?(view, "#{row} svg[data-icon='ui:workflow']")
+      assert has_element?(view, "#{row} svg[data-icon='ui:swap-horizontal']")
 
       html = view |> element(row) |> render_click()
-      icons = html |> LazyHTML.from_fragment() |> LazyHTML.query("svg[data-icon='ui:workflow']")
+
+      icons =
+        html |> LazyHTML.from_fragment() |> LazyHTML.query("svg[data-icon='ui:swap-horizontal']")
+
       assert Enum.count(icons) == 2
     end
 

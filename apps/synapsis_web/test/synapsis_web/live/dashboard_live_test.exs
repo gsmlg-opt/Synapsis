@@ -25,6 +25,24 @@ defmodule SynapsisWeb.DashboardLiveTest do
       assert has_element?(view, ".card", "Agent sessions")
     end
 
+    test "distinguishes the empty state from the enabled agent count" do
+      html =
+        render_component(&SynapsisWeb.DashboardLive.render/1,
+          agents: [],
+          session_counts: %{},
+          total_sessions: 0
+        )
+
+      assert html =~ ~s(data-icon="ui:agent")
+
+      assert html
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("svg[data-icon='ui:agent-off'] + h3")
+             |> LazyHTML.text() == "No enabled agents"
+
+      refute html =~ "data-icon-missing"
+    end
+
     test "renders appbar navigation links", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/")
 
