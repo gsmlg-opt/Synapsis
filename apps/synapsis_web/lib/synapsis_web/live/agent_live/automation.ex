@@ -2,7 +2,7 @@ defmodule SynapsisWeb.AgentLive.Automation do
   @moduledoc false
   use SynapsisWeb, {:live_view, layout: false}
 
-  alias Synapsis.{AgentConfigs, RoutineRuns, RoutineSchedule, Sessions}
+  alias Synapsis.{AgentConfigs, RoutineAutomation, RoutineRuns, RoutineSchedule, Sessions}
   alias Synapsis.Agent.Routines
   alias Synapsis.Config.Store
 
@@ -99,24 +99,19 @@ defmodule SynapsisWeb.AgentLive.Automation do
   def handle_event(
         "set_schedule_enabled",
         %{"source" => source, "id" => id, "enabled" => enabled},
-        %{assigns: %{agent_id: agent_id, busy: false}} = socket
+        %{assigns: %{busy: false}} = socket
       )
       when enabled in ["true", "false"] do
-    enabled? = enabled == "true"
-    target = {source, id}
+    update_schedule(socket, {source, id}, {:enabled, enabled == "true"})
+  end
 
-    run_action(socket, {:enabled, enabled?}, fn ->
-      Store.with_write_lock(fn ->
-        with %{name: name} <- AgentConfigs.get(agent_id) || {:error, :agent_unavailable},
-             {:ok, routine} <- Routines.get(target),
-             true <- agent_name(routine) == name do
-          Routines.update(target, %{"enabled" => enabled?})
-        else
-          false -> {:error, :not_found}
-          {:error, _} = error -> error
-        end
-      end)
-    end)
+  def handle_event(
+        "set_schedule_context",
+        %{"id" => id, "target" => target},
+        %{assigns: %{busy: false}} = socket
+      )
+      when target in ["task", "isolated"] do
+    update_schedule(socket, {"routine", id}, {:context, target})
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
@@ -171,6 +166,36 @@ defmodule SynapsisWeb.AgentLive.Automation do
   defp finish_action(socket, message),
     do: socket |> assign(busy: false, message: message) |> refresh()
 
+  defp update_schedule(socket, target, action) do
+    agent_id = socket.assigns.agent_id
+
+    run_action(socket, action, fn ->
+      Store.with_write_lock(fn ->
+        with %{name: name} <- AgentConfigs.get(agent_id) || {:error, :agent_unavailable},
+             {:ok, routine} <- Routines.get(target),
+             true <- agent_name(routine) == name do
+          case action do
+            {:enabled, enabled?} ->
+              Routines.update(target, %{"enabled" => enabled?})
+
+            {:context, context} ->
+              if memory_switch?(routine),
+                do: Routines.update(target, %{"session_target" => context}),
+                else: {:error, :invalid_context}
+          end
+        else
+          false -> {:error, :not_found}
+          {:error, _} = error -> error
+        end
+      end)
+    end)
+  end
+
+  defp memory_switch?(routine) do
+    routine["source"] == "routine" and routine["session_target"] in ["isolated", "task"] and
+      RoutineAutomation.supports_task_context?(routine)
+  end
+
   defp load_history(socket, source, id, cursor) do
     agent_id = socket.assigns.agent_id
 
@@ -211,37 +236,59 @@ defmodule SynapsisWeb.AgentLive.Automation do
 
   defp history_for?(_, _), do: false
 
-  defp schedule_form(params),
-    do: to_form(Map.take(params, ~w(schedule prompt delivery session_id)), as: :routine)
+  defp schedule_form(params) do
+    params
+    |> Map.take(~w(schedule prompt session_target delivery session_id))
+    |> Map.put_new("session_target", "isolated")
+    |> to_form(as: :routine)
+  end
 
-  defp create_schedule(agent, attrs, %{"delivery" => "on_change"} = params) do
-    session_id = params["session_id"]
+  defp create_schedule(agent, attrs, params) do
+    target = Map.get(params, "session_target", "isolated")
+    delivery = Map.get(params, "delivery", "none")
 
-    with schedule when is_binary(schedule) <- attrs["schedule"],
-         true <- Sessions.notification_chat?(agent.name, session_id) do
+    cond do
+      target not in ["isolated", "task"] ->
+        {:error, :invalid_context}
+
+      delivery not in ["none", "on_change"] ->
+        {:error, :notification_chat}
+
+      delivery == "none" and target == "isolated" ->
+        Routines.create(Map.put(attrs, "agent_name", agent.name))
+
+      not is_binary(attrs["schedule"]) ->
+        {:error, :recurring_required}
+
+      true ->
+        attrs =
+          Map.merge(attrs, %{
+            "schedule" => %{"kind" => "cron", "expr" => attrs["schedule"], "staggerMs" => 0},
+            "session_target" => target,
+            "delivery" => %{"mode" => delivery}
+          })
+
+        create_recurring(agent, attrs, params["session_id"])
+    end
+  end
+
+  defp create_recurring(agent, %{"delivery" => %{"mode" => "none"}} = attrs, _session_id) do
+    Routines.create(
+      Map.merge(attrs, %{"agent_name" => agent.name, "automation_contract_version" => 1})
+    )
+  end
+
+  defp create_recurring(agent, attrs, session_id) do
+    if Sessions.notification_chat?(agent.name, session_id) do
       context = %{session_id: session_id, creator_agent_id: agent.id, requester_name: agent.name}
-
-      attrs =
-        Map.merge(attrs, %{
-          "schedule" => %{"kind" => "cron", "expr" => schedule, "staggerMs" => 0},
-          "session_target" => "isolated",
-          "delivery" => %{"mode" => "on_change"}
-        })
 
       case Routines.create_automation(attrs, context) do
         {:ok, %{activation: "failed"}} -> {:error, {:scheduler_reload_failed, :monitor}}
         result -> result
       end
     else
-      %{"kind" => "at"} -> {:error, :recurring_required}
-      _ -> {:error, :notification_chat}
+      {:error, :notification_chat}
     end
-  end
-
-  defp create_schedule(agent, attrs, params) do
-    if Map.get(params, "delivery", "none") == "none",
-      do: Routines.create(Map.put(attrs, "agent_name", agent.name)),
-      else: {:error, :notification_chat}
   end
 
   defp schedule_attrs(time, prompt) do
@@ -286,19 +333,27 @@ defmodule SynapsisWeb.AgentLive.Automation do
   defp success_message({:enabled, true}), do: "Automation enabled"
   defp success_message({:enabled, false}), do: "Automation disabled"
 
+  defp success_message({:context, "task"}),
+    do: "Future runs will remember the last successful result."
+
+  defp success_message({:context, "isolated"}),
+    do: "Future runs will start fresh. Run history is unchanged."
+
   defp error_message(:schedule),
     do: "Enter a UTC cron expression or a date and time with a UTC offset."
 
   defp error_message(:past_schedule), do: "Choose a future execution time."
 
   defp error_message(:recurring_required),
-    do: "Notify on change requires a recurring UTC cron schedule."
+    do: "Remembering results and notifying on change both require a recurring UTC cron schedule."
 
+  defp error_message(:invalid_context), do: "Choose a run context."
   defp error_message(:notification_chat), do: "Choose an active chat for this Agent."
   defp error_message(:invalid_prompt), do: "Enter task content of 1 to 4,000 characters."
   defp error_message(:agent_unavailable), do: "This Agent is no longer available."
   defp error_message(:not_found), do: "This automation is no longer assigned to this Agent."
   defp error_message(:disabled), do: "Enable the automation before running it."
+  defp error_message(:overlap), do: "This automation is already queued or running."
   defp error_message(:unknown_outcome), do: "The outcome is unknown. Check the latest status."
 
   defp error_message({:scheduler_reload_failed, _}),
@@ -351,6 +406,17 @@ defmodule SynapsisWeb.AgentLive.Automation do
           such as 2030-01-01T09:00:00+08:00.
         </p>
         <.dm_textarea field={@form[:prompt]} label="Task" rows={4} maxlength={4_000} required />
+        <.dm_select
+          field={@form[:session_target]}
+          label="Run context"
+          options={[{"isolated", "Start fresh each time"}, {"task", "Remember last result"}]}
+          class="min-w-0"
+          select_class="max-w-full"
+        />
+        <p :if={@form[:session_target].value == "task"} class="text-sm text-on-surface-variant">
+          Each run starts a new session with up to 4 KiB of this task’s last successful result.
+          Failed checks keep the previous result. Requires a recurring schedule.
+        </p>
         <.dm_select
           field={@form[:delivery]}
           label="Notifications"
@@ -414,6 +480,21 @@ defmodule SynapsisWeb.AgentLive.Automation do
               <p class="break-words text-sm text-on-surface-variant">
                 {schedule_label(routine["schedule"], routine["timezone"])}
               </p>
+              <.dm_switch
+                :if={memory_switch?(routine)}
+                id={"task-memory-#{routine["id"]}"}
+                name="task_memory"
+                label="Remember last successful result"
+                size="sm"
+                label_class="text-sm"
+                checked={routine["session_target"] == "task"}
+                disabled={@busy}
+                phx-click="set_schedule_context"
+                phx-value-id={routine["id"]}
+                phx-value-target={
+                  if routine["session_target"] == "task", do: "isolated", else: "task"
+                }
+              />
               <p
                 :if={routine["delivery"]["mode"] == "on_change"}
                 class="flex flex-wrap items-center gap-2 text-sm"
@@ -510,6 +591,7 @@ defmodule SynapsisWeb.AgentLive.Automation do
               run.finished_at
             )}</time>
             <span>{run.status}</span>
+            <span :if={run[:automation_context]}>{context_label(run.automation_context)}</span>
             <span :if={run[:automation_delivery]}>{delivery_label(run.automation_delivery)}</span>
             <.dm_link
               :if={is_binary(run.session_id)}
@@ -534,6 +616,11 @@ defmodule SynapsisWeb.AgentLive.Automation do
     text = run[field] || ""
     if run.truncated[field], do: text <> "…", else: text
   end
+
+  defp context_label(%{"status" => "empty"}), do: "No previous result"
+  defp context_label(%{"status" => "unavailable"}), do: "Previous result unavailable"
+  defp context_label(%{"truncated" => true}), do: "Used previous result (truncated)"
+  defp context_label(_), do: "Used previous result"
 
   defp delivery_label(%{"suppression_reason" => "baseline"}), do: "Quiet · Initial result"
 

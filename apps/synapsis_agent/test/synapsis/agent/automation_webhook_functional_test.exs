@@ -49,11 +49,11 @@ defmodule Synapsis.Agent.AutomationWebhookFunctionalTest do
     }
   end
 
-  test "revision three accepts webhook and on_change while remove remains revision one", ctx do
+  test "revision four accepts webhook and on_change while remove remains revision one", ctx do
     assert {:ok, [create]} = AutomationConfiguration.descriptors(ctx.context)
     assert {:ok, [update, remove]} = AutomationMutation.descriptors(ctx.context)
-    assert create.tool_revision == 3
-    assert update.tool_revision == 3
+    assert create.tool_revision == 4
+    assert update.tool_revision == 4
     assert remove.tool_revision == 1
     assert remove.tool_name == @remove
 
@@ -253,6 +253,18 @@ defmodule Synapsis.Agent.AutomationWebhookFunctionalTest do
       assert metadata["automation_ref"] == base["automation_ref"]
       assert metadata["native_selection"] == base["native_selection"]
       assert metadata["custom_label"] == "ordinary custom value"
+
+      task =
+        Map.merge(config, %{
+          "session_target" => "task",
+          "task_memory_id" => Ecto.UUID.generate(),
+          "metadata" => %{"task_memory_id" => "untrusted", "automation_context" => "old result"}
+        })
+
+      captured = Execution.metadata(task, base)
+      assert captured["task_memory_id"] == task["task_memory_id"]
+      refute Map.has_key?(captured, "automation_context")
+      assert captured["automation_job"] == Map.put(expected, "session_target", "task")
     end
   end
 

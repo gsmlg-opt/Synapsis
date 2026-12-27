@@ -12,6 +12,7 @@ defmodule Synapsis.AgentRun.Store do
   @events "coord/agent_run_events/"
   @event_ids "coord/agent_run_event_ids/"
   @idempotency "coord/agent_run_idempotency/"
+  @task_results "coord/automation_task_results/"
   @timeout 5_000
 
   def fetch(id) do
@@ -20,10 +21,40 @@ defmodule Synapsis.AgentRun.Store do
 
   @doc "Read one run within the caller's absolute monotonic deadline."
   def fetch_until(id, deadline) do
+    case read_until(@runs <> id, deadline) do
+      {:ok, raw} when is_map(raw) -> {:ok, AgentRun.from_store(raw)}
+      {:ok, _} -> {:error, :invalid_projection}
+      result -> result
+    end
+  end
+
+  @doc "Read the last committed successful result for this task and executing Agent."
+  def task_result(run, deadline) do
+    with {:ok, key} <- task_key(run),
+         {:ok, id} <- read_until(key, deadline) do
+      task_result_for(key, id, run.id, deadline)
+    end
+  end
+
+  # A missing pointer is a first run. A pointer whose run cannot be verified
+  # is an unavailable observation, even when the projection has disappeared.
+  defp task_result_for(key, id, current_id, deadline) do
+    with true <- is_binary(id) and id != current_id and Ecto.UUID.cast(id) == {:ok, id},
+         {:ok, %{id: ^id} = previous} <- fetch_until(id, deadline),
+         {:ok, ^key} <- task_key(previous),
+         true <- successful_result?(previous) do
+      {:ok, previous}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_task_result}
+    end
+  end
+
+  defp read_until(key, deadline) do
     with {:ok, timeout} <- read_budget(deadline),
-         {:ok, value} <- adapter().get(@runs <> id, timeout: timeout),
+         {:ok, value} <- adapter().get(key, timeout: timeout),
          {:ok, _} <- read_budget(deadline) do
-      {:ok, value |> Concord.Compression.decompress() |> AgentRun.from_store()}
+      {:ok, Concord.Compression.decompress(value)}
     else
       {:error, :not_found} -> :not_found
       result -> result
@@ -146,7 +177,8 @@ defmodule Synapsis.AgentRun.Store do
         compare: [{:value, @runs <> expected.id, :==, raw} | compares] ++ checks,
         success:
           [{:put, @runs <> expected.id, AgentRun.to_store_map(projection), %{}} | puts] ++
-            Synapsis.AgentRun.History.operations(expected, projection) ++ updates,
+            Synapsis.AgentRun.History.operations(expected, projection) ++
+            task_result_operations(expected, projection) ++ updates,
         failure: []
       }
 
@@ -172,6 +204,66 @@ defmodule Synapsis.AgentRun.Store do
       {:error, _} = error -> reconcile(body, error)
     end
   end
+
+  # Only the transition into completed advances the pointer. A later receipt
+  # or reconciliation of an older run must not rewind the task.
+  defp task_result_operations(previous, %{status: "completed"} = run)
+       when previous.status != "completed" do
+    with {:ok, key} <- task_key(run), true <- successful_result?(run) do
+      [{:put, key, run.id, %{}}]
+    else
+      _ -> []
+    end
+  end
+
+  defp task_result_operations(_, _), do: []
+
+  defp successful_result?(%{
+         status: "completed",
+         finished_at: %DateTime{},
+         summary: text,
+         metadata: metadata
+       })
+       when is_binary(text) do
+    completion = metadata["automation_completion_status"]
+
+    confirmed? =
+      completion == "succeeded" or
+        (is_nil(completion) and not match?(%{"mode" => "webhook"}, metadata["delivery"]))
+
+    confirmed? and String.valid?(text) and String.trim_leading(text) != ""
+  end
+
+  defp successful_result?(_), do: false
+
+  defp task_key(
+         %{
+           kind: kind,
+           routine_id: id,
+           capability_snapshot: %{"agent_id" => agent},
+           metadata: %{
+             "automation_contract_version" => 1,
+             "session_target" => "task",
+             "task_memory_id" => memory,
+             "automation_ref" => %{"source" => source, "id" => id}
+           }
+         } = run
+       )
+       when kind in ["schedule", "heartbeat"] and source in ["routine", "heartbeat"] do
+    if Enum.all?([id, agent, memory], &(is_binary(&1) and Ecto.UUID.cast(&1) == {:ok, &1})) do
+      scope =
+        {source, id, memory, kind, agent, run.assistant_name, run.metadata["automation_origin"],
+         run.prompt}
+
+      {:ok,
+       @task_results <>
+         Base.encode16(:crypto.hash(:sha256, :erlang.term_to_binary(scope, [:deterministic])))}
+    else
+      {:error, :invalid_task_context}
+    end
+  end
+
+  defp task_key(_), do: {:error, :invalid_task_context}
 
   # Before this boundary became atomic, a crash could leave a future event
   # without advancing the projection. A fresh event ID must not bypass that

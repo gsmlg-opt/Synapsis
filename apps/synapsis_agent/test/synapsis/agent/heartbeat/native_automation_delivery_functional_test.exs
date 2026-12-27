@@ -99,6 +99,105 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
     assert length(requests(fixture, "automation-model")) == 14
   end
 
+  test "task context uses only the last successful check, including quiet runs across reloads",
+       ctx do
+    fixture = fixture(ctx.tmp_dir, monitor: true)
+    source = source(fixture)
+    seed_source(source)
+    config = config(fixture, source, "task", "on_change")
+    other = config(fixture, source, "task", "on_change")
+    healthy = fn text -> %{"status" => "ok", "key" => "service", "summary" => text} end
+
+    {first, initial} = task_check(config, healthy.("Latency 8 ms"))
+    assert first.metadata["automation_context"] == %{"source" => "task", "status" => "empty"}
+    assert initial == Synapsis.Agent.Automation.Monitor.prompt(first, first.prompt)
+    assert delivery(first)["suppression_reason"] == "baseline"
+
+    {quiet, prompt} = task_check(config, healthy.("Latency 13 ms"))
+    assert quiet.session_id != first.session_id
+    assert quiet.metadata["automation_context"]["previous_run_id"] == first.id
+    assert prompt =~ "Latency 8 ms"
+    assert prompt =~ ~s("condition":"ok")
+    assert prompt =~ DateTime.to_iso8601(first.finished_at)
+    assert delivery(quiet)["suppression_reason"] == "unchanged"
+    assert assistant_texts(source.id) == ["Source reply"]
+
+    {unrelated, other_prompt} = task_check(other, healthy.("Different task"))
+    assert other_prompt == initial
+    assert delivery(unrelated)["suppression_reason"] == "baseline"
+    assert :ok = ConfigStore.reload(:routine)
+    assert :ok = LocalScheduler.reload()
+
+    {failed, before_failure} = task_check(config, %{"summary" => "Invalid reply"}, "failed")
+    assert delivery(failed)["notification_reason"] == "failed"
+    {recovered, after_failure} = task_check(config, healthy.("Latency 10 ms"))
+    assert delivery(recovered)["notification_reason"] == "recovered"
+    assert before_failure == after_failure
+    assert after_failure =~ "Latency 13 ms"
+    assert recovered.metadata["automation_context"]["previous_run_id"] == quiet.id
+
+    for omitted <- [
+          "Source seed",
+          "Source reply",
+          "Latency 8 ms",
+          "Invalid reply",
+          "Different task"
+        ] do
+      refute after_failure =~ omitted
+    end
+
+    assert length(assistant_texts(source.id)) == 3
+    assert {:ok, edited} = Routines.update({"routine", config["id"]}, %{"prompt" => "New check"})
+    {changed, new_prompt} = task_check(edited, healthy.("New observation"))
+    assert new_prompt == Synapsis.Agent.Automation.Monitor.prompt(changed, "New check")
+    assert changed.metadata["automation_context"]["status"] == "empty"
+    assert delivery(changed)["suppression_reason"] == "baseline"
+  end
+
+  test "history-only task context preserves final answer bytes and omits prior tool calls", ctx do
+    fixture = fixture(ctx.tmp_dir)
+    source = source(fixture)
+    config = config(fixture, source, "task", "none", %{"automation_origin" => nil})
+    id = config["id"]
+    assert {:ok, run} = Routines.trigger({"routine", id})
+    assert_receive {:automation_wire, false, request, _handler}, 5_000
+    assert user_texts(request) == [config["prompt"]]
+    first = completed(run, fixture)
+    assert delivery(first)["status"] == "suppressed"
+
+    assert {:ok, next} = Routines.trigger({"routine", id})
+    assert_receive {:automation_wire, false, request, _handler}, 5_000
+    assert [prompt] = user_texts(request)
+    assert String.ends_with?(prompt, "\n\n" <> config["prompt"])
+    assert prompt =~ Formata.JSON.encode!(@result)
+    refute prompt =~ "automation-delivery-effect.txt"
+    assert next.prompt == first.prompt
+    second = completed(next, fixture)
+    assert second.session_id != first.session_id
+    assert delivery(second)["status"] == "suppressed"
+    assert File.read!(Path.join(ctx.tmp_dir, "automation-delivery-effect.txt")) == "effecteffect"
+    assert assistant_texts(source.id) == []
+  end
+
+  test "a large successful observation is bounded at a UTF-8 boundary in the next request", ctx do
+    fixture = fixture(ctx.tmp_dir, monitor: true)
+    config = config(fixture, source(fixture), "task", "on_change")
+    prefix = String.duplicate("界", 1365)
+    summary = prefix <> "🙂tail"
+    {first, _} = task_check(config, %{"status" => "ok", "key" => "service", "summary" => summary})
+    assert first.summary == summary
+    assert delivery(first)["suppression_reason"] == "baseline"
+
+    {second, prompt} =
+      task_check(config, %{"status" => "ok", "key" => "service", "summary" => "Next"})
+
+    assert String.valid?(prompt)
+    assert prompt =~ Formata.JSON.encode!(prefix)
+    refute prompt =~ "tail"
+    assert second.metadata["automation_context"]["truncated"] == true
+    assert delivery(second)["suppression_reason"] == "unchanged"
+  end
+
   test "invalid answers fail the check and only a confirmed healthy answer reports recovery",
        ctx do
     fixture = fixture(ctx.tmp_dir, monitor: true)
@@ -438,6 +537,16 @@ defmodule Synapsis.Agent.Heartbeat.NativeAutomationDeliveryFunctionalTest do
     assert is_binary(settled["message_id"])
     assert settled["message_id"] == deferred["message_id"]
     assert {:ok, ^completed} = Runs.fetch(completed.id)
+  end
+
+  defp task_check(config, result, status \\ "completed") do
+    assert {:ok, submitted} = Routines.trigger({"routine", config["id"]})
+    assert_receive {:monitor_request, request, handler}, 5_000
+    send(handler, {:result, result})
+    assert [prompt] = user_texts(request)
+    assert {:ok, run} = wait_for_run(submitted.id, status)
+    assert run.prompt == config["prompt"]
+    {run, prompt}
   end
 
   defp history_delivery(fixture, config, run) do

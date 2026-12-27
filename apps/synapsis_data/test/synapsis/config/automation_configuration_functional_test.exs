@@ -84,6 +84,68 @@ defmodule Synapsis.Config.AutomationConfigurationFunctionalTest do
     end
   end
 
+  test "task context survives reloads and cadence changes but resets for a different task" do
+    input =
+      attrs(%{"session_target" => "task", "delivery" => %{"mode" => "none"}})
+      |> Map.delete("automation_origin")
+
+    assert {:ok, saved} = Store.put(:routine, input)
+    id = saved["id"]
+    memory = saved["task_memory_id"]
+    assert {:ok, ^memory} = Ecto.UUID.cast(memory)
+    refute Map.has_key?(saved, "automation_origin")
+    assert_cold_reload(saved)
+
+    for patch <- [
+          %{"enabled" => false},
+          %{"name" => "Another display name", "enabled" => true},
+          %{"schedule" => %{"kind" => "every", "everyMs" => 60_000}}
+        ] do
+      assert {:ok, updated} = Store.merge_existing(:routine, id, patch)
+      assert updated["task_memory_id"] == memory
+      assert_cold_reload(updated)
+    end
+
+    for patch <- [
+          %{"prompt" => "A new task"},
+          %{"prompt" => saved["prompt"]},
+          %{"agent_name" => "another"}
+        ] do
+      assert {:ok, previous} = Store.get(:routine, id)
+      assert {:ok, updated} = Store.merge_existing(:routine, id, patch)
+      refute updated["task_memory_id"] in [nil, memory, previous["task_memory_id"]]
+      assert_cold_reload(updated)
+    end
+
+    assert {:ok, before} = Store.get(:routine, id)
+    assert {:ok, fresh} = Store.merge_existing(:routine, id, %{"session_target" => "isolated"})
+    refute Map.has_key?(fresh, "task_memory_id")
+    assert {:ok, reset} = Store.merge_existing(:routine, id, %{"session_target" => "task"})
+    refute reset["task_memory_id"] in [nil, before["task_memory_id"]]
+    assert_cold_reload(reset)
+  end
+
+  test "task context requires a versioned recurring automation on create and edit" do
+    task = attrs(%{"session_target" => "task"})
+    once = %{"kind" => "at", "at" => "2035-01-01T01:00:00Z"}
+
+    for invalid <- [
+          Map.put(task, "schedule", once),
+          Map.put(task, "kind", "dream"),
+          Map.delete(task, "automation_contract_version")
+        ] do
+      assert {:error, {:invalid_routine, :session_target}} = Store.put(:routine, invalid)
+    end
+
+    assert {:ok, saved} = Store.put(:routine, task)
+
+    assert {:error, {:invalid_routine, :session_target}} =
+             Store.merge_existing(:routine, saved["id"], %{"schedule" => once})
+
+    assert {:ok, ^saved} = Store.get(:routine, saved["id"])
+    assert_cold_reload(saved)
+  end
+
   test "on_change requires a recurring schedule and a durable chat binding on create and edit" do
     monitor = attrs(%{"delivery" => %{"mode" => "on_change"}})
     once = %{"kind" => "at", "at" => "2035-01-01T01:00:00Z"}

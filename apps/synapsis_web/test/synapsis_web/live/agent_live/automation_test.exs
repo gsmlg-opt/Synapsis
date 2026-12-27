@@ -3,6 +3,7 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
 
   alias Synapsis.Agent.{Daemon, Routines, Runs}
   alias Synapsis.Agent.Heartbeat.LocalScheduler
+  alias Synapsis.Agent.TestSupport.DeterministicProvider
   alias Synapsis.AgentConfigs
   alias Synapsis.Config.Store
   alias Synapsis.Session.Store, as: SessionStore
@@ -46,6 +47,7 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
       view |> element("button", "Add schedule") |> render_click()
       assert has_element?(view, "#agent-schedule-form input[name='routine[schedule]']")
       assert has_element?(view, "#agent-schedule-form textarea[name='routine[prompt]']")
+      assert has_element?(view, "#routine_session_target option[value='isolated'][selected]")
       refute has_element?(view, "#agent-schedule-form [name='routine[agent_name]']")
       refute has_element?(view, "#agent-schedule-form [name='routine[name]']")
 
@@ -62,8 +64,159 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
       assert routine["enabled"]
       assert routine["tool_profile"] == "native_agent"
       assert routine["schedule"] == expected
+      refute Map.has_key?(routine, "task_memory_id")
       assert has_element?(view, row(routine), prompt)
+      refute has_element?(view, "#{row(routine)} [role='switch']")
     end
+  end
+
+  test "remembering a result requires a recurring task and works with or without notifications",
+       %{conn: conn} do
+    agent = create_agent()
+    view = open_automation(conn, agent)
+
+    for mode <- ["none", "on_change"] do
+      view |> element("button", "Add schedule") |> render_click()
+
+      params = %{
+        "schedule" => "2035-01-01T01:00:00Z",
+        "prompt" => "Compare daily latency #{mode}",
+        "delivery" => mode,
+        "session_target" => "task"
+      }
+
+      id = if mode == "on_change", do: chat(agent, "Alerts")
+      view |> form("#agent-schedule-form", %{"routine" => params}) |> render_change()
+      render_async(view)
+      assert has_element?(view, "#routine_session_target option[value='task'][selected]")
+      assert has_element?(view, "#agent-schedule-form", "last successful result")
+
+      params = if id, do: Map.put(params, "session_id", id), else: params
+      view |> form("#agent-schedule-form", %{"routine" => params}) |> render_submit()
+      assert render_async(view) =~ "recurring UTC cron schedule"
+      assert has_element?(view, "#routine_session_target option[value='task'][selected]")
+      refute Enum.any?(Routines.list(), &(&1["prompt"] == params["prompt"]))
+
+      params = Map.put(params, "schedule", "0 9 * * *")
+      view |> form("#agent-schedule-form", %{"routine" => params}) |> render_submit()
+      assert render_async(view) =~ "Schedule added"
+      assert routine = Enum.find(Routines.list(), &(&1["prompt"] == params["prompt"]))
+      cleanup_routine(routine["id"])
+      assert routine["agent_name"] == agent.name
+      assert routine["automation_contract_version"] == 1
+      assert routine["session_target"] == "task"
+      assert routine["delivery"] == %{"mode" => mode}
+      assert routine["automation_origin"]["session_id"] == id
+      if is_nil(id), do: refute(Map.has_key?(routine, "automation_origin"))
+      assert routine["schedule"]["expr"] == "0 9 * * *"
+      switch = "#{row(routine)} input[role='switch']"
+      assert has_element?(view, switch <> "[checked]")
+      view |> element(switch) |> render_click()
+      assert render_async(view) =~ "Future runs will start fresh"
+      refute has_element?(view, switch <> "[checked]")
+      assert {:ok, fresh} = Routines.get({"routine", routine["id"]})
+      assert fresh["session_target"] == "isolated"
+      refute Map.has_key?(fresh, "task_memory_id")
+      view |> element(switch) |> render_click()
+      assert render_async(view) =~ "Future runs will remember"
+      assert has_element?(view, switch <> "[checked]")
+      assert {:ok, reset} = Routines.get({"routine", routine["id"]})
+      assert reset["session_target"] == "task"
+      refute reset["task_memory_id"] in [nil, routine["task_memory_id"]]
+      assert reset["automation_origin"] == routine["automation_origin"]
+      assert reset["delivery"] == routine["delivery"]
+      assert reset["schedule_generation"] == routine["schedule_generation"]
+    end
+  end
+
+  test "memory changes recheck the assigned Agent and preserve existing chat context", %{
+    conn: conn
+  } do
+    agent = create_agent()
+    other = create_agent()
+    attrs = %{"automation_contract_version" => 1, "delivery" => %{"mode" => "none"}}
+    detached = store_routine(agent.name, Map.put(attrs, "session_target", "isolated"))
+    origin = %{"agent_id" => agent.id, "session_id" => chat(agent, "Source")}
+    current = store_routine(agent.name, Map.put(attrs, "automation_origin", origin))
+    view = open_automation(conn, agent)
+    assert has_element?(view, "#{row(detached)} input[role='switch']")
+    refute has_element?(view, "#{row(current)} input[role='switch']")
+
+    render_click(view, "set_schedule_context", %{"id" => current["id"], "target" => "task"})
+    assert render_async(view) =~ "Choose a run context"
+    assert {:ok, %{"session_target" => "current"}} = Routines.get({"routine", current["id"]})
+
+    assert {:ok, _} =
+             Store.merge_existing(:routine, detached["id"], %{"agent_name" => other.name})
+
+    render_click(view, "set_schedule_context", %{"id" => detached["id"], "target" => "task"})
+    assert render_async(view) =~ "no longer assigned"
+    assert {:ok, %{"session_target" => "isolated"}} = Routines.get({"routine", detached["id"]})
+  end
+
+  @tag :functional
+  test "a running check cannot overlap or repopulate memory after switching it off and on", %{
+    conn: conn
+  } do
+    agent = create_agent(%{tool_contract_version: 1, tools: []})
+    provider = DeterministicProvider.start!(install?: false)
+    on_exit(fn -> DeterministicProvider.stop(provider) end)
+    owner = self()
+
+    Gaoxy.Test.expect(
+      provider.fixture,
+      "POST",
+      "/v1/responses",
+      fn conn ->
+        {:ok, _body, conn} = Plug.Conn.read_body(conn)
+        send(owner, {:check, self()})
+
+        receive do
+          {:finish, text} ->
+            DeterministicProvider.send_sse(conn, [
+              DeterministicProvider.text_chunk(text),
+              DeterministicProvider.finish_chunk("stop")
+            ])
+        after
+          5_000 -> raise "check was not released"
+        end
+      end,
+      times: 2
+    )
+
+    routine =
+      store_routine(agent.name, %{
+        "automation_contract_version" => 1,
+        "session_target" => "task",
+        "delivery" => %{"mode" => "none"},
+        "provider" => provider.name,
+        "model" => "test-model"
+      })
+
+    target = {"routine", routine["id"]}
+    view = open_automation(conn, agent)
+    assert {:ok, first} = Routines.trigger(target)
+    assert_receive {:check, handler}, 5_000
+    assert {:error, :overlap} = Routines.trigger(target)
+    view |> element("#{row(routine)} button", "Run now") |> render_click()
+    message = render_async(view)
+
+    for context <- ["isolated", "task"] do
+      view |> element("#{row(routine)} input[role='switch']") |> render_click()
+      render_async(view)
+      assert {:ok, %{"session_target" => ^context}} = Routines.get(target)
+    end
+
+    send(handler, {:finish, "Old result"})
+    assert {:ok, first} = Synapsis.Agent.DaemonCase.wait_for_run(first.id, "completed")
+    on_exit(fn -> Synapsis.Sessions.delete(first.session_id) end)
+    assert {:ok, next} = Routines.trigger(target)
+    assert_receive {:check, handler}, 5_000
+    send(handler, {:finish, "New result"})
+    assert {:ok, next} = Synapsis.Agent.DaemonCase.wait_for_run(next.id, "completed")
+    on_exit(fn -> Synapsis.Sessions.delete(next.session_id) end)
+    assert next.metadata["automation_context"]["status"] == "empty"
+    assert message =~ "already queued or running"
   end
 
   test "invalid times retain the form without creating a schedule", %{conn: conn} do
@@ -163,6 +316,13 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
                  finished_at: DateTime.add(~U[2026-01-01 00:00:00.000000Z], n, :second),
                  metadata: %{
                    "automation_ref" => %{"source" => "routine", "id" => routine["id"]},
+                   "session_target" => "task",
+                   "automation_context" => %{
+                     "source" => "task",
+                     "status" => if(n == 1, do: "empty", else: "available"),
+                     "previous_run_id" => Ecto.UUID.generate(),
+                     "truncated" => n == 12
+                   },
                    "automation_delivery" => %{
                      "mode" => "on_change",
                      "status" => "suppressed",
@@ -190,9 +350,12 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
            )
 
     assert html =~ "Quiet · Unchanged"
+    assert html =~ "Used previous result (truncated)"
     refute html =~ "Result 1."
     view |> element("button", "Older runs") |> render_click()
-    assert render_async(view) =~ "Quiet · Initial result"
+    older = render_async(view)
+    assert older =~ "Quiet · Initial result"
+    assert older =~ "No previous result"
     refute has_element?(view, "section[aria-label='Run history'] a")
     refute has_element?(view, "button", "Older runs")
     view |> element("button", "Refresh history") |> render_click()
@@ -253,9 +416,11 @@ defmodule SynapsisWeb.AgentLive.AutomationTest do
   defp automation_child(parent, agent),
     do: find_live_child(parent, "agent-automation-#{agent.id}")
 
-  defp create_agent do
+  defp create_agent(attrs \\ %{}) do
     {:ok, agent} =
-      AgentConfigs.create(%{name: "automation-#{System.unique_integer([:positive])}"})
+      AgentConfigs.create(
+        Map.put(attrs, :name, "automation-#{System.unique_integer([:positive])}")
+      )
 
     on_exit(fn -> AgentConfigs.delete(agent) end)
     agent

@@ -1184,7 +1184,7 @@ defmodule Synapsis.Agent.Daemon.Execution do
            :ok <- announce_running(outer, daemon, running, event_errors),
            prompt = if(prepared, do: elem(prepared, 0), else: execution_prompt(deps, run)),
            :ok <- deps.sessions.send_message(session.id, prompt) do
-        final_only? = AutomationExecution.webhook?(running) or Monitor.enabled?(running)
+        final_only? = AutomationExecution.final_response_only?(running)
         {await_session(deps.sessions, session.id, [], final_only?), running, event_errors}
       else
         {:error, reason} -> {{:error, reason}, fetch_current(deps.runs, run), []}

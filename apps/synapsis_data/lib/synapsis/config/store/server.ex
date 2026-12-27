@@ -671,11 +671,14 @@ defmodule Synapsis.Config.Store.Server do
         is_binary(value(entry, :schedule_fingerprint)) or
           (current && is_binary(current["schedule_fingerprint"]))
 
+      task_memory? =
+        value(entry, :session_target) == "task" or is_binary(value(entry, :task_memory_id))
+
       result =
-        if typed? or attributed? do
+        if typed? or task_memory? or attributed? do
           prepare_entry(:routine, entry, current)
         else
-          with :ok <- Synapsis.RoutineAutomation.validate_delivery(stringify_keys(entry)),
+          with :ok <- Synapsis.RoutineAutomation.validate(stringify_keys(entry)),
                do: {:ok, entry}
         end
 
@@ -935,7 +938,7 @@ defmodule Synapsis.Config.Store.Server do
     current = if current, do: stringify_keys(current)
     attrs = Synapsis.RoutineAutomation.prepare(attrs, current)
 
-    with :ok <- Synapsis.RoutineAutomation.validate_delivery(attrs) do
+    with :ok <- Synapsis.RoutineAutomation.validate(attrs) do
       prepare_routine_schedule(attrs, current)
     end
   end

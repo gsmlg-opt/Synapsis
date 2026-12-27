@@ -239,6 +239,20 @@ defmodule Synapsis.RoutineRuns do
 
   defp project_delivery(_delivery), do: {nil, false}
 
+  defp task_context(%{"source" => "task", "status" => status})
+       when status in ["empty", "unavailable"],
+       do: %{automation_context: %{"source" => "task", "status" => status}}
+
+  defp task_context(
+         %{"source" => "task", "status" => "available", "previous_run_id" => id} = context
+       ) do
+    if uuid?(id) and is_boolean(context["truncated"]),
+      do: %{automation_context: Map.take(context, ~w(source status previous_run_id truncated))},
+      else: %{}
+  end
+
+  defp task_context(_), do: %{}
+
   defp project(run) do
     {fields, truncated} =
       Enum.reduce(@strings, {%{}, %{}}, fn {key, limit}, {fields, flags} ->
@@ -249,8 +263,11 @@ defmodule Synapsis.RoutineRuns do
     {completion, completion_truncated} = completion_projection(run)
     truncated = Map.merge(truncated, completion_truncated)
 
+    context = if run.metadata["session_target"] == "task", do: run.metadata["automation_context"]
+
     fields
     |> Map.merge(completion)
+    |> Map.merge(task_context(context))
     |> Map.merge(%{
       attempt: run.attempt,
       automation_ref: automation_ref(run),

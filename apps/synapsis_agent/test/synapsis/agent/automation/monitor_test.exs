@@ -58,6 +58,20 @@ defmodule Synapsis.Agent.Automation.MonitorTest do
              complete(%{attrs | assistant_name: "other"}, "old")
   end
 
+  test "switching task memory does not repeat an alert or lose its recovery", %{attrs: attrs} do
+    fresh = put_in(attrs.metadata["session_target"], "isolated")
+    remembered = put_in(attrs.metadata["session_target"], "task")
+
+    assert %{"notification_reason" => "alert"} =
+             complete(fresh, observation("alert", "down", "Offline"))
+
+    assert %{"suppression_reason" => "unchanged"} =
+             complete(remembered, observation("alert", "down", "Still offline"))
+
+    assert %{"notification_reason" => "recovered"} =
+             complete(fresh, observation("ok", "up", "Ready"))
+  end
+
   test "text answers ignore whitespace only and malformed observations cannot signal recovery", %{
     attrs: attrs
   } do

@@ -33,7 +33,7 @@ defmodule Synapsis.Agent.Tools.AutomationMutation do
 
   def names, do: @names
   def revision, do: @revision
-  def revision(@update), do: 3
+  def revision(@update), do: 4
   def revision(@remove), do: @revision
   def revision(_name), do: nil
   def permission_level(name) when name in @names, do: :write
@@ -117,7 +117,7 @@ defmodule Synapsis.Agent.Tools.AutomationMutation do
 
   defp description(@update),
     do:
-      "Patch a source-qualified automation created by this configured Agent; another session of the same Agent may update it while its original source conversation stays fixed. Ownerless legacy jobs follow their existing execution route. Omitted fields retain values. Common fields are name, prompt, schedule, timezone, enabled, agent_name, runtime and overlap. Routine configurations accept cron/at/every objects or cron strings; legacy heartbeat schedules remain cron strings. Version-one routines additionally support current or isolated context, local announce, on_change for recurring checks, none or primary webhook, nullable provider/model overrides, and deleteAfterRun. Webhook awaits JSON delivery before the Run becomes terminal. delivery.to-only edits retain mode; mode-only edits retain the stored target; null to clears it when the effective mode permits. Disabling an enabled job commits the patch then requests cancellation of captured work. Repeating an already disabled state preserves later explicit force work. Returns persistence, scheduler activation and cancellation-request observations; cleanup may remain pending. Does not create, run, remove or wake jobs."
+      "Patch a source-qualified automation created by this configured Agent; another session of the same Agent may update it while its original source conversation stays fixed. Ownerless legacy jobs follow their existing execution route. Omitted fields retain values. Common fields are name, prompt, schedule, timezone, enabled, agent_name, runtime and overlap. Routine configurations accept cron/at/every objects or cron strings; legacy heartbeat schedules remain cron strings. Version-one routines additionally support current, isolated or recurring task context, local announce, on_change for recurring checks, none or primary webhook, nullable provider/model overrides, and deleteAfterRun. Webhook awaits JSON delivery before the Run becomes terminal. delivery.to-only edits retain mode; mode-only edits retain the stored target; null to clears it when the effective mode permits. Disabling an enabled job commits the patch then requests cancellation of captured work. Repeating an already disabled state preserves later explicit force work. Returns persistence, scheduler activation and cancellation-request observations; cleanup may remain pending. Does not create, run, remove or wake jobs."
 
   defp description(@remove),
     do:
@@ -162,7 +162,12 @@ defmodule Synapsis.Agent.Tools.AutomationMutation do
         "agent_name" => %{"type" => "string"},
         "max_runtime_ms" => %{"type" => "integer", "minimum" => 1},
         "no_overlap" => %{"type" => "boolean"},
-        "session_target" => %{"type" => "string", "enum" => ~w(current isolated)},
+        "session_target" => %{
+          "type" => "string",
+          "enum" => ~w(current isolated task),
+          "description" =>
+            "For cron and every schedules, task includes up to 4 KiB of this task's last successful result without the source conversation. Changing the prompt, execution Agent or context starts fresh."
+        },
         "delivery" => %{
           "type" => "object",
           "properties" => %{

@@ -69,7 +69,11 @@ defmodule Synapsis.Agent.Automation.Monitor do
          true <- id == run.routine_id,
          %{"session_id" => session, "agent_id" => agent} <- run.metadata["automation_origin"],
          true <- Enum.all?([run.id, id, session, agent], &uuid?/1) do
-      scope = digest({agent, run.assistant_name, run.prompt, run.metadata["session_target"]})
+      # Both modes run detached from the source chat. Switching task memory
+      # on or off must keep the existing notification baseline and recovery.
+      target = run.metadata["session_target"]
+      context = if target == "task", do: "isolated", else: target
+      scope = digest({agent, run.assistant_name, run.prompt, context})
       current = observation(run) |> Map.merge(%{"scope" => scope, "run_id" => run.id})
 
       {session, source, id,

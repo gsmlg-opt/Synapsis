@@ -93,7 +93,7 @@ defmodule Synapsis.Agent.Tools.AutomationMutationFunctionalTest do
 
     on_exit(fn -> SessionStore.delete_session(ctx.context.session_id) end)
 
-    for {descriptor, revision} <- [{update, 3}, {remove, 1}] do
+    for {descriptor, revision} <- [{update, 4}, {remove, 1}] do
       assert descriptor.tool_revision == revision
       assert descriptor.backend == AutomationMutation
       assert descriptor.backend_context == ctx.context
@@ -138,6 +138,7 @@ defmodule Synapsis.Agent.Tools.AutomationMutationFunctionalTest do
     assert Enum.sort(remove.schema["required"]) == ~w(id source)
 
     for patch <- [
+          %{"session_target" => "task"},
           %{"delivery" => %{"mode" => "on_change"}},
           %{
             "schedule" => %{

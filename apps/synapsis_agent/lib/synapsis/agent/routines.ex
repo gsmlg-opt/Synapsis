@@ -435,7 +435,7 @@ defmodule Synapsis.Agent.Routines do
   defp automation_patch_value?(:heartbeat, {"schedule", value}), do: is_binary(value)
 
   defp automation_patch_value?(_type, {"session_target", value}),
-    do: value in ["current", "isolated"]
+    do: value in ["current", "isolated", "task"]
 
   defp automation_patch_value?(_type, {key, value}) when key in ~w(provider model),
     do: is_nil(value) or is_binary(value)

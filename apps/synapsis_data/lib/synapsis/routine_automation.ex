@@ -20,9 +20,41 @@ defmodule Synapsis.RoutineAutomation do
       |> merge_delivery(current)
       |> clear_optional_fields(@optional_overrides)
       |> maybe_create_defaults(current)
+      |> prepare_task_memory(current)
     else
       original
     end
+  end
+
+  # Keep memory across pauses and schedule edits. A late completion from a
+  # previous definition must never become the new task's first observation.
+  defp prepare_task_memory(%{"session_target" => "task"} = attrs, current) do
+    identity = ~w(session_target kind prompt agent_name)
+
+    previous =
+      cond do
+        is_nil(current) -> attrs["task_memory_id"]
+        Map.take(attrs, identity) == Map.take(current, identity) -> current["task_memory_id"]
+        true -> nil
+      end
+
+    id = if uuid?(previous), do: previous, else: Ecto.UUID.generate()
+    Map.put(attrs, "task_memory_id", id)
+  end
+
+  defp prepare_task_memory(attrs, _current), do: Map.delete(attrs, "task_memory_id")
+
+  @doc "Validate effective context and delivery after merging, including cold loads."
+  def validate(attrs) do
+    if attrs["session_target"] == "task" and not supports_task_context?(attrs) do
+      {:error, {:invalid_routine, :session_target}}
+    else
+      validate_delivery(attrs)
+    end
+  end
+
+  def supports_task_context?(attrs) do
+    attrs["automation_contract_version"] === 1 and recurring?(attrs) and uuid?(attrs["id"])
   end
 
   @doc "Validate the effective delivery after presence-aware merge, including cold loads."
@@ -38,19 +70,22 @@ defmodule Synapsis.RoutineAutomation do
 
   def validate_delivery(_attrs), do: :ok
 
-  defp validate_monitor(%{
-         "automation_origin" => %{"session_id" => session, "agent_id" => agent},
-         "schedule" => schedule,
-         "kind" => kind
-       })
-       when kind in ["schedule", "heartbeat"] do
-    recurring? =
-      is_binary(schedule) or match?(%{"kind" => k} when k in ["cron", "every"], schedule)
+  defp recurring?(%{"schedule" => schedule, "kind" => kind})
+       when kind in ["schedule", "heartbeat"],
+       do: is_binary(schedule) or match?(%{"kind" => k} when k in ["cron", "every"], schedule)
 
-    if recurring? and
-         Enum.all?([agent, session], &(is_binary(&1) and Ecto.UUID.cast(&1) == {:ok, &1})),
-       do: :ok,
-       else: {:error, {:invalid_routine, :delivery}}
+  defp recurring?(_), do: false
+
+  defp uuid?(id), do: is_binary(id) and Ecto.UUID.cast(id) == {:ok, id}
+
+  defp validate_monitor(
+         %{
+           "automation_origin" => %{"session_id" => session, "agent_id" => agent}
+         } = attrs
+       ) do
+    if recurring?(attrs) and uuid?(agent) and uuid?(session),
+      do: :ok,
+      else: {:error, {:invalid_routine, :delivery}}
   end
 
   defp validate_monitor(_), do: {:error, {:invalid_routine, :delivery}}

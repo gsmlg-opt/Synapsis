@@ -81,6 +81,36 @@ defmodule Synapsis.Session.NativeAutomationMutationFunctionalTest do
     end
   end
 
+  test "native create and update switch task context without exposing its internal identity",
+       %{tmp_dir: root} do
+    f = fixture(root, %{"enabled" => false, "session_target" => "task"})
+    original = source(f)
+    {created, _} = invoke(original, f, "Remember this check", @create, create_args(f))
+    assert created["session_target"] == "task"
+    refute Map.has_key?(created, "task_memory_id")
+    assert {:ok, initial} = ConfigStore.get(:routine, created["id"])
+    assert is_binary(initial["task_memory_id"])
+    enable_mutation_tools(f)
+
+    for target <- ["isolated", "task"] do
+      {updated, _} =
+        invoke(source(f), f, "Change context", @update, %{
+          "source" => "routine",
+          "id" => created["id"],
+          "patch" => %{"session_target" => target}
+        })
+
+      assert updated["session_target"] == target
+      refute Map.has_key?(updated, "task_memory_id")
+      assert :ok = ConfigStore.reload(:routine)
+      assert {:ok, saved} = ConfigStore.get(:routine, created["id"])
+      assert saved["session_target"] == target
+      assert saved["automation_origin"]["session_id"] == original.id
+      assert is_binary(saved["task_memory_id"]) == (target == "task")
+      assert saved["task_memory_id"] != initial["task_memory_id"]
+    end
+  end
+
   test "a later same-Agent session updates a native creation and its real timer announces to the original source",
        %{tmp_dir: root} do
     f = fixture(root, %{"enabled" => false})

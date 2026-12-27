@@ -11,6 +11,7 @@ defmodule Synapsis.Agent.RunsAtomicTest do
     def get(key, opts) do
       case Process.get(:store_fault) do
         :read -> {:error, :read_unavailable}
+        {:replace_read, ^key, reply} -> reply
         _ -> Concord.Turso.get(key, opts)
       end
     end
@@ -125,6 +126,96 @@ defmodule Synapsis.Agent.RunsAtomicTest do
     assert RunEvents.list_for_run(run.id) == events
     assert RunEvents.get_by_event_id(id) == nil
     assert Synapsis.AgentEvents.list(work_id: run.id) == observations
+  end
+
+  test "task memory advances with the committed result, never on a failed write or replay" do
+    attrs = task_attrs()
+    assert {:ok, first} = Runs.create(attrs)
+    assert {:ok, second} = Runs.create(attrs)
+    assert {:ok, next} = Runs.create(attrs)
+    event = %{event_id: Ecto.UUID.generate()}
+    assert {:ok, baseline} = Runs.mark_completed(first, "first", event)
+    Process.put(:store_fault, :before_commit)
+    assert {:error, :write_unavailable} = Runs.mark_completed(second, "incomplete")
+    assert {:ok, ^baseline} = task_result(next)
+    Process.put(:store_fault, :lost_reply)
+    assert {:ok, latest} = Runs.mark_completed(second, "committed")
+    assert {:ok, ^baseline} = Runs.mark_completed(first, "first", event)
+    assert {:ok, ^latest} = task_result(next)
+
+    assert {:error, :timeout} =
+             AgentRun.Store.task_result(next, System.monotonic_time(:millisecond))
+
+    Process.put(:store_fault, :read)
+    assert {:error, :read_unavailable} = task_result(next)
+
+    assert {prompt, metadata} =
+             Synapsis.Agent.Automation.Execution.prepare(next, nil, next.prompt)
+
+    assert prompt == next.prompt
+    assert metadata["automation_context"] == %{"source" => "task", "status" => "unavailable"}
+  end
+
+  test "a missing, corrupt or mismatched previous run never supplies task context" do
+    attrs = task_attrs()
+    assert {:ok, first} = Runs.create(attrs)
+    assert {:ok, previous} = Runs.mark_completed(first, "Original observation")
+    assert {:ok, next} = Runs.create(attrs)
+    foreign = put_in(previous.capability_snapshot["agent_id"], Ecto.UUID.generate())
+
+    for reply <- [
+          {:error, :not_found},
+          {:ok, "invalid projection"},
+          {:ok, %{previous | metadata: "invalid metadata"}},
+          {:ok, foreign}
+        ] do
+      Process.put(:store_fault, {:replace_read, "coord/agent_runs/" <> previous.id, reply})
+
+      assert {prompt, metadata} =
+               Synapsis.Agent.Automation.Execution.prepare(next, nil, next.prompt)
+
+      assert prompt == next.prompt
+      assert metadata["automation_context"] == %{"source" => "task", "status" => "unavailable"}
+    end
+  end
+
+  test "unsuccessful, interrupted and empty results keep the last useful observation" do
+    attrs = task_attrs()
+    assert {:ok, first} = Runs.create(attrs)
+    assert {:ok, baseline} = Runs.mark_completed(first, "good")
+    assert {:ok, next} = Runs.create(attrs)
+
+    for finish <- [
+          &Runs.mark_cancelled/1,
+          &Runs.mark_timed_out/1,
+          &Runs.mark_interrupted(&1, "restart"),
+          &Runs.mark_failed(&1, "failed"),
+          &Runs.mark_completed(&1, "  \n"),
+          &Runs.mark_completed(&1, "undelivered", %{
+            metadata: Map.put(&1.metadata, "automation_completion_status", "failed")
+          }),
+          &Runs.mark_completed(&1, "uncertain", %{
+            metadata: Map.put(&1.metadata, "automation_completion_status", "unknown")
+          })
+        ] do
+      assert {:ok, run} = Runs.create(attrs)
+      assert {:ok, _} = finish.(run)
+      assert {:ok, ^baseline} = task_result(next)
+    end
+
+    for changed <- [
+          %{next | prompt: "Another check"},
+          %{next | assistant_name: "new-route"},
+          put_in(next.capability_snapshot["agent_id"], Ecto.UUID.generate()),
+          put_in(next.metadata["automation_ref"]["source"], "heartbeat"),
+          put_in(next.metadata["task_memory_id"], Ecto.UUID.generate()),
+          put_in(next.metadata["automation_origin"]["session_id"], Ecto.UUID.generate())
+        ] do
+      assert :not_found = task_result(changed)
+    end
+
+    assert {:error, :invalid_task_context} =
+             task_result(%{next | routine_id: Ecto.UUID.generate()})
   end
 
   test "a committed transaction with a lost reply is reconciled without another revision" do
@@ -390,6 +481,34 @@ defmodule Synapsis.Agent.RunsAtomicTest do
     assert {:error, :incomplete_event} = Runs.apply_event(run, event)
     assert {:error, :incomplete_event} = Runs.mark_completed(run, "a different event ID")
     assert Runs.get(run.id) == run
+  end
+
+  defp task_result(run),
+    do: AgentRun.Store.task_result(run, System.monotonic_time(:millisecond) + 5_000)
+
+  defp task_attrs do
+    id = Ecto.UUID.generate()
+
+    %{
+      kind: "schedule",
+      status: "running",
+      source: "scheduler",
+      assistant_name: "main",
+      routine_id: id,
+      prompt: "Check latency",
+      capability_snapshot: %{"agent_id" => Ecto.UUID.generate()},
+      metadata: %{
+        "automation_contract_version" => 1,
+        "automation_ref" => %{"source" => "routine", "id" => id},
+        "automation_origin" => %{
+          "agent_id" => Ecto.UUID.generate(),
+          "session_id" => Ecto.UUID.generate()
+        },
+        "session_target" => "task",
+        "task_memory_id" => Ecto.UUID.generate(),
+        "delivery" => %{"mode" => "none"}
+      }
+    }
   end
 
   defp running do

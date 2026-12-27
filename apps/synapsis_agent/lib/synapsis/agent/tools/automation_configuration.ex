@@ -11,7 +11,7 @@ defmodule Synapsis.Agent.Tools.AutomationConfiguration do
   alias Synapsis.Agent.Tools.CatalogBinding
 
   @name "synapsis::automations_create"
-  @revision 3
+  @revision 4
   @context_keys [
     :session_id,
     :creator_agent_id,
@@ -35,7 +35,7 @@ defmodule Synapsis.Agent.Tools.AutomationConfiguration do
            tool_name: @name,
            tool_revision: @revision,
            description:
-             "Create a stored agent-turn automation with cron, at or every scheduling. Uses a fresh detached session; current prepends recent context from this creation session, isolated omits it. Defaults: enabled, current, local announce, native_agent, and deleteAfterRun for at. Authored prompt bytes are retained. provider/model optionally override execution. agent_name changes execution routing, while the creating Agent and source session stay fixed. Returns the generated UUID, acknowledged persistence and scheduler reload observation; this does not mean the automation ran. Local announce appends a completed result to the original conversation. Use on_change for recurring checks and none to suppress delivery. Webhook requires delivery.to as an absolute HTTP(S) URL and awaits primary JSON delivery before the Run becomes terminal. Does not update, disable, remove or wake existing jobs.",
+             "Create a stored agent-turn automation with cron, at or every scheduling. Each run starts a fresh session. Choose current for recent chat context, isolated for no prior context, or task for the last successful result of this recurring automation. Defaults: enabled, current, local announce, native_agent, and deleteAfterRun for at. Authored prompt bytes are retained. provider/model optionally override execution. agent_name changes execution routing, while the creating Agent and source session stay fixed. Returns the generated UUID, acknowledged persistence and scheduler reload observation; this does not mean the automation ran. Local announce appends a completed result to the original conversation. Use on_change for recurring checks and none to suppress delivery. Webhook requires delivery.to as an absolute HTTP(S) URL and awaits primary JSON delivery before the Run becomes terminal. Does not update, disable, remove or wake existing jobs.",
            schema: schema(),
            safety: %{read_only: false, retry_safe: false, parallel_safe: false},
            backend: __MODULE__,
@@ -109,7 +109,12 @@ defmodule Synapsis.Agent.Tools.AutomationConfiguration do
         },
         "timezone" => %{"type" => "string"},
         "enabled" => %{"type" => "boolean"},
-        "session_target" => %{"type" => "string", "enum" => ~w(current isolated)},
+        "session_target" => %{
+          "type" => "string",
+          "enum" => ~w(current isolated task),
+          "description" =>
+            "For cron and every schedules, task includes up to 4 KiB of this task's last successful result without the source conversation. Changing the prompt, execution Agent or context starts fresh."
+        },
         "delivery" => %{
           "type" => "object",
           "properties" => %{
