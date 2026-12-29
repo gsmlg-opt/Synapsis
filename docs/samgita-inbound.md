@@ -65,12 +65,38 @@ Samgita Agent UUID. A disabled or forgotten local device cannot be selected as
 a remote worker. The selection is saved per manager device and project. A
 change affects future dispatches and leaves existing assignments in Samgita.
 
-Only an explicit `manual.triggered` request starts planning. The manager uses
+For a `manual.triggered` request the manager uses
 a separate session without tools and validates one to ten subtasks against
 eligible workers. It saves the plan and each command ID before creating and
 assigning Tasks. It checks membership again before sending each new command.
 An interrupted command needs its original receipt. An uncertain outcome stays
 visible for reconciliation. Reconnecting never authorizes a second plan.
+
+### Opting a project into GitHub Issue delivery
+
+Enable the verified repository mapping in Samgita and include `github.issues`
+on the responsible manager's route. Register a separate local Sigma worker
+on the same server and give it a `task.assigned` route. In Synapsis, configure
+`:synapsis_samgita`'s `:issue_workspaces` for the repository. The entry's
+`source_id` identifies the local Sigma configuration. The default map is
+empty. A missing eligible worker leaves the request waiting.
+
+Only a labeled Issue with a Samgita-issued pilot source can start this path.
+The inbox and pending work commit together before acknowledgment. Startup
+checks older pending receipts in pages. A background worker verifies project
+authority and the current source, then reads the matching internal GitHub
+delivery through its project mapping. It sends the planner the bounded Issue
+title, body and eligible worker ID. The planner has no tools. It must return a
+single task and quote an acceptance criterion present in the original body.
+An ambiguous request needs human clarification.
+
+The manager creates and explicitly assigns one source-bound Task. The server
+enforces one active pilot Task per project. A busy project waits with backoff.
+After assignment the manager reports delivery processing using a saved decision
+and command ID. Recovery checks matching acknowledgments before resending that
+same report. An interrupted plan or unconfirmed mutation requires reconciliation.
+For pilot reports the manager reads the exact Attempt from Samgita and matches
+artifact references to that Attempt. Review and acceptance remain with the operator.
 
 ### Following results and human review
 
@@ -165,3 +191,48 @@ operator confirmation, deployed server compatibility or real Codex/Sigma model
 execution. These require a running supported Samgita deployment and the configured
 local runtimes. Connection restoration must never be used as evidence that an
 uncertain Task or mutation may safely be replayed.
+
+### Pilot workspace and service credentials
+
+Set `SYNAPSIS_ISSUE_WORKSPACES` to a JSON map keyed by the exact GitHub
+owner and repository. The worker requires a dedicated, clean clone with a
+real .git directory, a single HTTPS origin for fetch and push, and HEAD at
+the pinned commit. The first execution creates `agent/<task UUID>`. Keep
+this checkout on that branch for a correction. Provision a fresh checkout
+for the next task after closing the previous one.
+
+```json
+{
+  "pilot-example/pagination": {
+    "source_id":"sigma-config-id",
+    "path":"/srv/pilot/pagination",
+    "regression":["/opt/pilot/sandbox-run","regression"],
+    "test":["/opt/pilot/sandbox-run","suite"],
+    "paths":["lib/","src/","test/"]
+  }
+}
+```
+
+The local Sigma configuration must point at a loopback protocol URL and
+the same absolute repository path as the registered Sigma checkout. Provision
+the two trusted launcher commands outside the checkout. The regression
+launcher returns 1 only for the reproduced defect and 0 for success. Tool
+and infrastructure errors need another exit code. Both launchers must
+leave the checkout unchanged. Provide process, filesystem and network
+isolation on the host. Only the worker should be able to change .git or
+access the SecretHub socket or publisher identity. Workspace checks alone
+do not create a sandbox.
+
+Set `SYNAPSIS_SECRETHUB_REFS` with the exact `base_url`, `devices` entries
+keyed by `agent:<local ID>` and `local_agent:<local ID>`, a `sigma` map
+keyed by the local Sigma ID with `url` and `ref`, and a separate `github`
+publisher reference. References contain `path`, `field` and optional integer
+`version`. Set `SECRET_HUB_AGENT_SOCKET_PATH` for a nondefault Agent socket.
+See Samgita's `docs/redesign/secrethub.md` for the matching configuration.
+Use the existing pairing flow. Rotate managed values in SecretHub, then
+reconnect the devices. Keep direct Sigma consumption of these events off.
+
+To pause, disable the Samgita mapping policy first. Preserve the execution
+journal and checkout. Inspect the task branch and existing PR against the
+recorded SHA. Reconcile unknown effects before attempting another assignment.
+A second attempt after rejection reuses the original task branch and PR.

@@ -31,6 +31,14 @@ defmodule SynapsisSamgita.Execution.Guard do
   @impl true
   def handle_call(:release, _from, state) do
     case Executions.get(state.id) do
+      # A newer assignment can rotate a completed pilot before this guard
+      # retires. Never revoke the replacement's ownership.
+      {:ok, %{"pilot_source_id" => _, "phase" => "queued"}} ->
+        :ok
+
+      {:ok, %{"owner_token" => token}} when token != state.token ->
+        :ok
+
       {:ok, %{"phase" => phase}} when phase in ["completed", "failed", "ignored"] ->
         :ok
 

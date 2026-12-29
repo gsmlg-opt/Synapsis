@@ -8,6 +8,38 @@ defmodule SynapsisSamgita.Execution.Runtime do
 
   def prepare(device, task, opts \\ [])
 
+  # A pilot worker must target the live adapter's launch configuration.
+  # A changed config file alone does not rebind a running Sigma. Pin both
+  # requests to the same adapter and validate Sigma's repository-bound id.
+  def prepare(
+        %{"source_kind" => "local_agent", "source_id" => id},
+        %{pilot_checkout: path},
+        _opts
+      ) do
+    with %{kind: "sigma", repository: ^path, url: url} = cfg <- Synapsis.LocalAgentConfigs.get(id),
+         %URI{scheme: scheme, host: host}
+         when scheme in ["ws", "wss"] and host in ["127.0.0.1", "::1", "localhost"] <-
+           URI.parse(url),
+         data = :erlang.term_to_binary(Map.take(cfg, [:url, :repository]), [:deterministic]),
+         backend = Base.url_encode64(:crypto.hash(:sha256, data)),
+         {:ok, {^id, pid} = target, %{kind: "sigma", backend: ^backend}} <-
+           SynapsisLocalAgents.task_target(id),
+         :ok <- SynapsisLocalAgents.subscribe(id),
+         {:ok, %{id: thread}} <- SynapsisLocalAgents.start_thread(target),
+         true <- repository_thread?(thread, path) do
+      {:ok,
+       %{
+         "kind" => "local_agent",
+         "source_id" => id,
+         "thread_id" => thread,
+         :target => target,
+         :monitor_ref => Process.monitor(pid)
+       }}
+    else
+      _ -> {:error, :sigma_target_mismatch}
+    end
+  end
+
   def prepare(%{"source_kind" => "agent", "source_id" => id}, task, opts) do
     session_opts =
       if opts[:planning] == true,
@@ -69,9 +101,26 @@ defmodule SynapsisSamgita.Execution.Runtime do
         %{"kind" => "local_agent", "source_id" => id, "thread_id" => thread_id} = handle,
         text
       ) do
-    with {:ok, %{turn_id: turn_id}} <- SynapsisLocalAgents.start_turn(id, thread_id, text),
+    with {:ok, %{turn_id: turn_id}} <-
+           SynapsisLocalAgents.start_turn(Map.get(handle, :target, id), thread_id, text),
          do: {:ok, Map.put(handle, "turn_id", turn_id)}
   end
+
+  @doc false
+  def repository_thread?(thread, path) when is_binary(thread) do
+    case String.split(thread, ".", parts: 2) do
+      [key, session] when session != "" ->
+        key in [
+          Base.url_encode64(path, padding: false),
+          "~" <> Base.url_encode64(:crypto.hash(:sha256, path), padding: false)
+        ]
+
+      _ ->
+        false
+    end
+  end
+
+  def repository_thread?(_, _), do: false
 
   def observe(%{monitor_ref: ref} = handle, {:DOWN, ref, :process, _pid, _reason}),
     do: {:done, "failed", false, result(handle, "process_down")}
@@ -82,6 +131,11 @@ defmodule SynapsisSamgita.Execution.Runtime do
         message
       ) do
     case message do
+      {:local_agent_event,
+       %Event{agent_id: ^id, thread_id: ^thread, turn_id: ^turn, type: :turn_recovery_required}}
+      when is_map_key(handle, :target) ->
+        {:done, "failed", false, result(handle, "unconfirmed")}
+
       {:local_agent_event,
        %Event{
          agent_id: ^id,
@@ -262,13 +316,15 @@ defmodule SynapsisSamgita.Execution.Runtime do
 
   def cancel(%{"kind" => "agent", "session_id" => id}), do: Sessions.cancel(id)
 
-  def cancel(%{
-        "kind" => "local_agent",
-        "source_id" => id,
-        "thread_id" => thread,
-        "turn_id" => turn
-      }),
-      do: SynapsisLocalAgents.interrupt_turn(id, thread, turn)
+  def cancel(
+        %{
+          "kind" => "local_agent",
+          "source_id" => id,
+          "thread_id" => thread,
+          "turn_id" => turn
+        } = handle
+      ),
+      do: SynapsisLocalAgents.interrupt_turn(Map.get(handle, :target, id), thread, turn)
 
   def cancel(_), do: :ok
 end

@@ -11,16 +11,23 @@ defmodule SynapsisSamgita.Execution.Receipts do
     "report_requested" => {"report", "attempt.reported"}
   }
 
-  def observe(conn, %{"phase" => "recovery_required"} = entry) do
+  def observe(conn, entry, api \\ API)
+
+  def observe(conn, %{"phase" => "recovery_required"} = entry, api) do
     with {name, type} <- Map.get(@commands, interrupted_phase(entry)),
          command when is_binary(command) <- command_id(entry, name) do
       result =
-        find(conn, entry["project_id"], fn event ->
-          event["command_id"] == command and event["type"] == type and
-            event["actor"] == "agent:" <> conn.agent_id and
-            event["project_id"] == entry["project_id"] and
-            matches_resource?(event, name, entry)
-        end)
+        find(
+          conn,
+          entry["project_id"],
+          fn event ->
+            event["command_id"] == command and event["type"] == type and
+              event["actor"] == "agent:" <> conn.agent_id and
+              event["project_id"] == entry["project_id"] and
+              matches_resource?(event, name, entry) and matches_outcome?(event, name, entry)
+          end,
+          api
+        )
 
       case result do
         {:ok, event} ->
@@ -38,7 +45,12 @@ defmodule SynapsisSamgita.Execution.Receipts do
     end
   end
 
-  def observe(_conn, _entry), do: nil
+  def observe(_conn, _entry, _api), do: nil
+
+  defp matches_outcome?(event, "report", %{"pilot_source_id" => _} = entry),
+    do: event["data"]["state"] == entry["outcome"]
+
+  defp matches_outcome?(_, _, _), do: true
 
   defp interrupted_phase(%{"recovery_from" => phase}) when is_binary(phase), do: phase
 
