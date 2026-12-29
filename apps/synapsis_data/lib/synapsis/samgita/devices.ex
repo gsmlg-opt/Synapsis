@@ -94,19 +94,23 @@ defmodule Synapsis.Samgita.Devices do
   def coordination(id, project_id) do
     with {:ok, %{"kind" => "device", "forgotten" => false} = device} <- Store.get(:samgita, id),
          %{} = settings <- get_in(device, ["coordination", project_id]) do
-      Map.take(settings, ~w(remote_worker_ids chat_id))
+      Map.take(settings, ~w(remote_worker_ids chat_id dispatch_mode))
     else
       _ -> %{}
     end
   end
 
-  def put_coordination(id, project_id, worker_ids, chat_id)
+  def put_coordination(id, project_id, worker_ids, chat_id, mode \\ "parallel")
       when is_binary(project_id) and is_list(worker_ids) and
-             (is_nil(chat_id) or is_binary(chat_id)) do
+             (is_nil(chat_id) or is_binary(chat_id)) and mode in ["parallel", "sequential"] do
     update(id, fn
       %{"enabled" => true, "forgotten" => false, "source_kind" => "agent"} = device ->
         settings = %{"remote_worker_ids" => Enum.uniq(worker_ids)}
         settings = if chat_id, do: Map.put(settings, "chat_id", chat_id), else: settings
+
+        settings =
+          if mode == "sequential", do: Map.put(settings, "dispatch_mode", mode), else: settings
+
         projects = Map.put(device["coordination"] || %{}, project_id, settings)
         {:ok, Map.put(device, "coordination", projects)}
 

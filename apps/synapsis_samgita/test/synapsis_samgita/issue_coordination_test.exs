@@ -354,6 +354,19 @@ defmodule SynapsisSamgita.IssueCoordinationTest do
     assert [] == Agent.get(state, & &1.calls)
   end
 
+  test "sequential project settings do not turn an Issue into a manual task tree",
+       %{id: id, opts: opts, state: state} do
+    assert {:ok, _} = Devices.put_coordination(id, "p", [], nil, "sequential")
+    assert {:ok, parent} = Worker.run(receive_issue(id), opts)
+    assert_receive {:plan, @issue, ["executor"], true}
+    refute Map.has_key?(parent, "step")
+    refute Coordinator.Steps.watch?(parent)
+    assert Map.keys(parent["children"]) == ["issue"]
+    assert [create: create, assign: _, report: _] = Agent.get(state, & &1.calls)
+    assert create["pilot_source_id"] == @source["source_id"]
+    refute Map.has_key?(create, "parent_task_id")
+  end
+
   test "one implementation, server-selected source, exact report, no implicit review",
        %{id: id, opts: opts, state: state} do
     entry = receive_issue(id)

@@ -10,7 +10,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   alias Synapsis.SamgitaConfig
   alias Synapsis.Samgita.{Devices, Inbox, SecretHub}
   alias SynapsisSamgita.{Coordinator, Events, Execution, Inbound}
-  alias SynapsisSamgita.Coordinator.{Notifications, Progress, Settings}
+  alias SynapsisSamgita.Coordinator.{Notifications, Progress, Settings, Steps}
 
   @event_limit 100
   @secret_labels %{
@@ -133,7 +133,13 @@ defmodule SynapsisWeb.SamgitaLive.Index do
 
       {:noreply,
        run(socket, {:manager, device_id, :save}, fn ->
-         Settings.save(device_id, project, ids, chat)
+         Settings.save(
+           device_id,
+           project,
+           ids,
+           chat,
+           params["dispatch_mode"] || manager.dispatch_mode
+         )
        end)}
     else
       {:noreply, put_flash(socket, :error, "Reopen the project settings for this manager.")}
@@ -573,6 +579,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   defp status_variant(_), do: "warning"
 
   defp phase_label("children_accepted"), do: "All subtasks accepted"
+  defp phase_label("ready_for_next_step"), do: "Checking progress"
   defp phase_label("awaiting_human_review"), do: "Awaiting human review"
   defp phase_label("deferred"), do: "Queued in chat"
 
@@ -609,6 +616,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
       "device_id" => manager.device_id,
       "project_id" => manager.project_id,
       "workers" => manager.selected,
+      "dispatch_mode" => manager.dispatch_mode,
       "chat_id" => manager.chat_id || ""
     }
 
@@ -646,6 +654,18 @@ defmodule SynapsisWeb.SamgitaLive.Index do
             <code class="break-all text-xs">{id}</code>
           </label>
         </fieldset>
+        <.dm_select
+          id="samgita-dispatch-mode"
+          name="dispatch_mode"
+          label="Task order"
+          value={@values["dispatch_mode"]}
+          options={[{"parallel", "All at once"}, {"sequential", "One at a time"}]}
+        />
+        <p class="text-xs text-on-surface-variant">
+          One at a time waits for acceptance in Samgita before assigning the next step.
+          Switching back pauses existing sequences and sends new plans all at once.
+          Choose One at a time again to resume paused sequences.
+        </p>
         <.dm_select
           id="samgita-manager-chat"
           name="chat_id"
@@ -1043,6 +1063,24 @@ defmodule SynapsisWeb.SamgitaLive.Index do
             </.dm_btn>
           </div>
           <% counts = coordination["counts"] %>
+          <div
+            :if={is_integer(coordination["step"])}
+            class="space-y-1"
+            data-role="coordination-steps"
+          >
+            <p class="font-medium">{Steps.label(coordination)}</p>
+            <p :if={Steps.hint(coordination)} role="status">{Steps.hint(coordination)}</p>
+            <details :if={coordination["step"] < counts.total}>
+              <summary class="cursor-pointer">
+                Next · {Steps.next(coordination)["title"]}
+              </summary>
+              <ol class="list-decimal ps-5" start={coordination["step"] + 1}>
+                <li :for={task <- Enum.drop(coordination["plan"]["tasks"], coordination["step"])}>
+                  {task["title"]} · <code class="break-all text-xs">{task["assignee_agent_id"]}</code>
+                </li>
+              </ol>
+            </details>
+          </div>
           <p :if={counts.total > 0} data-role="coordination-counts">
             {counts.total} subtasks · {counts.running} running · {counts.review} awaiting review · {counts.accepted} accepted · {counts.attention} need attention
           </p>
@@ -1059,7 +1097,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
             Interrupted or uncertain work needs reconciliation; no task tree is replayed.
           </p>
           <div
-            :for={{_key, child} <- Enum.sort(coordination["children"])}
+            :for={{_key, child} <- Steps.ordered_children(coordination)}
             class="rounded border border-outline-variant p-2 break-words"
             data-coordination-task={child["task_id"]}
           >
@@ -1070,6 +1108,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
               </.dm_badge>
             </div>
             <p :if={child["progress"]}>{child["progress"]}</p>
+            <p :if={child["stalled"]} class="text-warning">No recent progress from this worker.</p>
             <p :if={child["execution_hold"]} class="text-warning">Execution on hold in Samgita.</p>
             <p :if={child["reopened"]} class="text-warning">
               Reopened in Samgita. Check before reassigning.

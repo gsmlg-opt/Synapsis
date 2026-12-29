@@ -73,6 +73,39 @@ assigning Tasks. It checks membership again before sending each new command.
 An interrupted command needs its original receipt. An uncertain outcome stays
 visible for reconciliation. Reconnecting never authorizes a second plan.
 
+### Advancing one step at a time
+
+**Task order** defaults to **All at once**. Choose **One at a time** in
+**Configure coordination** to order new manual plans for this manager and project.
+GitHub Issue delivery always uses a single source-bound task.
+The manager saves the full plan once, then creates and assigns only the first
+subtask. The project view shows the current step and the remaining workers.
+Each worker needs enough information in its assignment to find shared outputs
+across hosts.
+
+Review and accept the current step in Samgita. A successful report or a review
+alone leaves the next step waiting. Before each new command the manager checks
+its current role, the active project, the open parent, worker eligibility and
+every earlier assignment and acceptance. A hold, rejected or reopened task,
+changed assignee or unavailable worker stops advancement. Resolve the issue in
+Samgita or restore the selected worker. Synapsis never reassigns work or
+accepts a task. It verifies the entire tree before reporting final acceptance.
+
+Switching to **All at once** pauses existing sequences and applies parallel
+dispatch to new plans. Switching back resumes checks for saved sequences.
+Already issued commands and running work stay with Samgita. Existing parallel
+plans keep their original order policy.
+
+While the manager is connected, unfinished sequences check progress about
+once a minute, even with the page closed. Acceptance events, reconnects and
+settings changes prompt an earlier check. A restart restores checks from the
+saved plan and command receipts. An unconfirmed write stops for reconciliation.
+Three consecutive failed reads raise a warning. An open or running step with
+no new progress for 15 minutes also needs attention. This interval matches
+the Attempt execution deadline in Samgita v0.6.5. Quiet checks and repeated
+progress text do not reset it. Silence never authorizes a retry. A step
+waiting for human review does not trigger the inactivity warning.
+
 ### Opting a project into GitHub Issue delivery
 
 Enable the verified repository mapping in Samgita and include `github.issues`
@@ -123,7 +156,8 @@ worker did. Inspect the available artifact references and Task details.
 
 **Progress chat** defaults to **Off**. Choose an active, interactive text chat
 belonging to the manager and save. Milestones include dispatch, new results,
-items needing attention and acceptance. Routine progress updates only change
+items needing attention and acceptance. Ordered plans include the step number,
+upcoming task and any action needed to proceed. Routine progress updates only change
 the project view. A newer snapshot may replace an unsent update for the same
 tree. A chat update quotes short report excerpts and starts no model turn.
 

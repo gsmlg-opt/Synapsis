@@ -148,17 +148,27 @@ defmodule Synapsis.Samgita.Coordination do
     with {:ok, %Concord.KV.Record{value: current, mod_revision: revision}} <-
            Concord.KV.get(key(id), engine: :turso, metadata: true, timeout: @timeout),
          {:ok, next} <- fun.(current) do
-      next = Map.put(next, "updated_at", now())
-
-      case Concord.Turso.compare_and_swap(key(id), next,
-             mod_revision: revision,
-             timeout: @timeout
-           ) do
-        {:ok, %{succeeded: true}} -> {:ok, next}
-        {:ok, %{succeeded: false}} when attempts > 1 -> update(id, fun, attempts - 1)
-        {:ok, %{succeeded: false}} -> {:error, :conflict}
-        error -> error
+      # A periodic read with no changes must not churn the journal or move
+      # an idle project ahead of one with actual activity.
+      if next == current do
+        {:ok, current}
+      else
+        persist(id, next, revision, fun, attempts)
       end
+    end
+  end
+
+  defp persist(id, next, revision, fun, attempts) do
+    next = Map.put(next, "updated_at", now())
+
+    case Concord.Turso.compare_and_swap(key(id), next,
+           mod_revision: revision,
+           timeout: @timeout
+         ) do
+      {:ok, %{succeeded: true}} -> {:ok, next}
+      {:ok, %{succeeded: false}} when attempts > 1 -> update(id, fun, attempts - 1)
+      {:ok, %{succeeded: false}} -> {:error, :conflict}
+      error -> error
     end
   end
 

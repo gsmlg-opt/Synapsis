@@ -5,7 +5,7 @@ defmodule SynapsisSamgita.Coordinator.Notifications do
   """
   alias Synapsis.Samgita.{Coordination, Devices}
   alias Synapsis.{AutomationDelivery, Sessions}
-  alias SynapsisSamgita.Coordinator.Settings
+  alias SynapsisSamgita.Coordinator.{Settings, Steps}
   alias SynapsisSamgita.{API, Inbound}
 
   def stage(entry, counts) do
@@ -152,29 +152,40 @@ defmodule SynapsisSamgita.Coordinator.Notifications do
         "awaiting_results" -> "Waiting for results"
         "awaiting_human_review" -> "Ready for human review"
         "children_accepted" -> "All subtasks accepted"
+        "needs_attention" when is_map_key(entry, "step_blocker") -> "Project needs attention"
         "needs_attention" -> "Subtasks need attention"
         "recovery_required" -> "Dispatch needs reconciliation"
         "blocked" -> "Planning blocked"
       end
 
     lines =
-      for {_, child} <- Enum.sort(entry["children"]) do
+      for {_, child} <- Steps.ordered_children(entry) do
         summary = get_in(child, ["result", "summary"])
         detail = if is_binary(summary), do: " · Report: " <> quote_text(summary), else: ""
         "- #{quote_text(child["title"])} · #{status_label(child)}#{detail}"
       end
 
-    Enum.join(
-      [
-        "Samgita · #{quote_text(title)} · #{heading}",
-        "#{counts.total} subtasks · #{counts.review} awaiting review · #{counts.accepted} accepted · #{counts.attention} need attention"
-        | lines
-      ],
-      "\n"
-    )
+    progress =
+      if is_integer(entry["step"]) do
+        next = Steps.next(entry)
+        upcoming = if next, do: " · Next · #{quote_text(next["title"])}", else: ""
+        [Steps.label(entry) <> upcoming, Steps.hint(entry)]
+      else
+        []
+      end
+
+    header = [
+      "Samgita · #{quote_text(title)} · #{heading}",
+      "#{counts.total} subtasks · #{counts.review} awaiting review · #{counts.accepted} accepted · #{counts.attention} need attention"
+    ]
+
+    (header ++ progress ++ lines)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
   end
 
   defp status_label(%{"execution_hold" => true}), do: "execution on hold"
+  defp status_label(%{"stalled" => true}), do: "no recent progress"
   defp status_label(%{"reopened" => true}), do: "reopened"
   defp status_label(child), do: String.replace(child["task_state"] || "unconfirmed", "_", " ")
 

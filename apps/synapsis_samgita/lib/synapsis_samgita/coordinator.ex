@@ -8,7 +8,10 @@ defmodule SynapsisSamgita.Coordinator do
   require Logger
   alias Synapsis.Samgita.{Coordination, Inbox}
   alias SynapsisSamgita.{Events, Inbound}
-  alias SynapsisSamgita.Coordinator.{Notifications, Progress, Worker}
+  alias SynapsisSamgita.Coordinator.{Notifications, Progress, Steps, Worker}
+
+  @check_interval :timer.minutes(1)
+  @max_checks 4
 
   @types Coordination.event_types()
 
@@ -56,7 +59,7 @@ defmodule SynapsisSamgita.Coordinator do
   def init(opts) do
     Process.flag(:trap_exit, true)
     Events.subscribe_devices()
-    {:ok, %{tasks: %{}, opts: opts, waiting: %{}, timer: nil}, {:continue, :restore}}
+    {:ok, %{tasks: %{}, checks: %{}, opts: opts, waiting: %{}, timer: nil}, {:continue, :restore}}
   end
 
   @impl true
@@ -83,6 +86,19 @@ defmodule SynapsisSamgita.Coordinator do
 
   def handle_cast({:queued, entry}, state), do: {:noreply, launch(entry, state)}
   def handle_cast({:notify, id}, state), do: {:noreply, notify(state, id, 0)}
+  def handle_cast({:check_step, id}, state), do: {:noreply, arm(state, id, 0)}
+
+  def handle_cast({:settings_changed, device_id, project_id}, state) do
+    case Coordination.list(device_id, project_id) do
+      entries when is_list(entries) ->
+        active = Enum.filter(entries, &Steps.watch?/1)
+        {:noreply, Enum.reduce(active, state, fn entry, acc -> arm(acc, entry["id"], 0) end)}
+
+      {:error, reason} ->
+        Logger.warning("samgita_coordination_unavailable", reason: inspect(reason))
+        {:noreply, state}
+    end
+  end
 
   @impl true
   def handle_info(:restore_reservations, state), do: handle_continue(:restore, state)
@@ -96,6 +112,14 @@ defmodule SynapsisSamgita.Coordinator do
     do: {:noreply, Enum.reduce(entries(id), state, &launch/2)}
 
   def handle_info({:retry, id, attempt}, state), do: {:noreply, notify(state, id, attempt)}
+
+  def handle_info({:timeout, ref, {:check_step, id}}, state) do
+    if state.checks[id] == ref do
+      {:noreply, check_step(%{state | checks: Map.delete(state.checks, id)}, id)}
+    else
+      {:noreply, state}
+    end
+  end
 
   def handle_info({:retry_read, id, attempt}, state) do
     case Coordination.get(id) do
@@ -125,7 +149,9 @@ defmodule SynapsisSamgita.Coordinator do
   defp completed(state, ref, result) do
     {active, tasks} = Map.pop(state.tasks, ref)
     state = %{state | tasks: tasks}
-    if active, do: Events.broadcast_inbox_changed(active.entry["event_id"])
+
+    if active && result != {:ok, active.entry},
+      do: Events.broadcast_inbox_changed(active.entry["event_id"])
 
     case active do
       %{notify: attempt, entry: %{"id" => id}} ->
@@ -157,22 +183,101 @@ defmodule SynapsisSamgita.Coordinator do
             end
         end
 
-      %{attempt: attempt} ->
+      %{check: true, entry: entry} ->
+        case result do
+          {:ok, updated} ->
+            Notifications.schedule(updated)
+            watch(state, updated)
+
+          :retry ->
+            recover_step(state, entry)
+
+          _ ->
+            arm(state, entry["id"], @check_interval)
+        end
+
+      %{attempt: attempt, entry: original} ->
         case result do
           {:ok, %{"phase" => "recovering", "id" => id}} when attempt < 3 ->
             Process.send_after(self(), {:retry_read, id, attempt + 1}, 500 * (attempt + 1))
+            state
 
           {:ok, entry} ->
             Notifications.schedule(entry)
+            watch(state, entry)
+
+          :retry when attempt == 0 ->
+            recover_step(state, original)
 
           _ ->
-            :ok
+            state
         end
-
-        state
 
       nil ->
         state
+    end
+  end
+
+  # A supervised task can exit after persisting a command, even when the
+  # coordinator stays up. Re-enter only the saved sequence, never the planner.
+  defp recover_step(state, entry) do
+    case Coordination.get(entry["id"]) do
+      {:ok, %{"step" => _, "phase" => phase} = current}
+      when phase in ["planned", "dispatching"] ->
+        launch(current, state, 1)
+
+      {:ok, %{"step" => _} = current} ->
+        Notifications.schedule(current)
+        if Steps.watch?(current), do: arm(state, current["id"], @check_interval), else: state
+
+      _ ->
+        state
+    end
+  end
+
+  # One timer per unfinished sequence. An acceptance event can bring the
+  # check forward, including while the previous check or chat write is busy.
+  defp watch(state, entry) do
+    if Steps.watch?(entry) and !Map.has_key?(state.checks, entry["id"]) do
+      delay =
+        if entry["phase"] == "ready_for_next_step" and !entry["read_failures"],
+          do: 0,
+          else: @check_interval
+
+      arm(state, entry["id"], delay)
+    else
+      state
+    end
+  end
+
+  defp arm(state, id, delay) do
+    if old = state.checks[id], do: Process.cancel_timer(old)
+    ref = :erlang.start_timer(delay, self(), {:check_step, id})
+    %{state | checks: Map.put(state.checks, id, ref)}
+  end
+
+  defp check_step(state, id) do
+    if active?(state, id) or Enum.count(state.tasks, fn {_, t} -> t[:check] end) >= @max_checks do
+      arm(state, id, 1_000)
+    else
+      with {:ok, entry} <- Coordination.get(id),
+           true <- Steps.watch?(entry),
+           %{state: :connected} <- Inbound.status(entry["device_id"]) do
+        opts = Keyword.put(state.opts, :owner, self())
+
+        task =
+          Task.Supervisor.async_nolink(SynapsisSamgita.TaskSupervisor, fn ->
+            Worker.follow(entry, opts)
+          end)
+
+        %{
+          state
+          | tasks: Map.put(state.tasks, task.ref, %{entry: entry, pid: task.pid, check: true})
+        }
+      else
+        {:error, reason} when reason != :not_found -> arm(state, id, @check_interval)
+        _ -> state
+      end
     end
   end
 
@@ -238,6 +343,7 @@ defmodule SynapsisSamgita.Coordinator do
   defp start_worker(entry, state, attempt) do
     Notifications.schedule(entry)
     phase = entry["phase"]
+    state = if Steps.watch?(entry), do: arm(state, entry["id"], 0), else: state
 
     if !active?(state, entry["id"]) and
          phase in ~w(queued pilot_waiting planning planned dispatching recovering reporting) and

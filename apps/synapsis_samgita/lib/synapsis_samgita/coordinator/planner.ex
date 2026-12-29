@@ -21,6 +21,17 @@ defmodule SynapsisSamgita.Coordinator.Planner do
         Untrusted Issue: #{JSON.encode!(Map.take(event, ~w(title body)))}
         """
       else
+        order =
+          if opts[:sequential] do
+            """
+            List tasks in execution order. Each task starts only after acceptance of
+            the previous task. Give each worker self-contained instructions, including
+            where to leave or find any shared output. Workers can be on different hosts.
+            """
+          else
+            "Make tasks independent so workers can execute them in parallel."
+          end
+
         """
         Decompose this explicit Samgita project request into a small task tree.
         Return JSON only: {"title":"project work", "tasks":[{"title":"...",
@@ -29,6 +40,7 @@ defmodule SynapsisSamgita.Coordinator.Planner do
         registered project worker identities below. This is planning only; do not
         execute work, call tools, or claim that any work has completed.
         This first coordination flow supports tasks requiring no extra capability.
+        #{order}
         Request: #{JSON.encode!(event)}
         Available executor IDs: #{JSON.encode!(candidates)}
         """

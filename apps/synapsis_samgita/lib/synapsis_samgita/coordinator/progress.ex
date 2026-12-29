@@ -4,10 +4,10 @@ defmodule SynapsisSamgita.Coordinator.Progress do
   to read, never commands to plan, assign, execute or accept work.
   """
   alias Synapsis.Samgita.{Coordination, Devices, Executions}
-  alias SynapsisSamgita.Coordinator.{Notifications, Settings}
+  alias SynapsisSamgita.Coordinator.{Notifications, Settings, Steps}
   alias SynapsisSamgita.{API, Inbound}
 
-  @tracked ~w(awaiting_results awaiting_human_review needs_attention children_accepted)
+  @tracked ~w(awaiting_results awaiting_human_review needs_attention children_accepted ready_for_next_step)
   @terminal ~w(awaiting_review accepted failed blocked)
   @observations ~w(attempt_id attempt_state progress result artifact_references evidence_scope)
 
@@ -27,32 +27,51 @@ defmodule SynapsisSamgita.Coordinator.Progress do
 
   defp attention?(child) do
     child["task_state"] in ~w(blocked failed cancelled) or child["execution_hold"] == true or
-      child["reopened"] == true
+      child["reopened"] == true or child["stalled"] == true
   end
 
   def finish(entry) do
     entry
+    |> then(fn
+      %{"step" => n} = tree -> %{tree | "step" => n + 1}
+      tree -> tree
+    end)
+    |> Map.drop(["step_blocker", "read_failures"])
     |> Map.put("last_error", nil)
     |> summarize(entry)
   end
 
-  defp summarize(updated, previous) do
+  defp summarize(updated, previous, full_read? \\ false) do
     counts = counts(updated)
+    step = updated["step"]
+    verified = is_nil(step) or full_read? or previous["phase"] == "children_accepted"
 
     phase =
       cond do
-        counts.attention > 0 -> "needs_attention"
-        counts.accepted == counts.total -> "children_accepted"
+        counts.attention > 0 or is_binary(updated["step_blocker"]) -> "needs_attention"
+        counts.accepted == counts.total and verified -> "children_accepted"
+        counts.accepted == step -> "ready_for_next_step"
+        counts.review + counts.accepted == step -> "awaiting_human_review"
         counts.review + counts.accepted == counts.total -> "awaiting_human_review"
         true -> "awaiting_results"
       end
 
     updated = Map.put(updated, "phase", phase)
 
-    if phase != previous["phase"] or milestones(previous) != milestones(updated) do
-      Notifications.stage(updated, counts)
-    else
-      updated
+    # A single acceptance can wake a check, but cannot prove that an
+    # earlier step was not reopened. Announce only the verified result.
+    cond do
+      phase == "ready_for_next_step" ->
+        if updated["notification"]["status"] == "pending",
+          do: Map.delete(updated, "notification"),
+          else: updated
+
+      phase != previous["phase"] or updated["step_blocker"] != previous["step_blocker"] or
+          milestones(previous) != milestones(updated) ->
+        Notifications.stage(updated, counts)
+
+      true ->
+        updated
     end
   end
 
@@ -60,7 +79,9 @@ defmodule SynapsisSamgita.Coordinator.Progress do
     for {key, child} <- entry["children"],
         child["task_state"] in @terminal or attention?(child),
         into: %{},
-        do: {key, {child["task_state"], child["attempt_id"], child["execution_hold"]}}
+        do:
+          {key,
+           {child["task_state"], child["attempt_id"], child["execution_hold"], child["stalled"]}}
   end
 
   def observe(entry, conn, api) do
@@ -85,7 +106,17 @@ defmodule SynapsisSamgita.Coordinator.Progress do
           with {:ok, task} <- api.get_task(conn, entry["project_id"], task_id),
                :ok <- validate_task(task, entry["project_id"], task_id),
                {:ok, task} <- verified_task(task, targets, event, conn, api) do
-            each(targets, fn {parent, key} -> update(parent, [{key, task}], event) end)
+            each(targets, fn {parent, key} ->
+              with :ok <- Steps.check_child(parent, key, task),
+                   {:ok, updated} <- update(parent, [{key, task}], event) do
+                if Steps.watch?(updated) and
+                     (updated["phase"] == "ready_for_next_step" or
+                        parent["phase"] == "children_accepted"),
+                   do: GenServer.cast(SynapsisSamgita.Coordinator, {:check_step, updated["id"]})
+
+                :ok
+              end
+            end)
           else
             :superseded -> :ok
             error -> error
@@ -171,8 +202,9 @@ defmodule SynapsisSamgita.Coordinator.Progress do
          {:ok, conn} <- Inbound.api_conn(device_id),
          {:ok, context} <- API.project_context(conn, parent["project_id"]),
          :ok <- Settings.authorized(context, conn.agent_id),
-         {:ok, tasks} <- read_children(parent, conn) do
-      update(parent, tasks, %{})
+         {:ok, tasks} <- read_children(parent, conn, API),
+         {:ok, _} <- update(parent, tasks, %{}) do
+      :ok
     else
       {:error, _} = error -> error
       _ -> {:error, :coordination_unavailable}
@@ -181,14 +213,24 @@ defmodule SynapsisSamgita.Coordinator.Progress do
 
   # A refresh publishes one complete snapshot. A failed sibling read must
   # not generate an announcement based on a partially refreshed tree.
-  defp read_children(parent, conn) do
-    Enum.reduce_while(parent["children"], {:ok, []}, fn {key, child}, {:ok, tasks} ->
-      with {:ok, task} <- API.get_task(conn, parent["project_id"], child["task_id"]),
-           :ok <- validate_task(task, parent["project_id"], child["task_id"]),
-           {:ok, task} <- verified_task(task, [{parent, key}], %{}, conn, API) do
+  def read_children(parent, conn, api) do
+    # A partially created step has no assignment yet. It cannot count as
+    # a prerequisite or cause the earlier steps to be dispatched again.
+    children =
+      if is_integer(parent["step"]),
+        do: for(n <- 1..parent["step"]//1, do: {"child-#{n}", parent["children"]["child-#{n}"]}),
+        else: parent["children"]
+
+    Enum.reduce_while(children, {:ok, []}, fn {key, child}, {:ok, tasks} ->
+      with id when is_binary(id) <- child["task_id"],
+           {:ok, task} <- api.get_task(conn, parent["project_id"], id),
+           :ok <- validate_task(task, parent["project_id"], id),
+           :ok <- Steps.check_child(parent, key, task),
+           {:ok, task} <- verified_task(task, [{parent, key}], %{}, conn, api) do
         {:cont, {:ok, [{key, task} | tasks]}}
       else
-        error -> {:halt, error}
+        {:error, _} = error -> {:halt, error}
+        _ -> {:halt, {:error, :tree_changed}}
       end
     end)
   end
@@ -202,15 +244,20 @@ defmodule SynapsisSamgita.Coordinator.Progress do
     end)
   end
 
-  defp update(parent, tasks, event) do
+  def checked(parent, tasks, now, candidates), do: update(parent, tasks, %{}, now, candidates)
+
+  defp update(parent, tasks, event, checked_at \\ nil, candidates \\ []) do
     sequence = get_in(event, ["payload", "sequence"])
     observations = for {key, task} <- tasks, do: {key, task, evidence(parent, task, event)}
 
     result =
       Coordination.update(parent["id"], fn current ->
-        if Enum.all?(observations, fn {key, task, _} ->
-             current["children"][key]["task_id"] == task["id"]
-           end) do
+        if current["step"] == parent["step"] and
+             (is_nil(checked_at) or
+                (Steps.watch?(current) and current["owner_token"] == parent["owner_token"])) and
+             Enum.all?(observations, fn {key, task, _} ->
+               current["children"][key]["task_id"] == task["id"]
+             end) do
           updated =
             Enum.reduce(observations, current, fn {key, task, fields}, tree ->
               old = tree["children"][key]
@@ -222,13 +269,25 @@ defmodule SynapsisSamgita.Coordinator.Progress do
                 event != %{} and is_integer(old["report_sequence"]) and
                   (!is_integer(sequence) or sequence <= old["report_sequence"])
 
-              if older_task or older_event,
-                do: tree,
-                else: put_in(tree, ["children", key], project(old, task, fields, sequence))
+              if older_task or older_event do
+                tree
+              else
+                child = project(old, task, fields, sequence)
+
+                child =
+                  if is_integer(tree["step"]),
+                    do: Steps.progress(old, child, checked_at || System.system_time(:second)),
+                    else: child
+
+                put_in(tree, ["children", key], child)
+              end
             end)
 
+          updated = if checked_at, do: check_next(updated, candidates), else: updated
+
           # A report can arrive while later siblings are still being assigned.
-          {:ok, if(tracked?(current), do: summarize(updated, current), else: updated)}
+          {:ok,
+           if(tracked?(current), do: summarize(updated, current, event == %{}), else: updated)}
         else
           {:error, :task_mismatch}
         end
@@ -237,11 +296,33 @@ defmodule SynapsisSamgita.Coordinator.Progress do
     case result do
       {:ok, updated} ->
         Notifications.schedule(updated)
-        :ok
+        {:ok, updated}
 
       error ->
         error
     end
+  end
+
+  defp check_next(tree, candidates) do
+    tree = Map.drop(tree, ["step_blocker", "read_failures"])
+    next = Steps.next(tree)
+    counts = counts(tree)
+
+    if next && counts.accepted == tree["step"] && counts.attention == 0 &&
+         next["assignee_agent_id"] not in candidates,
+       do: Map.put(tree, "step_blocker", "assignee_unavailable"),
+       else: tree
+  end
+
+  def blocked(entry, reason) do
+    Coordination.update(entry["id"], fn current ->
+      if current["step"] == entry["step"] and current["owner_token"] == entry["owner_token"] and
+           (Steps.watch?(current) or current["phase"] in ["planned", "dispatching"]) do
+        {:ok, summarize(Steps.blocked(current, reason), current)}
+      else
+        {:error, :ownership_lost}
+      end
+    end)
   end
 
   defp project(old, task, fields, sequence) do

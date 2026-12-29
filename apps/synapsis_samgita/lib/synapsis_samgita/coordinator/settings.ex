@@ -34,6 +34,7 @@ defmodule SynapsisSamgita.Coordinator.Settings do
          local: local,
          remote: remote,
          selected: Enum.filter(settings["remote_worker_ids"] || [], &(&1 in remote)),
+         dispatch_mode: settings["dispatch_mode"] || "parallel",
          chat_id: settings["chat_id"],
          chats: chat_choices(chats, name, settings["chat_id"]),
          subscriptions: context["event_routing"]["types"] || []
@@ -50,19 +51,23 @@ defmodule SynapsisSamgita.Coordinator.Settings do
       else: choices
   end
 
-  def save(device_id, project_id, ids, chat_id) when is_list(ids) do
+  def save(device_id, project_id, ids, chat_id, mode \\ "parallel")
+
+  def save(device_id, project_id, ids, chat_id, mode)
+      when is_list(ids) and mode in ["parallel", "sequential"] do
     with {:ok, options} <- options(device_id, project_id),
          true <- Enum.all?(ids, &(&1 in options.remote)),
          true <- is_nil(chat_id) or Sessions.notification_chat?(options.name, chat_id),
-         {:ok, _} <- Devices.put_coordination(device_id, project_id, ids, chat_id) do
-      {:ok, %{options | selected: Enum.uniq(ids), chat_id: chat_id}}
+         {:ok, _} <- Devices.put_coordination(device_id, project_id, ids, chat_id, mode) do
+      GenServer.cast(SynapsisSamgita.Coordinator, {:settings_changed, device_id, project_id})
+      {:ok, %{options | selected: Enum.uniq(ids), chat_id: chat_id, dispatch_mode: mode}}
     else
       false -> {:error, :invalid_coordination_settings}
       error -> error
     end
   end
 
-  def save(_, _, _, _), do: {:error, :invalid_coordination_settings}
+  def save(_, _, _, _, _), do: {:error, :invalid_coordination_settings}
 
   def manager_name(%{"source_kind" => "agent", "source_id" => id, "enabled" => true}) do
     case AgentConfigs.get(id) do

@@ -91,4 +91,23 @@ defmodule Synapsis.Samgita.DevicesTest do
       assert {:error, :invalid_url} = Devices.select("agent", "a", "First", "synapsis", url)
     end
   end
+
+  test "ordered dispatch is scoped to one manager project and defaults to parallel" do
+    {:ok, manager} = Devices.select("agent", "a", "A", "synapsis", "https://one.example")
+    {:ok, other} = Devices.select("agent", "b", "B", "synapsis", "https://one.example")
+    id = manager["id"]
+    assert {:ok, _} = Devices.put_coordination(id, "p", ["w"], "chat", "sequential")
+    assert :ok = Store.reload(:samgita)
+
+    assert Devices.coordination(id, "p") == %{
+             "dispatch_mode" => "sequential",
+             "remote_worker_ids" => ["w"],
+             "chat_id" => "chat"
+           }
+
+    assert Devices.coordination(id, "other") == %{}
+    assert Devices.coordination(other["id"], "p") == %{}
+    assert {:ok, _} = Devices.put_coordination(id, "p", [], nil, "parallel")
+    assert Devices.coordination(id, "p") == %{"remote_worker_ids" => []}
+  end
 end

@@ -523,6 +523,46 @@ defmodule SynapsisWeb.SamgitaLiveTest do
     refute has_element?(view, "#samgita-coordination", "Queued in chat")
   end
 
+  test "an ordered plan shows the current step, upcoming worker and a reason to intervene",
+       %{conn: conn} do
+    alias Synapsis.Samgita.Coordination
+    on_exit(fn -> Synapsis.DataCase.clear_coord("coord/samgita/coordination/") end)
+    event = Map.merge(@event, %{"type" => "manual.triggered", "event_id" => "ordered-ui"})
+    {:ok, :new, entry} = Coordination.enqueue("manager-device", event)
+
+    tasks = [
+      %{"title" => "Build", "assignee_agent_id" => "builder"},
+      %{"title" => "Verify results", "assignee_agent_id" => "verifier"}
+    ]
+
+    child = %{
+      "task_id" => "step-one",
+      "title" => "Build",
+      "task_state" => "open",
+      "assignee_agent_id" => "builder",
+      "stalled" => true
+    }
+
+    {:ok, _} =
+      Coordination.update(entry["id"], fn current ->
+        {:ok,
+         Map.merge(current, %{
+           "step" => 1,
+           "phase" => "needs_attention",
+           "plan" => %{"title" => "Delivery", "tasks" => tasks},
+           "children" => %{"child-1" => child}
+         })}
+      end)
+
+    {:ok, view, _} = live(conn, ~p"/samgita")
+    assert has_element?(view, "[data-role=coordination-steps]", "Step 1 of 2")
+    assert has_element?(view, "[data-role=coordination-steps]", "No progress for 15 minutes")
+    assert has_element?(view, "[data-role=coordination-steps] summary", "Verify results")
+    assert has_element?(view, "[data-role=coordination-steps] li", "verifier")
+    assert has_element?(view, "[data-coordination-task=step-one]", "No recent progress")
+    refute has_element?(view, "[phx-click=refresh_coordination]")
+  end
+
   test "only the selected responsible manager can save remote workers and an active chat",
        %{conn: conn} do
     alias Synapsis.Session.Store
@@ -605,9 +645,11 @@ defmodule SynapsisWeb.SamgitaLiveTest do
     assert has_element?(view, "#samgita-manager-settings input[value='remote']")
     refute has_element?(view, "#samgita-manager-settings input[value='disabled']")
     refute has_element?(view, "#samgita-manager-chat option[value='#{foreign}']")
+    assert has_element?(view, "#samgita-dispatch-mode option[value=sequential]", "One at a time")
 
     for bad <- [
           %{"workers" => ["disabled"]},
+          %{"dispatch_mode" => "auto-accept"},
           %{"chat_id" => foreign},
           %{"device_id" => "another"}
         ] do
@@ -634,11 +676,26 @@ defmodule SynapsisWeb.SamgitaLiveTest do
              "Open progress chat"
            )
 
+    react_form_submit(view, "samgita-coordination-form", %{
+      "dispatch_mode" => "sequential",
+      "workers" => ["remote"],
+      "chat_id" => chat
+    })
+
+    render_async(view, 3_000)
+    assert Devices.coordination(id, "project-1")["dispatch_mode"] == "sequential"
+
     assert :ok = Store.set_archived(chat, true)
     react_form_submit(view, "samgita-coordination-form", %{"workers" => [], "chat_id" => chat})
     render_async(view, 3_000)
     assert Devices.coordination(id, "project-1")["remote_worker_ids"] == ["remote"]
-    react_form_submit(view, "samgita-coordination-form", %{"workers" => [""], "chat_id" => ""})
+
+    react_form_submit(view, "samgita-coordination-form", %{
+      "workers" => [""],
+      "chat_id" => "",
+      "dispatch_mode" => "parallel"
+    })
+
     render_async(view, 3_000)
     assert Devices.coordination(id, "project-1") == %{"remote_worker_ids" => []}
     view |> element("[phx-click='use_device'][phx-value-id='']") |> render_click()

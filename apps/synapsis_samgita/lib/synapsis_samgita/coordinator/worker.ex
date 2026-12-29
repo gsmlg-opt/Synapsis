@@ -2,7 +2,57 @@ defmodule SynapsisSamgita.Coordinator.Worker do
   @moduledoc false
   alias Synapsis.Samgita.{Coordination, Devices, Inbox}
   alias SynapsisSamgita.{API, Inbound}
-  alias SynapsisSamgita.Coordinator.{Delivery, Issue, Notifications, Planner, Progress, Settings}
+
+  alias SynapsisSamgita.Coordinator.{
+    Delivery,
+    Issue,
+    Notifications,
+    Planner,
+    Progress,
+    Settings,
+    Steps
+  }
+
+  @doc "Recheck one saved sequence. Only a complete, current tree can release the next assignment."
+  def follow(entry, opts \\ []) do
+    now = Keyword.get(opts, :now, System.system_time(:second))
+
+    with true <- Steps.watch?(entry),
+         :ok <- Steps.check_mode(entry),
+         {:ok, device} <- Devices.get(entry["device_id"]),
+         {:ok, conn} <- connection(entry, opts),
+         {:ok, context} <- api(opts).project_context(conn, entry["project_id"]),
+         :ok <- Settings.authorized(context, conn.agent_id),
+         :ok <- Steps.check_manager(entry, device, context, conn),
+         :ok <- Steps.check_parent(entry, conn, api(opts)),
+         {:ok, tasks} <- Progress.read_children(entry, conn, api(opts)) do
+      candidates = Settings.candidates(device, entry["project_id"], context)
+
+      with {:ok, %{"phase" => "ready_for_next_step"} = current} <-
+             Progress.checked(entry, tasks, now, candidates) do
+        advance(current, opts)
+      end
+    else
+      false -> :ok
+      {:error, reason} -> Progress.blocked(entry, reason)
+    end
+  end
+
+  defp advance(entry, opts) do
+    token = Ecto.UUID.generate()
+
+    with {:ok, claimed} <-
+           Coordination.update(entry["id"], fn current ->
+             if current["phase"] == "ready_for_next_step" and current["step"] == entry["step"] and
+                  current["owner_token"] == entry["owner_token"] do
+               {:ok, Map.merge(current, %{"phase" => "dispatching", "owner_token" => token})}
+             else
+               {:error, :ownership_lost}
+             end
+           end) do
+      dispatch(claimed, opts)
+    end
+  end
 
   def run(entry, opts \\ []) do
     token = Ecto.UUID.generate()
@@ -25,6 +75,9 @@ defmodule SynapsisSamgita.Coordinator.Worker do
     else
       {:error, :already_processed} ->
         :ok
+
+      {:error, reason} when is_map_key(entry, "step") ->
+        interrupted(Map.put(entry, "owner_token", token), reason)
 
       {:error, reason} ->
         Coordination.owned(entry["id"], token, fn current ->
@@ -124,6 +177,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
   defp plan(entry, device, request, candidates, opts) do
     planner = Keyword.get(opts, :planner, Planner)
     issue = entry["event"]["type"] == "github.issues"
+    sequential = not issue and Steps.enabled?(entry)
 
     with true <- device["source_kind"] == "agent" and candidates != [],
          {:ok, entry} <-
@@ -136,6 +190,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
          {:ok, plan} <-
            planner.plan(device, request, candidates,
              issue: issue,
+             sequential: sequential,
              owner: opts[:owner],
              on_session: fn handle ->
                case put(entry, %{"planning_session" => handle}) do
@@ -145,7 +200,8 @@ defmodule SynapsisSamgita.Coordinator.Worker do
              end
            ),
          {:ok, plan} <- checked_plan(issue, plan, request, candidates),
-         {:ok, entry} <- put(entry, %{"phase" => "planned", "plan" => plan}) do
+         fields = %{"phase" => "planned", "plan" => plan},
+         {:ok, entry} <- put(entry, if(sequential, do: Map.put(fields, "step", 0), else: fields)) do
       dispatch(entry, opts)
     else
       false ->
@@ -254,17 +310,31 @@ defmodule SynapsisSamgita.Coordinator.Worker do
          {:ok, root, entry} <- root(entry, opts),
          {:ok, entry} <- children(entry, root["id"], opts),
          {:ok, entry} <- finish_dispatch(entry) do
-      Inbox.mark_processed(
-        entry["event_id"],
-        "Task tree assigned; execution results require human review.",
-        nil,
-        entry["device_id"]
-      )
+      if entry["step"] in [nil, 1] do
+        Inbox.mark_processed(
+          entry["event_id"],
+          "Plan dispatched. Execution results require human review.",
+          nil,
+          entry["device_id"]
+        )
+      end
 
       {:ok, entry}
     else
       {:error, reason} ->
-        put(entry, %{"phase" => "recovery_required", "last_error" => reason_text(reason)})
+        interrupted(entry, reason)
+    end
+  end
+
+  # A failed prerequisite read can be repeated. An interrupted mutation
+  # needs its exact receipt and may never re-enter the periodic check.
+  defp interrupted(entry, reason) do
+    with {:ok, current} <- Coordination.get(entry["id"]),
+         true <- is_integer(current["step"]),
+         false <- Enum.any?(current["commands"], fn {_, c} -> c["status"] == "requested" end) do
+      Progress.blocked(entry, reason)
+    else
+      _ -> put(entry, %{"phase" => "recovery_required", "last_error" => reason_text(reason)})
     end
   end
 
@@ -283,16 +353,24 @@ defmodule SynapsisSamgita.Coordinator.Worker do
     end)
   end
 
+  defp root(%{"step" => _, "root_task_id" => id} = entry, _) when is_binary(id),
+    do: {:ok, %{"id" => id}, entry}
+
   defp root(entry, opts) do
     parent = entry["event"]["task_ref"] || get_in(entry, ["event", "payload", "data", "task_id"])
 
     if is_binary(parent) do
       with {:ok, conn} <- connection(entry, opts),
-           {:ok, task} <- api(opts).get_task(conn, entry["project_id"], parent),
-           {:ok, entry} <- put(entry, %{"root_task_id" => task["id"]}),
-           do: {:ok, task, entry}
+           {:ok, %{"id" => ^parent} = task} <-
+             api(opts).get_task(conn, entry["project_id"], parent),
+           {:ok, entry} <- put(entry, %{"root_task_id" => task["id"]}) do
+        {:ok, task, entry}
+      else
+        {:ok, _} -> {:error, :parent_unavailable}
+        error -> error
+      end
     else
-      workers = Enum.map(entry["plan"]["tasks"], & &1["assignee_agent_id"])
+      workers = for {task, _} <- Steps.dispatch_batch(entry), do: task["assignee_agent_id"]
 
       with {:ok, task, entry} <-
              command(entry, "root", "create", %{"title" => entry["plan"]["title"]}, workers, opts),
@@ -302,8 +380,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
   end
 
   defp children(entry, parent, opts) do
-    entry["plan"]["tasks"]
-    |> Enum.with_index(1)
+    Steps.dispatch_batch(entry)
     |> Enum.reduce_while({:ok, entry}, fn {task, index}, {:ok, entry} ->
       key = "child-#{index}"
       workers = [task["assignee_agent_id"]]
@@ -428,9 +505,12 @@ defmodule SynapsisSamgita.Coordinator.Worker do
 
   defp reconcile(entry, name, %{"operation" => "create"} = command, opts) do
     with {:ok, conn} <- connection(entry, opts),
-         {:ok, %{"resource_id" => id}} <-
+         {:ok, %{"resource_id" => id} = event} <-
            receipt(api(opts), conn, entry["project_id"], command["command_id"], "task.created"),
-         {:ok, task} <- api(opts).get_task(conn, entry["project_id"], id) do
+         {:ok, %{"id" => ^id} = task} <- api(opts).get_task(conn, entry["project_id"], id),
+         true <-
+           is_integer(task["version"]) and
+             task["version"] == get_in(event, ["after_state", "version"]) do
       confirm(entry, name, task)
     else
       _ -> {:error, :create_outcome_unconfirmed}
@@ -442,7 +522,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
          {:ok, %{"resource_id" => id}} <-
            receipt(api(opts), conn, entry["project_id"], command["command_id"], "task.assigned"),
          true <- id == payload["task_id"],
-         {:ok, %{"assignee_agent_id" => assignee} = task} <-
+         {:ok, %{"id" => ^id, "assignee_agent_id" => assignee} = task} <-
            api(opts).get_task(conn, entry["project_id"], payload["task_id"]),
          true <- assignee == payload["assignee_agent_id"] do
       confirm(entry, name, task)
@@ -455,13 +535,16 @@ defmodule SynapsisSamgita.Coordinator.Worker do
     SynapsisSamgita.Execution.Receipts.find(
       conn,
       project_id,
-      &(&1["command_id"] == command_id and &1["type"] == type),
+      &(&1["command_id"] == command_id and &1["type"] == type and
+          &1["actor"] == "agent:" <> conn.agent_id and &1["project_id"] == project_id and
+          &1["resource_type"] == "task"),
       api
     )
   end
 
   defp confirm(entry, name, result) do
-    with {:ok, entry} <-
+    with :ok <- Steps.confirm(entry, name, result),
+         {:ok, entry} <-
            update_command(entry, name, %{"status" => "confirmed", "result" => result}),
          do: {:ok, result, entry}
   end
@@ -476,10 +559,18 @@ defmodule SynapsisSamgita.Coordinator.Worker do
     Coordination.owned(entry["id"], entry["owner_token"], fn current ->
       child = current["children"][name] || %{}
 
-      if is_integer(child["task_version"]) and is_integer(fields["task_version"]) and
-           child["task_version"] > fields["task_version"],
-         do: {:ok, current},
-         else: {:ok, put_in(current, ["children", name], Map.merge(child, fields))}
+      cond do
+        is_integer(child["task_version"]) and is_integer(fields["task_version"]) and
+            child["task_version"] >= fields["task_version"] ->
+          {:ok, current}
+
+        is_integer(current["step"]) and is_integer(fields["task_version"]) ->
+          projected = Steps.progress(child, Map.merge(child, fields), System.system_time(:second))
+          {:ok, put_in(current, ["children", name], projected)}
+
+        true ->
+          {:ok, put_in(current, ["children", name], Map.merge(child, fields))}
+      end
     end)
   end
 
@@ -502,7 +593,8 @@ defmodule SynapsisSamgita.Coordinator.Worker do
          {:ok, context} <- api(opts).project_context(conn, entry["project_id"]),
          :ok <- Settings.authorized(context, conn.agent_id),
          {:ok, device} <- Devices.get(entry["device_id"]),
-         {:ok, candidates} <- current_candidates(entry, device, context) do
+         :ok <- prerequisites(current, device, context, conn, opts),
+         {:ok, candidates} <- current_candidates(current, device, context) do
       if Enum.all?(workers, &(&1 in candidates)),
         do: {:ok, conn},
         else: {:error, :assignee_unavailable}
@@ -519,6 +611,24 @@ defmodule SynapsisSamgita.Coordinator.Worker do
 
   defp current_candidates(entry, device, context),
     do: {:ok, Settings.candidates(device, entry["project_id"], context)}
+
+  defp prerequisites(%{"step" => _} = entry, device, context, conn, opts) do
+    with :ok <- Steps.check_manager(entry, device, context, conn),
+         :ok <- Steps.check_parent(entry, conn, api(opts)),
+         {:ok, tasks} <- Progress.read_children(entry, conn, api(opts)),
+         true <-
+           Enum.all?(tasks, fn {_, task} ->
+             task["state"] == "accepted" and task["execution_hold"] == false
+           end),
+         :ok <- Steps.check_mode(entry) do
+      :ok
+    else
+      false -> {:error, :prerequisite_changed}
+      error -> error
+    end
+  end
+
+  defp prerequisites(_, _, _, _, _), do: :ok
 
   defp observe(entry, conn, opts) do
     case Progress.observe(entry, conn, api(opts)) do

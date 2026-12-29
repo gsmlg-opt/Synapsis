@@ -56,7 +56,13 @@ defmodule SynapsisSamgita.CoordinatorTest do
     install_execution_callbacks(server, state, owner)
 
     Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/context", fn conn ->
-      read_response(conn, state, :context, &context(&1.roles))
+      read_response(conn, state, :context, fn current ->
+        put_in(
+          context(current.roles),
+          ["project", "state"],
+          Map.get(current, :project_state, "active")
+        )
+      end)
     end)
 
     Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/events", fn conn ->
@@ -86,6 +92,9 @@ defmodule SynapsisSamgita.CoordinatorTest do
             |> Map.drop(["command_id"])
             |> Map.merge(%{
               "id" => id,
+              "project_id" => "project-1",
+              "adopted" => true,
+              "execution_hold" => false,
               "version" => 1,
               "state" => "open",
               "artifact_references" => []
@@ -93,6 +102,10 @@ defmodule SynapsisSamgita.CoordinatorTest do
 
           event = %{
             "type" => "task.created",
+            "actor" => "agent:" <> @manager,
+            "project_id" => "project-1",
+            "resource_type" => "task",
+            "after_state" => %{"version" => 1},
             "resource_id" => id,
             "command_id" => body["command_id"]
           }
@@ -106,6 +119,7 @@ defmodule SynapsisSamgita.CoordinatorTest do
            }}
         end)
 
+      if callback = Agent.get_and_update(state, &Map.pop(&1, :after_create)), do: callback.()
       send(owner, {:created, task})
       Stub.json(conn, 201, %{"data" => task})
     end)
@@ -136,6 +150,9 @@ defmodule SynapsisSamgita.CoordinatorTest do
 
               event = %{
                 "type" => "task.assigned",
+                "actor" => "agent:" <> @manager,
+                "project_id" => "project-1",
+                "resource_type" => "task",
                 "resource_id" => id,
                 "command_id" => body["command_id"]
               }
@@ -200,6 +217,7 @@ defmodule SynapsisSamgita.CoordinatorTest do
 
   def context(roles \\ ["manager"]) do
     %{
+      "project" => %{"id" => "project-1", "state" => "active"},
       "memberships" => [
         %{"agent_id" => @manager, "roles" => roles, "enabled" => true},
         %{"agent_id" => @worker, "roles" => ["worker"], "enabled" => true}
@@ -274,6 +292,36 @@ defmodule SynapsisSamgita.CoordinatorTest do
          }}
       end
     ]
+
+  defp sequence(url, options \\ []) do
+    {:ok, manager} =
+      Synapsis.AgentConfigs.create(%{name: "ordered-#{System.unique_integer([:positive])}"})
+
+    on_exit(fn -> Synapsis.AgentConfigs.delete(manager) end)
+
+    device =
+      if options[:socket],
+        do: manager_fixture(url, manager.id, nil),
+        else: devices(url, manager.id)
+
+    {:ok, _} =
+      Devices.put_coordination(device["id"], "project-1", [], options[:chat], "sequential")
+
+    {:ok, :new, request} = Coordination.enqueue(device["id"], event())
+
+    assert {:ok, %{"step" => 1, "phase" => "awaiting_results"} = first} =
+             Worker.run(request, opts(device))
+
+    assert map_size(first["children"]) == 1
+    assert map_size(first["commands"]) == 3
+    {device, first}
+  end
+
+  defp check(device, entry, overrides \\ []) do
+    assert {:ok, current} = Coordination.get(entry["id"])
+    assert {:ok, updated} = Worker.follow(current, Keyword.merge(opts(device), overrides))
+    updated
+  end
 
   defp install_execution_callbacks(server, state, owner) do
     Gaoxy.Test.stub(server, "POST", "/api/agent/projects/project-1/sessions", fn conn ->
@@ -422,6 +470,303 @@ defmodule SynapsisSamgita.CoordinatorTest do
     assert :ok = Worker.run(repeated, opts(device))
     assert Process.get(:plans) == 1
     assert length(Agent.get(state, & &1.writes)) == 5
+  end
+
+  test "ordered work waits for acceptance, continues from missed events and ends at the parent",
+       %{url: url, state: state} do
+    {device, first} = sequence(url, chat: "project-chat")
+    assert first["notification"]["text"] =~ "Step 1 of 2"
+    assert first["notification"]["text"] =~ "Next · `Verify`"
+    assert length(Agent.get(state, & &1.writes)) == 3
+
+    update_task(state, @one, "awaiting_review", 4, report(@one))
+    submitted = check(device, first)
+    assert submitted["phase"] == "awaiting_human_review"
+    assert submitted["notification"]["text"] =~ "Review and accept this step"
+    update_task(state, @one, "awaiting_review", 5, report(@one))
+    reviewed = check(device, submitted, now: System.system_time(:second) + 10_000)
+    assert reviewed["notification"] == submitted["notification"]
+    assert length(Agent.get(state, & &1.writes)) == 3
+
+    update_task(state, @one, "accepted", 6, report(@one))
+    second = check(device, reviewed)
+    assert second["step"] == 2
+    assert second["children"]["child-1"]["task_state"] == "accepted"
+    assert second["children"]["child-1"]["result"]["summary"] == "Verified remote output"
+    assert second["children"]["child-2"]["task_id"] == @two
+    assert second["notification"]["text"] =~ "Step 2 of 2"
+    assert second["notification"]["text"] =~ "1 accepted"
+    assert Map.take(second["commands"], Map.keys(first["commands"])) == first["commands"]
+    assert {:error, _} = Worker.follow(first, opts(device))
+    assert :ok = Worker.run(first, opts(device))
+    update_task(state, @two, "accepted", 7, report(@two))
+    done = check(device, second)
+    assert done["phase"] == "children_accepted"
+    assert done["notification"]["text"] =~ "Review the parent task separately"
+    assert :ok = Worker.follow(done, opts(device))
+    assert Agent.get(state, & &1.tasks[@root]["state"]) == "open"
+    assert length(Agent.get(state, & &1.writes)) == 5
+    assert Process.get(:plans) == 1
+  end
+
+  test "the last acceptance cannot hide a missed reopening of an earlier step",
+       %{url: url, state: state} do
+    {device, first} = sequence(url, chat: "project-chat")
+    update_task(state, @one, "accepted", 6, report(@one))
+    second = check(device, first)
+    update_task(state, @one, "open", 7, report(@one))
+    update_task(state, @two, "accepted", 6, report(@two))
+    pending = observe(device, @two, "task.decision_recorded", 32)
+    assert pending["phase"] == "ready_for_next_step"
+    refute pending["notification"]
+    blocked = check(device, second)
+    assert blocked["phase"] == "needs_attention"
+    assert blocked["children"]["child-1"]["reopened"]
+    refute blocked["notification"]["text"] =~ "All subtasks accepted"
+    update_task(state, @one, "accepted", 9, report(@one))
+    assert check(device, first)["phase"] == "children_accepted"
+    assert length(Agent.get(state, & &1.writes)) == 5
+  end
+
+  test "only new worker progress resets the quiet period and identical checks stay silent",
+       %{url: url, state: state} do
+    {device, first} = sequence(url, chat: "project-chat")
+    started = first["children"]["child-1"]["last_progress_at"]
+    before = check(device, first, now: started + 899)
+    assert before["notification"] == first["notification"]
+    stalled = check(device, first, now: started + 900)
+    assert stalled["phase"] == "needs_attention"
+    assert stalled["children"]["child-1"]["stalled"]
+    assert stalled["notification"]["text"] =~ "No progress for 15 minutes"
+    assert check(device, first, now: started + 1_800) == stalled
+
+    update_task(state, @one, "in_progress", 3)
+    progress = observe(device, @one, "attempt.progress", 10, %{"summary" => "Building"})
+    assert progress["phase"] == "awaiting_results"
+    refute progress["children"]["child-1"]["stalled"]
+    refute progress["notification"] == stalled["notification"]
+    last = progress["children"]["child-1"]["last_progress_at"]
+
+    assert {:ok, _} =
+             Coordination.update(first["id"], fn entry ->
+               {:ok, put_in(entry, ["children", "child-1", "last_progress_at"], last - 900)}
+             end)
+
+    repeated = observe(device, @one, "attempt.progress", 11, %{"summary" => "Building"})
+    assert repeated["children"]["child-1"]["stalled"]
+    resumed = observe(device, @one, "attempt.progress", 12, %{"summary" => "Testing"})
+    assert resumed["phase"] == "awaiting_results"
+    assert resumed["children"]["child-1"]["progress"] == "Testing"
+    assert length(Agent.get(state, & &1.writes)) == 3
+  end
+
+  test "a hold, rejection, altered tree or lost eligibility prevents any later assignment",
+       %{url: url, state: state} do
+    {device, first} = sequence(url, chat: "project-chat")
+    id = device["id"]
+    update_task(state, @one, "open", 4, report(@one))
+    rejected = check(device, first)
+    assert rejected["phase"] == "needs_attention"
+    assert rejected["children"]["child-1"]["reopened"]
+    update_task(state, @one, "accepted", 6, report(@one))
+
+    for {task_id, field, value, reason} <- [
+          {@root, "state", "cancelled", "parent_unavailable"},
+          {@root, "execution_hold", true, "parent_unavailable"},
+          {@one, "parent_task_id", @two, "tree_changed"},
+          {@one, "assignee_agent_id", @manager, "assignment_changed"},
+          {@one, "execution_hold", true, nil}
+        ] do
+      old = Agent.get(state, & &1.tasks[task_id][field])
+      Agent.update(state, &put_in(&1, [:tasks, task_id, field], value))
+      blocked = check(device, first)
+      assert blocked["phase"] == "needs_attention"
+      assert blocked["step_blocker"] == reason
+      assert check(device, first)["notification"] == blocked["notification"]
+      Agent.update(state, &put_in(&1, [:tasks, task_id, field], old))
+    end
+
+    Agent.update(state, &Map.put(&1, :project_state, "paused"))
+    assert check(device, first)["step_blocker"] == "project_inactive"
+    Agent.update(state, &Map.merge(&1, %{project_state: "active", roles: ["worker"]}))
+    assert check(device, first)["step_blocker"] == "responsible_manager_required"
+    Agent.update(state, &%{&1 | roles: ["manager"]})
+    owner = self()
+    Agent.update(state, &Map.put(&1, {:fail_once, :context}, {owner, 403}))
+    assert check(device, first)["step_blocker"] == "responsible_manager_required"
+    assert_receive {:read_failed, :context}
+    assert {:ok, _} = Devices.put_coordination(id, "project-1", [], "project-chat", "parallel")
+    assert check(device, first)["step_blocker"] == "sequence_paused"
+
+    worker = Enum.find(Devices.list(), &(&1["agent_id"] == @worker))
+    assert {:ok, _} = Devices.disable(worker["id"])
+    assert {:ok, _} = Devices.put_coordination(id, "project-1", [], "project-chat", "sequential")
+    blocked = check(device, first)
+    assert blocked["step_blocker"] == "assignee_unavailable"
+    assert check(device, first)["notification"] == blocked["notification"]
+    assert length(Agent.get(state, & &1.writes)) == 3
+    assert {:ok, _} = Devices.enable(worker["id"])
+    assert check(device, first)["step"] == 2
+    assert length(Agent.get(state, & &1.writes)) == 5
+  end
+
+  test "an incomplete read never advances and only persistent failures raise a single alert",
+       %{url: url, state: state} do
+    {device, first} = sequence(url, chat: "project-chat")
+    update_task(state, @one, "accepted", 5, report(@one))
+    owner = self()
+
+    [one, two, three, four] =
+      for _ <- 1..4 do
+        Agent.update(state, &Map.put(&1, {:fail_once, @one}, {owner, 503}))
+        entry = check(device, first)
+        assert_receive {:read_failed, @one}
+        assert entry["children"] == first["children"]
+        entry
+      end
+
+    assert one["notification"] == first["notification"]
+    assert two["notification"] == first["notification"]
+    assert three["phase"] == "needs_attention"
+    assert three["step_blocker"] == "progress_unavailable"
+    assert three == four
+    assert length(Agent.get(state, & &1.writes)) == 3
+    assert check(device, first)["step"] == 2
+  end
+
+  test "pausing between child creation and assignment preserves the unsent command",
+       %{url: url, state: state} do
+    {device, first} = sequence(url)
+    id = device["id"]
+    update_task(state, @one, "accepted", 6, report(@one))
+
+    Agent.update(
+      state,
+      &Map.put(&1, :after_create, fn ->
+        {:ok, _} = Devices.put_coordination(id, "project-1", [], nil, "parallel")
+      end)
+    )
+
+    paused = check(device, first)
+    assert paused["phase"] == "needs_attention"
+    assert paused["step_blocker"] == "sequence_paused"
+    assert paused["step"] == 1
+    assert paused["commands"]["child-2:create"]["status"] == "confirmed"
+    assert %{"status" => "ready", "command_id" => original} = paused["commands"]["child-2:assign"]
+    assert check(device, first) == paused
+    assert length(Agent.get(state, & &1.writes)) == 4
+
+    assert {:ok, _} = Devices.put_coordination(id, "project-1", [], nil, "sequential")
+    resumed = check(device, first)
+    assert resumed["step"] == 2
+    assert resumed["commands"]["child-2:assign"]["command_id"] == original
+    assert {:assign, %{"command_id" => ^original}} = Agent.get(state, &List.last(&1.writes))
+    assert length(Agent.get(state, & &1.writes)) == 5
+  end
+
+  test "an interrupted continuation only accepts the original manager's receipt and never repeats work",
+       %{url: url, state: state} do
+    {device, first} = sequence(url)
+    update_task(state, @one, "accepted", 6, report(@one))
+    second = check(device, first)
+    command_id = second["commands"]["child-2:assign"]["command_id"]
+
+    interrupt = fn ->
+      {:ok, interrupted} =
+        Coordination.update(first["id"], fn entry ->
+          {:ok,
+           entry
+           |> Map.merge(%{"step" => 1, "phase" => "dispatching"})
+           |> put_in(["commands", "child-2:assign", "status"], "requested")}
+        end)
+
+      interrupted
+    end
+
+    assert {:ok, %{"step" => 2, "phase" => "awaiting_results"}} =
+             Worker.run(interrupt.(), opts(device))
+
+    Agent.update(state, fn s ->
+      %{
+        s
+        | events:
+            Enum.map(s.events, fn e ->
+              if e["command_id"] == command_id,
+                do: Map.put(e, "actor", "agent:" <> @worker),
+                else: e
+            end)
+      }
+    end)
+
+    assert {:ok,
+            %{"phase" => "recovery_required", "last_error" => "assignment_outcome_unconfirmed"} =
+              stopped} =
+             Worker.run(interrupt.(), opts(device))
+
+    assert :ok = Worker.follow(stopped, opts(device))
+    assert :ok = Worker.run(stopped, opts(device))
+    assert length(Agent.get(state, & &1.writes)) == 5
+    assert Process.get(:plans) == 1
+  end
+
+  test "an exit after the next create is recovered by its exact receipt on the same socket",
+       %{url: url, state: state} do
+    {device, first} = sequence(url, socket: true)
+    socket = connect_manager(device)
+
+    await(fn ->
+      {:ok, entry} = Coordination.get(first["id"])
+      Map.has_key?(entry["children"]["child-1"], "execution_hold")
+    end)
+
+    owner = self()
+
+    Agent.update(
+      state,
+      &Map.put(&1, :after_create, fn ->
+        active = :sys.get_state(Coordinator).tasks
+
+        [pid] =
+          for {_, task} <- active, task[:check], task.entry["id"] == first["id"], do: task.pid
+
+        Process.exit(pid, :kill)
+        send(owner, :interrupted)
+      end)
+    )
+
+    update_task(state, @one, "accepted", 6, report(@one))
+    input = observation(@one, "task.decision_recorded", 34, %{})
+    send(socket, {:request, "project/event.receive", %{"event" => input}, "advance"})
+    assert_receive {:host_response, ^socket, "project/event.receive", {:ok, _}, _}, 3_000
+    assert_receive :interrupted, 3_000
+    assert_receive {:event_page, 0}, 3_000
+    await(fn -> match?({:ok, %{"step" => 2}}, Coordination.get(first["id"])) end)
+    assert length(Agent.get(state, & &1.writes)) == 5
+    assert Process.get(:plans) == 1
+  end
+
+  test "the manager follows a saved sequence after reconnect without a chat or open page",
+       %{url: url, state: state} do
+    {device, first} = sequence(url, socket: true)
+    update_task(state, @one, "accepted", 5, report(@one))
+    socket = connect_manager(device)
+    await(fn -> match?({:ok, %{"step" => 2}}, Coordination.get(first["id"])) end)
+    input = observation(@one, "task.decision_recorded", 33, %{})
+
+    for n <- 1..2 do
+      send(socket, {:request, "project/event.receive", %{"event" => input}, "replay-#{n}"})
+      assert_receive {:host_response, ^socket, "project/event.receive", {:ok, _}, _}, 3_000
+    end
+
+    await(fn ->
+      match?(
+        {:ok, %{"processing_status" => "completed"}},
+        Inbox.get(input["event_id"], device["id"])
+      )
+    end)
+
+    assert length(Agent.get(state, & &1.writes)) == 5
+    assert [%{"step" => 2, "counts" => %{accepted: 1}}] = Coordinator.list(device["id"])
   end
 
   test "non-manager and invalid assignees make no management writes", %{url: url, state: state} do
@@ -675,6 +1020,10 @@ defmodule SynapsisSamgita.CoordinatorTest do
               [
                 %{
                   "type" => "task.created",
+                  "actor" => "agent:" <> @manager,
+                  "project_id" => "project-1",
+                  "resource_type" => "task",
+                  "after_state" => %{"version" => 1},
                   "resource_id" => @root,
                   "command_id" => command_id,
                   "sequence" => 101
