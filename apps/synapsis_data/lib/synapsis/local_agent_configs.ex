@@ -1,6 +1,7 @@
 defmodule Synapsis.LocalAgentConfigs do
   @moduledoc "Context for local agent definitions persisted in `local_agents.toml`."
 
+  alias Synapsis.Samgita.SecretHub
   alias Synapsis.Config.Store
   alias Synapsis.Encrypted.Binary, as: EncryptedBinary
   alias Synapsis.LocalAgentConfig
@@ -58,6 +59,10 @@ defmodule Synapsis.LocalAgentConfigs do
   """
   @spec rotate_token(String.t()) :: {:ok, String.t()} | {:error, term()}
   def rotate_token(id) do
+    if SecretHub.managed?(:sigma), do: {:error, :managed_by_secrethub}, else: rotate_local(id)
+  end
+
+  defp rotate_local(id) do
     token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
 
     Store.with_write_lock(fn ->
@@ -81,6 +86,21 @@ defmodule Synapsis.LocalAgentConfigs do
   @spec resolve_token(String.t()) ::
           {:ok, String.t()} | {:error, :not_configured | :credential_unavailable}
   def resolve_token(id) do
+    case get(id) do
+      %LocalAgentConfig{url: url} -> resolve_token(id, url)
+      _ -> {:error, :not_configured}
+    end
+  end
+
+  def resolve_token(id, url) do
+    if SecretHub.managed?(:sigma) do
+      SecretHub.sigma(id, url)
+    else
+      local_token(id)
+    end
+  end
+
+  defp local_token(id) do
     case get(id) do
       %LocalAgentConfig{token_encrypted: encrypted} when is_binary(encrypted) ->
         decrypt(encrypted)

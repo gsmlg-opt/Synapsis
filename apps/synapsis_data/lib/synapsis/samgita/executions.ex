@@ -24,26 +24,35 @@ defmodule Synapsis.Samgita.Executions do
       "commands" => Map.new(~w(session claim start progress report), &{&1, Ecto.UUID.generate()})
     }
 
+    entry =
+      case event do
+        %{"payload" => %{"data" => %{"pilot_source_id" => source, "task_version" => version}}}
+        when is_binary(source) and is_integer(version) and version > 0 ->
+          Map.merge(entry, %{"pilot_source_id" => source, "assignment_version" => version})
+
+        _ ->
+          entry
+      end
+
     {:ok, key(id), entry}
   end
 
   defp reservation(_, _), do: {:error, :invalid_event}
 
   def enqueue(device_id, event) do
+    deadline = System.monotonic_time(:millisecond) + @timeout
+    receipt = %{compare: [], success: [], failure: []}
+
     with {:ok, key, entry} <- reservation(device_id, event) do
-      case Concord.Turso.txn(
-             %{
-               compare: [{:exists, key, :==, false}],
-               success: [{:put, key, entry, %{}}],
-               failure: []
-             },
-             timeout: @timeout
-           ) do
-        {:ok, %{succeeded: true}} ->
+      case reserve(key, entry, receipt, deadline) do
+        {:ok, %{succeeded: true}} when not is_map_key(entry, "pilot_source_id") ->
           {:ok, :new, entry}
 
-        {:ok, %{succeeded: false}} ->
-          with {:ok, entry} <- get(entry["id"]), do: {:ok, :existing, entry}
+        {:ok, %{succeeded: _}} ->
+          with {:ok, stored} <- get(entry["id"]) do
+            tag = if stored["commands"] == entry["commands"], do: :new, else: :existing
+            {:ok, tag, stored}
+          end
 
         error ->
           error
@@ -53,25 +62,66 @@ defmodule Synapsis.Samgita.Executions do
 
   @doc false
   def reserve_with_receipt(device_id, event, receipt, deadline) do
-    with {:ok, key, entry} <- reservation(device_id, event) do
-      new = %{
-        receipt
-        | compare: [{:exists, key, :==, false} | receipt.compare],
-          success: [{:put, key, entry, %{}} | receipt.success]
-      }
+    with {:ok, key, entry} <- reservation(device_id, event),
+         do: reserve(key, entry, receipt, deadline)
+  end
 
-      case commit_before(new, deadline) do
-        {:ok, %{succeeded: false}} ->
-          # A distinct event can refer to the same Task. Keep its original commands and phase.
-          commit_before(
-            %{receipt | compare: [{:exists, key, :==, true} | receipt.compare]},
-            deadline
-          )
+  defp reserve(key, entry, receipt, deadline) do
+    new = %{
+      receipt
+      | compare: [{:exists, key, :==, false} | receipt.compare],
+        success: [{:put, key, entry, %{}} | receipt.success]
+    }
 
-        result ->
-          result
-      end
+    case commit_before(new, deadline) do
+      {:ok, %{succeeded: false}} ->
+        reserve_existing(key, entry, receipt, deadline)
+
+      result ->
+        result
     end
+  end
+
+  # Only a later explicit assignment on the same pilot binding may rotate a
+  # completed journal. The version is checked again against Samgita before claim.
+  # The receipt, replacement and prior attempt evidence commit atomically.
+  defp reserve_existing(key, %{"pilot_source_id" => source} = entry, receipt, deadline) do
+    with remaining when remaining > 0 <- deadline - System.monotonic_time(:millisecond),
+         {:ok, %Concord.KV.Record{value: old, mod_revision: rev}} <-
+           Concord.KV.get(key, engine: :turso, metadata: true, timeout: remaining) do
+      writes =
+        if old["phase"] in ["completed", "ignored"] and old["pilot_source_id"] == source and
+             entry["assignment_version"] > old["assignment_version"] and
+             entry["event_id"] != old["event_id"] do
+          previous = Map.take(old, ~w(event_id assignment_version attempt_id runtime report))
+          next = Map.put(entry, "prior_attempts", [previous | Map.get(old, "prior_attempts", [])])
+          [{:put, key, next, %{}} | receipt.success]
+        else
+          receipt.success
+        end
+
+      if writes == [] and receipt.compare == [] do
+        {:ok, %{succeeded: false}}
+      else
+        commit_before(
+          %{
+            receipt
+            | compare: [{:mod_revision, key, :==, rev} | receipt.compare],
+              success: writes
+          },
+          deadline
+        )
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :timeout}
+    end
+  end
+
+  defp reserve_existing(_, _, %{compare: [], success: []}, _), do: {:ok, %{succeeded: false}}
+
+  defp reserve_existing(key, _, receipt, deadline) do
+    commit_before(%{receipt | compare: [{:exists, key, :==, true} | receipt.compare]}, deadline)
   end
 
   defp commit_before(spec, deadline) do

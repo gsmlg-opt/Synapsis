@@ -8,7 +8,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   use SynapsisWeb.ReactFormEvents
 
   alias Synapsis.SamgitaConfig
-  alias Synapsis.Samgita.{Devices, Inbox}
+  alias Synapsis.Samgita.{Devices, Inbox, SecretHub}
   alias SynapsisSamgita.{Coordinator, Events, Execution, Inbound}
   alias SynapsisSamgita.Coordinator.{Notifications, Progress, Settings}
 
@@ -58,14 +58,23 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   def handle_event("save_base_url", %{"base_url" => url}, socket) do
     case SamgitaConfig.put_base_url(url) do
       :ok -> {:noreply, socket |> load_config() |> put_flash(:info, "Samgita URL saved")}
+      {:error, :managed_by_secrethub} -> {:noreply, put_flash(socket, :error, "URL pinned by service configuration")}
       {:error, _} -> {:noreply, put_flash(socket, :error, "Enter an http(s) URL with a host")}
     end
   end
 
   def handle_event("rotate_secret", %{"kind" => kind}, socket)
       when is_map_key(@secret_labels, kind) do
-    {:ok, secret} = SamgitaConfig.rotate_secret(String.to_existing_atom(kind))
-    {:noreply, socket |> assign(revealed: %{kind: kind, secret: secret}) |> load_config()}
+    case SamgitaConfig.rotate_secret(String.to_existing_atom(kind)) do
+      {:ok, secret} ->
+        {:noreply, socket |> assign(revealed: %{kind: kind, secret: secret}) |> load_config()}
+
+      {:error, :managed_by_secrethub} ->
+        {:noreply, put_flash(socket, :error, "Rotate this credential in SecretHub")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Could not save the new credential")}
+    end
   end
 
   def handle_event("dismiss_secret", _params, socket),
@@ -679,7 +688,13 @@ defmodule SynapsisWeb.SamgitaLive.Index do
       <.dm_card id="samgita-connection" variant="bordered">
         <:title>Samgita address</:title>
         <div class="space-y-4">
+          <p :if={SecretHub.managed?(:base_url)} class="break-all text-sm">
+            {@config.base_url} · Pinned by service configuration
+          </p>
+          <p :if={SecretHub.managed?(:devices)} class="text-sm">SecretHub manages device tokens.</p>
+          <p :if={SecretHub.managed?(:github)} class="text-sm">SecretHub manages the pilot GitHub publisher credential.</p>
           <.react_form
+            :if={!SecretHub.managed?(:base_url)}
             for={%{}}
             id="samgita-url-form"
             values={%{"base_url" => @config.base_url || ""}}
@@ -714,12 +729,15 @@ defmodule SynapsisWeb.SamgitaLive.Index do
                 <div class="text-sm">
                   <div class="font-medium">{secret_label(kind)}</div>
                   <div data-role={"#{kind}-status"} class="text-xs text-on-surface-variant">
-                    {if Map.fetch!(@config, String.to_existing_atom(kind <> "?")),
-                      do: "configured",
-                      else: "not set"}
+                    {cond do
+                      SecretHub.managed?(kind) -> "Managed by SecretHub"
+                      Map.fetch!(@config, String.to_existing_atom(kind <> "?")) -> "configured"
+                      true -> "not set"
+                    end}
                   </div>
                 </div>
                 <.dm_btn
+                  :if={!SecretHub.managed?(kind)}
                   variant="ghost"
                   size="xs"
                   phx-click="rotate_secret"

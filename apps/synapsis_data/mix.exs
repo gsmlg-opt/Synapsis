@@ -35,6 +35,7 @@ defmodule SynapsisData.MixProject do
     # no Repo. Session/agent state lives in Concord; configs in files; memory in
     # the memory port.
     [
+      {:secrethub_sdk, "~> 1.0.0-rc.43"},
       {:ecto, "~> 3.15"},
       {:concord, "~> 3.3"},
       {:crontab, "~> 1.2"},

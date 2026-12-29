@@ -264,7 +264,7 @@ defmodule SynapsisLocalAgents.Sigma do
 
   @impl GenServer
   def handle_continue(:connect, %{config: config} = state) do
-    with {:ok, token} <- LocalAgentConfigs.resolve_token(config.id),
+    with {:ok, token} <- LocalAgentConfigs.resolve_token(config.id, config.url),
          {:ok, client} <- connect(config.url, token),
          _ref = Process.monitor(client),
          {:ok, %{"connection_id" => connection_id}} <- initialize(client) do

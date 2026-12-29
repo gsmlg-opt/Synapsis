@@ -7,7 +7,7 @@ defmodule SynapsisSamgita.Execution do
   require Logger
   alias Synapsis.Samgita.{Devices, Executions, Inbox}
   alias SynapsisSamgita.{API, Events, Inbound}
-  alias SynapsisSamgita.Execution.{Rebind, Receipts, Worker}
+  alias SynapsisSamgita.Execution.{Pilot, Rebind, Receipts, Worker}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -53,7 +53,18 @@ defmodule SynapsisSamgita.Execution do
           true -> {entry, nil}
         end
 
-      {:ok, %{execution: Executions.public(entry), task: task, operation: operation}}
+      result = %{execution: Executions.public(entry), task: task, operation: operation}
+
+      case entry do
+        %{"phase" => "recovery_required", "pilot" => %{}, "head_sha" => _} ->
+          publication = Pilot.observe(entry)
+
+          {:ok,
+           Map.merge(result, %{publication: publication, operation: operation || publication})}
+
+        _ ->
+          {:ok, result}
+      end
     end
   end
 
@@ -107,7 +118,12 @@ defmodule SynapsisSamgita.Execution do
 
   def handle_info({ref, _result}, state) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
-    {:noreply, Map.delete(state, ref)}
+    {active, rest} = Map.pop(state, ref)
+
+    case active do
+      %{pending: entry} -> {:noreply, launch(entry, rest)}
+      _ -> {:noreply, rest}
+    end
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
@@ -123,8 +139,13 @@ defmodule SynapsisSamgita.Execution do
     device_id = entry["device_id"]
 
     cond do
-      Enum.any?(state, fn {_ref, active} -> active.entry["id"] == entry["id"] end) ->
-        state
+      existing = Enum.find(state, fn {_ref, active} -> active.entry["id"] == entry["id"] end) ->
+        {ref, active} = existing
+
+        if entry["pilot_source_id"] &&
+             entry["assignment_version"] > active.entry["assignment_version"],
+           do: Map.put(state, ref, Map.put(active, :pending, entry)),
+           else: state
 
       not match?(%{state: :connected}, Inbound.status(device_id)) ->
         state

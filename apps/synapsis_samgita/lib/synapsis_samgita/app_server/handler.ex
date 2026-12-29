@@ -12,7 +12,7 @@ defmodule SynapsisSamgita.AppServer.Handler do
   require Logger
 
   alias SamgitaProtocol.Error
-  alias Synapsis.Samgita.Inbox
+  alias Synapsis.Samgita.{Coordination, Inbox}
   alias SynapsisSamgita.Events
 
   @impl true
@@ -86,8 +86,11 @@ defmodule SynapsisSamgita.AppServer.Handler do
   defp enqueue(nil, _entry), do: :ok
 
   defp enqueue(id, %{"processing_status" => "pending", "event" => event}) do
-    with :ok <- SynapsisSamgita.Execution.enqueue(id, event),
-         do: SynapsisSamgita.Coordinator.enqueue(id, event)
+    # Manager work was reserved with the receipt. Do not wait for a second
+    # storage operation or a network read on the receive deadline.
+    if Coordination.tracked?(event),
+      do: GenServer.cast(SynapsisSamgita.Coordinator, {:received, id, event}),
+      else: SynapsisSamgita.Execution.enqueue(id, event)
   end
 
   defp enqueue(_id, _entry), do: :ok

@@ -29,6 +29,64 @@ defmodule SynapsisSamgita.API do
   def get_task(conn, project_id, task_id),
     do: read(conn, "/projects/#{project_id}/tasks/#{task_id}", [])
 
+  def get_attempt_report(conn, project_id, attempt_id),
+    do: read(conn, "/projects/#{project_id}/attempts/#{attempt_id}/report", [])
+
+  # This read includes live, scoped repository and Issue checks on Samgita.
+  def get_pilot_source(conn, project_id, source_id) do
+    conn = Map.put_new(conn, :receive_timeout, 45_000)
+    read(conn, "/projects/#{project_id}/pilot_sources/#{source_id}", [])
+  end
+
+  def add_artifact(conn, project_id, task_id, attrs, opts \\ []),
+    do: write(conn, "/projects/#{project_id}/tasks/#{task_id}/artifacts", attrs, opts)
+
+  def github_mapping(conn, project_id, mapping_id),
+    do: find(conn, "/projects/#{project_id}/github/repositories", &(&1["id"] == mapping_id))
+
+  def github_delivery(conn, project_id, mapping_id, receipt_id),
+    do:
+      request(
+        conn,
+        :get,
+        "/projects/#{project_id}/github/repositories/#{mapping_id}/deliveries/#{receipt_id}",
+        raw: true
+      )
+
+  def find_delivery(conn, project_id, event_id),
+    do:
+      find(conn, "/projects/#{project_id}/deliveries", fn delivery ->
+        delivery["event_id"] == event_id and delivery["agent_id"] == conn.agent_id
+      end)
+
+  def get_delivery(conn, project_id, id),
+    do: read(conn, "/projects/#{project_id}/deliveries/#{id}", [])
+
+  # A large backlog can push the requested delivery beyond page one. Keep the
+  # full read under a single deadline, including re-reads after reconnection.
+  defp find(conn, path, predicate),
+    do: find(conn, path, predicate, 0, System.monotonic_time(:millisecond) + 20_000)
+
+  defp find(conn, path, predicate, offset, deadline) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    with true <- remaining > 0,
+         {:ok, page} when is_list(page) <-
+           read(Map.put(conn, :receive_timeout, min(remaining, @receive_timeout)), path,
+             limit: 100,
+             offset: offset
+           ) do
+      case Enum.find(page, predicate) do
+        nil when length(page) == 100 -> find(conn, path, predicate, offset + 100, deadline)
+        nil -> {:error, :not_found}
+        found -> {:ok, found}
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :timeout}
+    end
+  end
+
   @spec list_tasks(conn, String.t(), String.t()) :: result
   def list_tasks(conn, project_id, agent_id),
     do: read(conn, "/projects/#{project_id}/tasks", assignee_agent_id: agent_id, limit: 100)
@@ -186,7 +244,11 @@ defmodule SynapsisSamgita.API do
               {:error, _} -> body
             end
 
-          normalize({:ok, %{status: response.status, body: decoded}})
+          # GitHubController's single-object response is unwrapped, unlike
+          # DomainAPI's management endpoints.
+          if req_opts[:raw] && response.status == 200 && is_map(decoded),
+            do: {:ok, decoded},
+            else: normalize({:ok, %{status: response.status, body: decoded}})
 
         {:error, _} = error ->
           normalize(error)
