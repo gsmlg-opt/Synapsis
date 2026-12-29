@@ -83,8 +83,12 @@ defmodule SynapsisSamgita.Coordinator.Progress do
 
         _ ->
           with {:ok, task} <- api.get_task(conn, entry["project_id"], task_id),
-               :ok <- validate_task(task, entry["project_id"], task_id) do
+               :ok <- validate_task(task, entry["project_id"], task_id),
+               {:ok, task} <- verified_task(task, targets, event, conn, api) do
             each(targets, fn {parent, key} -> update(parent, [{key, task}], event) end)
+          else
+            :superseded -> :ok
+            error -> error
           end
       end
     end
@@ -119,6 +123,47 @@ defmodule SynapsisSamgita.Coordinator.Progress do
 
   defp validate_task(_, _, _), do: {:error, :task_mismatch}
 
+  # The latest submission can change before a delayed event is processed.
+  # Use it as an identity check only. A local transcript is not PR evidence.
+  defp verified_task(task, targets, event, conn, api) do
+    pilots =
+      for {parent, _} <- targets,
+          parent["event"]["type"] == "github.issues",
+          do: SynapsisSamgita.Coordinator.Issue.source(parent)
+
+    current = get_in(task, ["latest_report", "attempt_id"])
+
+    id =
+      if event["type"] in ~w(attempt.reported attempt.effects_resolved),
+        do: get_in(event, ["payload", "resource_id"]),
+        else: current
+
+    cond do
+      pilots == [] ->
+        {:ok, task}
+
+      !Enum.all?(pilots, &SynapsisSamgita.Coordinator.Issue.same_source?(&1, task["pilot"])) ->
+        {:error, :task_source_mismatch}
+
+      is_binary(current) and id != current ->
+        :superseded
+
+      task["state"] not in @terminal or not is_binary(id) ->
+        {:ok, Map.delete(task, "latest_report")}
+
+      true ->
+        with {:ok, report} <- api.get_attempt_report(conn, task["project_id"], id),
+             true <-
+               report["attempt_id"] == id and report["task_id"] == task["id"] and
+                 report["agent_id"] == task["assignee_agent_id"] do
+          {:ok, Map.put(task, "latest_report", report)}
+        else
+          false -> {:error, :attempt_report_mismatch}
+          error -> error
+        end
+    end
+  end
+
   @doc "Re-read only this tree, with the selected device's current authority."
   def refresh(device_id, id) do
     with {:ok, %{"device_id" => ^device_id} = parent} <- Coordination.get(id),
@@ -139,7 +184,8 @@ defmodule SynapsisSamgita.Coordinator.Progress do
   defp read_children(parent, conn) do
     Enum.reduce_while(parent["children"], {:ok, []}, fn {key, child}, {:ok, tasks} ->
       with {:ok, task} <- API.get_task(conn, parent["project_id"], child["task_id"]),
-           :ok <- validate_task(task, parent["project_id"], child["task_id"]) do
+           :ok <- validate_task(task, parent["project_id"], child["task_id"]),
+           {:ok, task} <- verified_task(task, [{parent, key}], %{}, conn, API) do
         {:cont, {:ok, [{key, task} | tasks]}}
       else
         error -> {:halt, error}
@@ -293,7 +339,7 @@ defmodule SynapsisSamgita.Coordinator.Progress do
   defp field(_, _), do: nil
 
   defp terminal(parent, task, id, state, remote) do
-    local = local_result(parent, task, id)
+    local = if parent["event"]["type"] != "github.issues", do: local_result(parent, task, id)
 
     refs =
       Enum.filter(

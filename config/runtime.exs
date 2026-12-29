@@ -138,6 +138,16 @@ config :synapsis_agent,
          path: diffs_url[:path] || ""
        })
 
+if raw = System.get_env("SYNAPSIS_ISSUE_WORKSPACES") do
+  case JSON.decode(raw) do
+    {:ok, workspaces} when is_map(workspaces) ->
+      config :synapsis_samgita, :issue_workspaces, workspaces
+
+    _ ->
+      raise "SYNAPSIS_ISSUE_WORKSPACES must be a repository map"
+  end
+end
+
 if raw = System.get_env("SYNAPSIS_SECRETHUB_REFS") do
   valid_url = fn url ->
     is_binary(url) and

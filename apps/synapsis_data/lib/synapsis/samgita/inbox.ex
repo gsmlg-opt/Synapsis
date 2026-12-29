@@ -16,7 +16,7 @@ defmodule Synapsis.Samgita.Inbox do
 
   Data only — callers broadcast changes.
   """
-  alias Synapsis.Samgita.Executions
+  alias Synapsis.Samgita.{Coordination, Executions}
 
   @prefix "coord/samgita/inbox/"
   # `~` is outside the base64url alphabet of entry keys, so these never collide.
@@ -24,6 +24,7 @@ defmodule Synapsis.Samgita.Inbox do
   @indexed_marker @prefix <> "~indexed"
   @device_prefix @prefix <> "~device/"
   @assignments_restored @prefix <> "~task-reservations-v1"
+  @coordination_restored @prefix <> "~coordination-reservations-v1"
   @timeout 5_000
   @write_budget_ms 4_000
   @cas_attempts 3
@@ -70,51 +71,64 @@ defmodule Synapsis.Samgita.Inbox do
   end
 
   @doc "Backfill pending device assignments accepted before atomic Task reservation."
-  def restore_assignment_reservations do
-    case Concord.Turso.get(@assignments_restored, timeout: @timeout) do
+  def restore_assignment_reservations, do: restore(@assignments_restored, Executions)
+
+  @doc "Repair pending manager receipts written before atomic coordination reservations."
+  def restore_coordination_reservations, do: restore(@coordination_restored, Coordination)
+
+  defp restore(marker, store) do
+    case Concord.Turso.get(marker, timeout: @timeout) do
       {:ok, true} ->
         :ok
 
       {:error, :not_found} ->
-        with :ok <- restore_page(prefix: @device_prefix),
-             do: Concord.Turso.put(@assignments_restored, true, timeout: @timeout)
+        with :ok <- restore_page(store, prefix: @device_prefix),
+             do: Concord.Turso.put(marker, true, timeout: @timeout)
 
       error ->
         error
     end
   end
 
-  defp restore_page(selection) do
+  defp restore_page(store, selection) do
     opts = selection ++ [order: :desc, limit: 100, timeout: @timeout, queue: true]
 
     with {:ok, records, page} <- Concord.Turso.list(opts),
-         :ok <- Enum.reduce_while(records, :ok, &restore_record/2) do
-      if page.has_more, do: restore_page(range: {@device_prefix, page.last_key}), else: :ok
+         :ok <- Enum.reduce_while(records, :ok, &restore_record(&1, &2, store)) do
+      if page.has_more, do: restore_page(store, range: {@device_prefix, page.last_key}), else: :ok
     end
   end
 
-  defp restore_record(record, :ok) do
+  defp reservation(%{"type" => "task.assigned", "task_ref" => task, "project_ref" => project})
+       when is_binary(task) and is_binary(project), do: Executions
+
+  defp reservation(event), do: if(Coordination.tracked?(event), do: Coordination)
+
+  defp restore_record(record, :ok, store) do
     case Concord.Compression.decompress(record.value) do
       %{
         "processing_status" => "pending",
         "device_id" => id,
-        "event" =>
-          %{"type" => "task.assigned", "task_ref" => task, "project_ref" => project} = event
+        "event" => event
       }
-      when is_binary(id) and is_binary(task) and is_binary(project) ->
-        # A concurrent completion or removal must not resurrect this assignment.
-        receipt = %{
-          compare: [{:mod_revision, record.key, :==, record.mod_revision}],
-          success: [],
-          failure: []
-        }
+      when is_binary(id) ->
+        if reservation(event) == store do
+          # A concurrent completion or removal must not resurrect this assignment.
+          receipt = %{
+            compare: [{:mod_revision, record.key, :==, record.mod_revision}],
+            success: [],
+            failure: []
+          }
 
-        deadline = System.monotonic_time(:millisecond) + @write_budget_ms
+          deadline = System.monotonic_time(:millisecond) + @write_budget_ms
 
-        case Executions.reserve_with_receipt(id, event, receipt, deadline) do
-          {:ok, %{succeeded: true}} -> {:cont, :ok}
-          {:ok, %{succeeded: false}} -> {:halt, {:error, :resource_conflict}}
-          error -> {:halt, error}
+          case store.reserve_with_receipt(id, event, receipt, deadline) do
+            {:ok, %{succeeded: true}} -> {:cont, :ok}
+            {:ok, %{succeeded: false}} -> {:halt, {:error, :resource_conflict}}
+            error -> {:halt, error}
+          end
+        else
+          {:cont, :ok}
         end
 
       _ ->
@@ -274,6 +288,12 @@ defmodule Synapsis.Samgita.Inbox do
           %{"device_id" => id, "event" => %{"type" => "task.assigned"} = event}
           when is_binary(id) ->
             Executions.reserve_with_receipt(id, event, spec, deadline)
+
+          %{"device_id" => id, "event" => event}
+          when is_binary(id) ->
+            if Coordination.tracked?(event),
+              do: Coordination.reserve_with_receipt(id, event, spec, deadline),
+              else: Concord.Turso.txn(spec, timeout: timeout)
 
           _ ->
             Concord.Turso.txn(spec, timeout: timeout)

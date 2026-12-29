@@ -1,6 +1,6 @@
 defmodule SynapsisSamgita.Coordinator do
   @moduledoc """
-  Coordinates explicit manual project requests for a responsible manager device.
+  Coordinates manual project requests and eligible GitHub Issues for a responsible manager.
   Only queued requests may decompose. Durable commands are reconciled after
   interruption; unknown effects never authorize another task tree or execution.
   """
@@ -10,8 +10,7 @@ defmodule SynapsisSamgita.Coordinator do
   alias SynapsisSamgita.{Events, Inbound}
   alias SynapsisSamgita.Coordinator.{Notifications, Progress, Worker}
 
-  @types ~w(manual.triggered attempt.started attempt.progress attempt.reported
-            attempt.expired attempt.effects_resolved task.decision_recorded task.transitioned)
+  @types Coordination.event_types()
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -19,9 +18,13 @@ defmodule SynapsisSamgita.Coordinator do
 
   def enqueue(device_id, %{"type" => type} = event)
       when is_binary(device_id) and type in @types do
-    with {:ok, _tag, entry} <- Coordination.enqueue(device_id, event) do
+    with true <- Coordination.tracked?(event),
+         {:ok, _tag, entry} <- Coordination.enqueue(device_id, event) do
       GenServer.cast(__MODULE__, {:queued, entry})
       :ok
+    else
+      false -> :ok
+      error -> error
     end
   end
 
@@ -37,7 +40,7 @@ defmodule SynapsisSamgita.Coordinator do
   def list(device_id \\ nil) do
     case Coordination.list(device_id) do
       entries when is_list(entries) ->
-        Enum.filter(entries, &(&1["event"]["type"] == "manual.triggered"))
+        Enum.filter(entries, &Coordination.request?(&1["event"]))
         |> Notifications.with_receipts()
         |> Enum.map(fn entry ->
           entry |> Coordination.public() |> Map.put("counts", Progress.counts(entry))
@@ -53,28 +56,42 @@ defmodule SynapsisSamgita.Coordinator do
   def init(opts) do
     Process.flag(:trap_exit, true)
     Events.subscribe_devices()
-    {:ok, %{tasks: %{}, opts: opts}, {:continue, :restore}}
+    {:ok, %{tasks: %{}, opts: opts, waiting: %{}, timer: nil}, {:continue, :restore}}
   end
 
   @impl true
   def handle_continue(:restore, state) do
-    # Inbox acceptance and enqueue are independent commits. Recover the small
-    # gap before acknowledgement, as well as journaled interrupted work.
-    for entry <- Inbox.list(1_000),
-        is_binary(entry["device_id"]),
-        entry["processing_status"] == "pending",
-        entry["event"]["type"] in @types do
-      Coordination.enqueue(entry["device_id"], entry["event"])
+    case Inbox.restore_coordination_reservations() do
+      :ok -> :ok
+      {:error, _} -> Process.send_after(self(), :restore_reservations, 5_000)
     end
 
     {:noreply, Enum.reduce(entries(nil), state, &launch/2)}
   end
 
   @impl true
+  def handle_cast({:received, device_id, event}, state) do
+    case Coordination.get_for_event(device_id, event) do
+      {:ok, entry} ->
+        {:noreply, launch(entry, state)}
+
+      _ ->
+        Process.send_after(self(), :restore_reservations, 5_000)
+        {:noreply, state}
+    end
+  end
+
   def handle_cast({:queued, entry}, state), do: {:noreply, launch(entry, state)}
   def handle_cast({:notify, id}, state), do: {:noreply, notify(state, id, 0)}
 
   @impl true
+  def handle_info(:restore_reservations, state), do: handle_continue(:restore, state)
+
+  def handle_info(:wake_issues, state) do
+    queued = state.waiting |> Map.values() |> Enum.sort_by(& &1["updated_at"])
+    {:noreply, Enum.reduce(queued, %{state | waiting: %{}, timer: nil}, &launch/2)}
+  end
+
   def handle_info({:samgita_device_status, %{state: :connected, device_id: id}}, state),
     do: {:noreply, Enum.reduce(entries(id), state, &launch/2)}
 
@@ -122,6 +139,24 @@ defmodule SynapsisSamgita.Coordinator do
           notify(state, id, 0, false)
         end
 
+      %{entry: %{"event" => %{"type" => "github.issues"}} = entry} ->
+        case result do
+          {:ok, %{"phase" => phase} = updated} when phase in ~w(pilot_waiting reporting) ->
+            wait_for_slot(updated, state)
+
+          {:ok, updated} ->
+            Notifications.schedule(updated)
+            state
+
+          _ ->
+            # A supervised failure may have interrupted a request after its
+            # command was journaled. Read the current phase before continuing.
+            case Coordination.get(entry["id"]) do
+              {:ok, current} -> wait_for_slot(current, state)
+              _ -> state
+            end
+        end
+
       %{attempt: attempt} ->
         case result do
           {:ok, %{"phase" => "recovering", "id" => id}} when attempt < 3 ->
@@ -163,12 +198,49 @@ defmodule SynapsisSamgita.Coordinator do
   defp active?(state, id),
     do: Enum.any?(state.tasks, fn {_, value} -> value.entry["id"] == id end)
 
-  defp launch(entry, state, attempt \\ 0) do
+  # Serialize local intake by project. The authority checks actual Task
+  # capacity on source read and creation, including work from other managers.
+  # Observations and notifications never need that slot.
+  defp launch(entry, state, attempt \\ 0)
+
+  defp launch(%{"event" => %{"type" => "github.issues"}} = entry, state, attempt) do
+    id = entry["id"]
+
+    cond do
+      active?(state, id) ->
+        state
+
+      entry["phase"] not in ~w(queued pilot_waiting planning planned dispatching reporting) ->
+        Notifications.schedule(entry)
+        state
+
+      (entry["retry_at"] || 0) > System.system_time(:millisecond) ->
+        wait_for_slot(entry, state)
+
+      Enum.any?(state.tasks, fn {_, task} ->
+        task.entry["project_id"] == entry["project_id"] and
+          task.entry["event"]["type"] == "github.issues" and !Map.has_key?(task, :notify)
+      end) ->
+        wait_for_slot(entry, state)
+
+      true ->
+        start_worker(entry, %{state | waiting: Map.delete(state.waiting, id)}, attempt)
+    end
+  end
+
+  defp launch(entry, state, attempt), do: start_worker(entry, state, attempt)
+
+  defp wait_for_slot(entry, state) do
+    timer = state.timer || Process.send_after(self(), :wake_issues, 1_000)
+    %{state | waiting: Map.put(state.waiting, entry["id"], entry), timer: timer}
+  end
+
+  defp start_worker(entry, state, attempt) do
     Notifications.schedule(entry)
     phase = entry["phase"]
 
     if !active?(state, entry["id"]) and
-         phase in ~w(queued planning planned dispatching recovering) and
+         phase in ~w(queued pilot_waiting planning planned dispatching recovering reporting) and
          match?(%{state: :connected}, Inbound.status(entry["device_id"])) do
       owner = self()
 
