@@ -84,6 +84,31 @@ defmodule Synapsis.Samgita.Devices do
 
   def disable(id), do: update(id, &{:ok, Map.put(&1, "enabled", false)})
 
+  @doc "Per-project manager choices. Existing devices default to local workers and no chat."
+  def coordination(id, project_id) do
+    with {:ok, %{"kind" => "device", "forgotten" => false} = device} <- Store.get(:samgita, id),
+         %{} = settings <- get_in(device, ["coordination", project_id]) do
+      Map.take(settings, ~w(remote_worker_ids chat_id))
+    else
+      _ -> %{}
+    end
+  end
+
+  def put_coordination(id, project_id, worker_ids, chat_id)
+      when is_binary(project_id) and is_list(worker_ids) and
+             (is_nil(chat_id) or is_binary(chat_id)) do
+    update(id, fn
+      %{"enabled" => true, "forgotten" => false, "source_kind" => "agent"} = device ->
+        settings = %{"remote_worker_ids" => Enum.uniq(worker_ids)}
+        settings = if chat_id, do: Map.put(settings, "chat_id", chat_id), else: settings
+        projects = Map.put(device["coordination"] || %{}, project_id, settings)
+        {:ok, Map.put(device, "coordination", projects)}
+
+      _ ->
+        {:error, :device_unavailable}
+    end)
+  end
+
   def forget(id),
     do:
       update(id, fn entry ->

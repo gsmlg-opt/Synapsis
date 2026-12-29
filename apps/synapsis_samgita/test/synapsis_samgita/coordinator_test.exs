@@ -56,8 +56,7 @@ defmodule SynapsisSamgita.CoordinatorTest do
     install_execution_callbacks(server, state, owner)
 
     Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/context", fn conn ->
-      roles = Agent.get(state, & &1.roles)
-      Stub.json(conn, 200, %{"data" => context(roles)})
+      read_response(conn, state, :context, &context(&1.roles))
     end)
 
     Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/events", fn conn ->
@@ -113,7 +112,7 @@ defmodule SynapsisSamgita.CoordinatorTest do
 
     for id <- [@root, @one, @two] do
       Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/tasks/#{id}", fn conn ->
-        Stub.json(conn, 200, %{"data" => Agent.get(state, &Map.fetch!(&1.tasks, id))})
+        read_response(conn, state, id, &Map.fetch!(&1.tasks, id))
       end)
 
       Gaoxy.Test.stub(
@@ -176,6 +175,17 @@ defmodule SynapsisSamgita.CoordinatorTest do
     end)
 
     %{server: server, state: state, url: Gaoxy.Test.url(server) |> String.trim_trailing("/")}
+  end
+
+  defp read_response(conn, state, key, fetch) do
+    case Agent.get_and_update(state, &Map.pop(&1, {:fail_once, key})) do
+      nil ->
+        Stub.json(conn, 200, %{"data" => Agent.get(state, fetch)})
+
+      {owner, status} ->
+        send(owner, {:read_failed, key})
+        Stub.json(conn, status, %{"errors" => %{"code" => "unavailable"}})
+    end
   end
 
   defp clear! do
@@ -432,6 +442,213 @@ defmodule SynapsisSamgita.CoordinatorTest do
              )
   end
 
+  test "a saved plan cannot create a root after its remote worker is deselected",
+       %{url: url, state: state} do
+    {:ok, device} = Devices.select("agent", "manager", "Manager", "synapsis", url)
+    {:ok, :new, request} = Coordination.enqueue(device["id"], event())
+
+    {:ok, planned} =
+      Coordination.update(request["id"], fn current ->
+        {:ok, Map.merge(current, %{"phase" => "planned", "plan" => plan(@worker)})}
+      end)
+
+    assert {:ok, %{"last_error" => "assignee_unavailable"}} = Worker.run(planned, opts(device))
+    assert Agent.get(state, & &1.writes) == []
+    refute Process.get(:plans)
+  end
+
+  test "another host's worker requires explicit selection for this manager and project",
+       %{url: url, state: state} do
+    alias SynapsisSamgita.Coordinator.Settings
+    {:ok, device} = Devices.select("agent", "manager", "Manager", "synapsis", url)
+
+    {:ok, device} =
+      Devices.record_connection(device["id"], %{
+        "id" => "connection-1",
+        "agent_id" => @manager,
+        "generation" => 1
+      })
+
+    {:ok, _} = Devices.put_coordination(device["id"], "other-project", [@worker], nil)
+
+    {:ok, :new, request} = Coordination.enqueue(device["id"], event("no-grant"))
+    assert {:ok, %{"phase" => "blocked"}} = Worker.run(request, opts(device))
+    refute Process.get(:plans)
+    assert Agent.get(state, & &1.writes) == []
+
+    {:ok, _} =
+      Devices.put_coordination(device["id"], "project-1", [@manager, @worker, "foreign"], nil)
+
+    assert Settings.candidates(device, "project-1", context()) == [@worker]
+    disabled = put_in(context(), ["memberships", Access.at(1), "enabled"], false)
+    assert Settings.candidates(device, "project-1", disabled) == []
+    {:ok, :new, request} = Coordination.enqueue(device["id"], event("selected"))
+    assert {:ok, %{"phase" => "awaiting_results"} = parent} = Worker.run(request, opts(device))
+    refute parent["notification"]
+    assert length(Agent.get(state, & &1.writes)) == 5
+
+    devices(url)
+    local = Enum.find(Devices.list(), &(&1["agent_id"] == @worker))
+    {:ok, _} = Devices.disable(local["id"])
+    assert Settings.candidates(device, "project-1", context()) == []
+  end
+
+  test "project milestones follow the authoritative Task through review, rejection and acceptance",
+       %{url: url, state: state} do
+    device = devices(url)
+    {:ok, _} = Devices.put_coordination(device["id"], "project-1", [], "configured-chat")
+    {:ok, :new, parent} = Coordination.enqueue(device["id"], event())
+    assert {:ok, assigned} = Worker.run(parent, opts(device))
+    assert %{"status" => "pending", "chat_id" => "configured-chat"} = assigned["notification"]
+
+    update_task(state, @one, "in_progress", 3)
+    started = observe(device, @one, "attempt.started", 11)
+    assert started["counts"].running == 1
+    progress = observe(device, @one, "attempt.progress", 12, %{"summary" => "Running tests"})
+    assert progress["children"]["child-1"]["progress"] == "Running tests"
+    assert progress["notification"] == assigned["notification"]
+
+    update_task(state, @one, "awaiting_review", 4, report(@one))
+    partial = observe(device, @one, "attempt.reported", 13)
+    assert partial["phase"] == "awaiting_results"
+    assert partial["counts"].review == 1
+    assert partial["notification"]["id"] != assigned["notification"]["id"]
+    assert partial["notification"]["text"] =~ "Verified remote output"
+    refute partial["notification"]["text"] =~ "hidden"
+    child = partial["children"]["child-1"]
+    assert child["evidence_scope"] == "samgita_execution_report"
+    assert child["result"] == %{"summary" => "Verified remote output", "reference" => "ref"}
+    refute child["progress"]
+
+    update_task(state, @two, "awaiting_review", 5, report(@two))
+    ready = observe(device, @two, "attempt.reported", 15)
+    assert ready["phase"] == "awaiting_human_review"
+    assert ready["counts"].review == 2
+    # A review by itself is not acceptance and must not produce another announcement.
+    update_task(state, @two, "awaiting_review", 6, report(@two))
+    reviewed = observe(device, @two, "task.decision_recorded", 16)
+    assert reviewed["notification"] == ready["notification"]
+    update_task(state, @two, "accepted", 7, report(@two))
+    partial = observe(device, @two, "task.decision_recorded", 17)
+    assert partial["phase"] == "awaiting_human_review"
+    assert %{review: 1, accepted: 1} = partial["counts"]
+
+    update_task(state, @one, "open", 5, report(@one))
+    rejected = observe(device, @one, "task.decision_recorded", 18, %{"verdict" => "reject"})
+    assert rejected["phase"] == "needs_attention"
+    assert rejected["counts"].attention == 1
+    assert rejected["children"]["child-1"]["reopened"]
+    refute rejected["children"]["child-1"]["attempt_id"]
+    refute rejected["children"]["child-1"]["result"]
+
+    update_task(state, @one, "in_progress", 6)
+    assert observe(device, @one, "attempt.started", 19)["phase"] == "awaiting_results"
+    update_task(state, @one, "accepted", 8, report(@one))
+    done = observe(device, @one, "task.decision_recorded", 22)
+    assert done["phase"] == "children_accepted"
+    assert done["counts"].accepted == 2
+    assert done["notification"]["text"] =~ "All subtasks accepted"
+
+    # Neither a lower sequence nor a regressed Task version may undo acceptance.
+    update_task(state, @one, "blocked", 8)
+    assert observe(device, @one, "task.transitioned", 21)["notification"] == done["notification"]
+    update_task(state, @one, "in_progress", 7)
+    assert observe(device, @one, "attempt.started", 23)["phase"] == "children_accepted"
+    update_task(state, @one, "blocked", 9)
+    blocked = observe(device, @one, "attempt.expired", 24)
+    assert blocked["phase"] == "needs_attention"
+    assert blocked["children"]["child-1"]["attempt_state"] == "expired"
+    assert Process.get(:plans) == 1
+    assert length(Agent.get(state, & &1.writes)) == 5
+  end
+
+  test "foreign or mismatched evidence never enters this tree's result or chat",
+       %{url: url, state: state} do
+    device = devices(url)
+    {:ok, _} = Devices.put_coordination(device["id"], "project-1", [], "configured-chat")
+    {:ok, :new, request} = Coordination.enqueue(device["id"], event())
+    {:ok, _} = Worker.run(request, opts(device))
+
+    for {wrong, seq} <-
+          Enum.with_index(
+            [
+              report(@two),
+              Map.put(report(@one), "agent_id", @manager),
+              Map.put(report(@one), "attempt_id", "other")
+            ],
+            30
+          ) do
+      update_task(state, @one, "awaiting_review", seq, wrong)
+      parent = observe(device, @one, "attempt.reported", seq)
+      refute parent["children"]["child-1"]["result"]
+      refute parent["notification"]["text"] =~ "Verified remote output"
+    end
+
+    update_task(state, @one, "failed", 42, report(@one, "failed"))
+    failed = observe(device, @one, "attempt.reported", 42, %{"state" => "failed"})
+    assert failed["phase"] == "needs_attention"
+    assert failed["children"]["child-1"]["attempt_state"] == "failed"
+    assert failed["children"]["child-1"]["result"]["summary"] == "Verified remote output"
+    assert failed["notification"]["chat_id"] == "configured-chat"
+  end
+
+  defp update_task(state, task_id, status, version, report \\ nil) do
+    Agent.update(state, fn current ->
+      update_in(
+        current,
+        [:tasks, task_id],
+        &Map.merge(&1, %{"state" => status, "version" => version, "latest_report" => report})
+      )
+    end)
+  end
+
+  defp report(id, status \\ "succeeded") do
+    %{
+      "task_id" => id,
+      "attempt_id" => "attempt-#{id}",
+      "agent_id" => @worker,
+      "state" => status,
+      "outcome" => %{
+        "status" => status,
+        "result" => %{
+          "summary" => "Verified remote output",
+          "reference" => "ref",
+          "status" => String.duplicate("汉", 667),
+          "runtime" => %{"session_id" => "hidden"}
+        }
+      }
+    }
+  end
+
+  defp observe(device, task_id, type, seq, data \\ %{}) do
+    input = observation(task_id, type, seq, data)
+    {:ok, :new, entry} = Coordination.enqueue(device["id"], input)
+    assert {:ok, %{"phase" => "completed"}} = Worker.run(entry, opts(device))
+    assert :ok = Worker.run(entry, opts(device))
+    [parent] = Coordinator.list(device["id"])
+    parent
+  end
+
+  defp observation(task_id, type, seq, data) do
+    resource = if String.starts_with?(type, "task."), do: "task", else: "attempt"
+    id = if resource == "task", do: task_id, else: "attempt-#{task_id}"
+
+    Map.merge(event("update-#{seq}"), %{
+      "type" => type,
+      "task_ref" => task_id,
+      "payload" => %{
+        "sequence" => seq,
+        "resource_type" => resource,
+        "resource_id" => id,
+        "data" =>
+          Map.merge(
+            %{"task_id" => task_id, "state" => "succeeded", "chat_id" => "forged"},
+            data
+          )
+      }
+    })
+  end
+
   test "interrupted create reconciles the stored command receipt without replay or decomposition",
        %{url: url, state: state} do
     device = devices(url)
@@ -592,6 +809,224 @@ defmodule SynapsisSamgita.CoordinatorTest do
              MapSet.new(1..101, &{"paged-device", "page-#{&1}"})
   end
 
+  defp manager_fixture(http_url, source_id, worker_id) do
+    listener =
+      start_supervised!(
+        {Gaoxy.HTTP,
+         id: :coordinator_fixture,
+         plug: {Host, [test: self(), http_url: http_url]},
+         ip: {127, 0, 0, 1},
+         port: 0}
+      )
+
+    %{local: {:ok, {_, port}}} = Gaoxy.info(listener, :coordinator_fixture)
+    devices("http://127.0.0.1:#{port}", source_id, worker_id)
+  end
+
+  defp connect_manager(device) do
+    id = device["id"]
+    SynapsisSamgita.Events.subscribe_devices()
+    # This device has a confirmed registration; native bootstrap establishes a new generation.
+    assert {:ok, _} = Inbound.connect(id)
+    assert_receive {:bootstrap, socket, _}, 3_000
+
+    send(
+      socket,
+      {:approve,
+       %{
+         "id" => "connection-2",
+         "agent_id" => @manager,
+         "generation" => 2,
+         "expires_at" => "2099-01-01T00:00:00Z"
+       }}
+    )
+
+    assert_receive {:native_ready, ^socket}, 3_000
+    assert_receive {:samgita_device_status, %{state: :connected, device_id: ^id}}, 3_000
+    socket
+  end
+
+  test "transient reads recover on the same socket without planning or dispatching twice",
+       %{url: url, state: state} do
+    device = manager_fixture(url, "planner", nil)
+    id = device["id"]
+    {:ok, :new, request} = Coordination.enqueue(id, event())
+    assert {:ok, _} = Worker.run(request, opts(device))
+    socket = connect_manager(device)
+    update_task(state, @one, "awaiting_review", 4, report(@one))
+    owner = self()
+
+    Agent.update(
+      state,
+      &Map.merge(&1, %{
+        {:fail_once, :context} => {owner, 503},
+        {:fail_once, @one} => {owner, 503}
+      })
+    )
+
+    input = observation(@one, "attempt.reported", 45, %{})
+    send(socket, {:request, "project/event.receive", %{"event" => input}, "observe"})
+    assert_receive {:host_response, ^socket, "project/event.receive", {:ok, _}, _}, 3_000
+    assert_receive {:read_failed, :context}, 3_000
+    assert_receive {:read_failed, @one}, 3_000
+
+    await(
+      fn ->
+        match?({:ok, %{"processing_status" => "completed"}}, Inbox.get(input["event_id"], id))
+      end,
+      250
+    )
+
+    assert [%{"counts" => %{review: 1}}] = Coordinator.list(id)
+
+    Agent.update(state, &Map.put(&1, {:fail_once, :context}, {owner, 403}))
+    {:ok, :new, denied} = Coordination.enqueue(id, observation(@one, "attempt.reported", 46, %{}))
+    assert {:ok, %{"phase" => "blocked"}} = Worker.run(denied, opts(device))
+    assert :ok = Worker.run(denied, opts(device))
+    assert Process.get(:plans) == 1
+    assert length(Agent.get(state, & &1.writes)) == 5
+  end
+
+  @tag :functional
+  @tag :tmp_dir
+  test "a lost chat receipt survives restart and stale chat destinations are skipped",
+       %{url: url, tmp_dir: dir} do
+    alias Synapsis.Agent.TestSupport.SessionHarness
+    alias Synapsis.Session.Store
+    alias SynapsisSamgita.Coordinator.{Notifications, Settings}
+
+    harness =
+      SessionHarness.setup_session!(
+        tmp_dir: dir,
+        session_config: %{"interactive" => true},
+        install_provider?: false
+      )
+
+    on_exit(fn -> SessionHarness.cleanup!(harness) end)
+    device = manager_fixture(url, harness.agent_config.id, nil)
+    chat = harness.session.id
+    id = device["id"]
+    assert {:ok, _} = Devices.put_coordination(id, "project-1", [], chat)
+    {:ok, :new, request} = Coordination.enqueue(id, event())
+    {:ok, assigned} = Worker.run(request, opts(device))
+    pending = assigned["notification"]
+    assert pending["status"] == "pending"
+    connect_manager(device)
+    await(fn -> notification_status(request) == "delivered" end, 250)
+    assert {:ok, [%{id: message_id, role: "assistant"}]} = Store.list_turns(chat)
+
+    # The chat committed but the manager crashed before persisting the receipt.
+    assert :ok = Supervisor.terminate_child(SynapsisSamgita.Supervisor, Coordinator)
+
+    assert {:ok, _} =
+             Coordination.update(request["id"], &{:ok, Map.put(&1, "notification", pending)})
+
+    assert {:ok, _} = Supervisor.restart_child(SynapsisSamgita.Supervisor, Coordinator)
+    await(fn -> notification_status(request) == "delivered" end, 250)
+
+    assert {:ok, %{"notification" => %{"message_id" => ^message_id}}} =
+             Coordination.get(request["id"])
+
+    for action <- [:disabled, :archived] do
+      if action == :disabled do
+        assert {:ok, _} = Settings.save(id, "project-1", [], nil)
+      else
+        assert {:ok, _} = Settings.save(id, "project-1", [], chat)
+        assert :ok = Store.set_archived(chat, true)
+      end
+
+      notice = Map.put(pending, "id", Ecto.UUID.generate())
+
+      {:ok, entry} =
+        Coordination.update(request["id"], &{:ok, Map.put(&1, "notification", notice)})
+
+      Notifications.schedule(entry)
+      await(fn -> notification_status(request) == "skipped" end, 250)
+    end
+
+    assert {:ok, [%{id: ^message_id}]} = Store.list_turns(chat)
+    assert %{entries: [], dropped: 0} = Gaoxy.Test.requests(harness.provider.fixture)
+  end
+
+  test "refresh keeps the last snapshot on a failed read and cannot reuse an expired attempt's old report",
+       %{url: url, state: state} do
+    device = manager_fixture(url, "planner", nil)
+    id = device["id"]
+    {:ok, :new, parent} = Coordination.enqueue(id, event())
+    {:ok, _} = Worker.run(parent, opts(device))
+    update_task(state, @one, "awaiting_review", 4, report(@one))
+    update_task(state, @two, "blocked", 8, Map.put(report(@two), "attempt_id", "prior-attempt"))
+    expired = observe(device, @two, "attempt.expired", 61)
+    assert expired["children"]["child-2"]["attempt_state"] == "expired"
+
+    connect_manager(device)
+    owner = self()
+    Agent.update(state, &Map.put(&1, {:fail_once, @two}, {owner, 503}))
+    assert {:error, %{status: 503}} = Coordinator.refresh(id, parent["id"])
+    assert [^expired] = Coordinator.list(id)
+    assert :ok = Coordinator.refresh(id, parent["id"])
+    assert [current] = Coordinator.list(id)
+    assert current["children"]["child-1"]["result"]["summary"] == "Verified remote output"
+    assert current["children"]["child-2"]["attempt_state"] == "expired"
+    refute current["children"]["child-2"]["result"]
+    assert current["phase"] == "needs_attention"
+    assert current["counts"].review == 1
+    assert length(Agent.get(state, & &1.writes)) == 5
+    assert Process.get(:plans) == 1
+  end
+
+  defp notification_status(entry) do
+    {:ok, stored} = Coordination.get(entry["id"])
+    stored["notification"]["status"]
+  end
+
+  @tag :functional
+  @tag :tmp_dir
+  test "reconnecting resumes the chat queue without submitting a second copy",
+       %{url: url, tmp_dir: dir} do
+    alias Synapsis.Agent.TestSupport.SessionHarness
+    alias Synapsis.Session.{DynamicSupervisor, PendingInputStore, Store}
+
+    harness =
+      SessionHarness.setup_session!(
+        tmp_dir: dir,
+        session_config: %{"interactive" => true},
+        install_provider?: false
+      )
+
+    on_exit(fn -> SessionHarness.cleanup!(harness) end)
+    device = manager_fixture(url, harness.agent_config.id, nil)
+    chat = harness.session.id
+    id = device["id"]
+    assert {:ok, _} = Devices.put_coordination(id, "project-1", [], chat)
+    {:ok, :new, request} = Coordination.enqueue(id, event())
+    {:ok, assigned} = Worker.run(request, opts(device))
+    notice = assigned["notification"]
+    :ok = DynamicSupervisor.stop_session(chat)
+
+    {:ok, queued} =
+      PendingInputStore.append_assistant(chat, notice["text"], "#{chat}/#{notice["id"]}/announce")
+
+    receipt =
+      notice
+      |> Map.delete("text")
+      |> Map.merge(%{"status" => "deferred", "message_id" => queued.id})
+
+    {:ok, _} = Coordination.update(request["id"], &{:ok, Map.put(&1, "notification", receipt)})
+    assert [%{"notification" => %{"status" => "deferred"}}] = Coordinator.list(id)
+    connect_manager(device)
+
+    await(
+      fn -> match?([%{"notification" => %{"status" => "delivered"}}], Coordinator.list(id)) end,
+      250
+    )
+
+    assert {:ok, [turn]} = Store.list_turns(chat)
+    assert turn.id == queued.id
+    assert [%{status: "consumed"}] = PendingInputStore.list(chat)
+    assert %{entries: [], dropped: 0} = Gaoxy.Test.requests(harness.provider.fixture)
+  end
+
   @tag :functional
   @tag :tmp_dir
   test "native WebSocket manual event plans through the real provider and exposes server report evidence",
@@ -641,33 +1076,8 @@ defmodule SynapsisSamgita.CoordinatorTest do
 
     on_exit(fn -> Synapsis.AgentConfigs.delete(executor_config) end)
 
-    listener =
-      start_supervised!(
-        {Gaoxy.HTTP,
-         id: :coordinator_fixture,
-         plug: {Host, [test: self(), http_url: http_url]},
-         ip: {127, 0, 0, 1},
-         port: 0}
-      )
-
-    %{local: {:ok, {_, port}}} = Gaoxy.info(listener, :coordinator_fixture)
-    device = devices("http://127.0.0.1:#{port}", harness.agent_config.id, executor_config.id)
-    # This device has a confirmed registration; native bootstrap establishes a new generation.
-    assert {:ok, _} = Inbound.connect(device["id"])
-    assert_receive {:bootstrap, socket, _}, 3_000
-
-    send(
-      socket,
-      {:approve,
-       %{
-         "id" => "connection-2",
-         "agent_id" => @manager,
-         "generation" => 2,
-         "expires_at" => "2099-01-01T00:00:00Z"
-       }}
-    )
-
-    assert_receive {:native_ready, ^socket}, 3_000
+    device = manager_fixture(http_url, harness.agent_config.id, executor_config.id)
+    socket = connect_manager(device)
     executor = Enum.find(Devices.list(), &(&1["agent_id"] == @worker))
     assert {:ok, _} = Inbound.connect(executor["id"])
     assert_receive {:bootstrap, worker_socket, _}, 3_000

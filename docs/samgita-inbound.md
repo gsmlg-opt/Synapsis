@@ -49,6 +49,64 @@ use the selected device bearer and current connection UUID; they do not borrow
 the legacy coordinator credential. Local Codex/Sigma processes continue to be
 owned by Synapsis through their existing adapters.
 
+## Coordinating a project across hosts
+
+In Samgita, make a Synapsis Agent the project's enabled, responsible manager.
+Give each executor the worker role and an assignee route for `task.assigned`.
+For a filtered responsible route, subscribe to `manual.triggered`,
+`attempt.started`, `attempt.progress`, `attempt.reported`, `attempt.expired`,
+`attempt.effects_resolved`, `task.decision_recorded` and `task.transitioned`.
+An empty type filter receives all event types.
+
+On `/samgita`, choose **View tasks** for that manager and **Configure
+coordination** for the project. Enabled local workers registered on the same
+Samgita server remain eligible. Select any additional remote workers by their
+Samgita Agent UUID. A disabled or forgotten local device cannot be selected as
+a remote worker. The selection is saved per manager device and project. A
+change affects future dispatches and leaves existing assignments in Samgita.
+
+Only an explicit `manual.triggered` request starts planning. The manager uses
+a separate session without tools and validates one to ten subtasks against
+eligible workers. It saves the plan and each command ID before creating and
+assigning Tasks. It checks membership again before sending each new command.
+An interrupted command needs its original receipt. An uncertain outcome stays
+visible for reconciliation. Reconnecting never authorizes a second plan.
+
+### Following results and human review
+
+Progress events prompt the manager to read the current Task. Transient read
+failures get up to three retries and can resume on reconnect. **Refresh progress**
+reads the selected tree using the current manager connection. It never creates,
+assigns or accepts Tasks. Use it after a missed event or a route change.
+
+The project view counts running Tasks, submissions awaiting review, accepted
+subtasks and items needing attention. Reopened, blocked, failed or cancelled
+Tasks and execution holds need attention. Review and acceptance are separate
+operator decisions in Samgita. **All subtasks accepted** leaves the parent Task
+under the operator's control.
+
+Local execution reports can include the matching runtime references. On
+Samgita v0.6.5 a remote worker's latest matching report exposes only
+`summary`, `status` and `reference`, each limited to 2,000 UTF-8 bytes.
+The manager associates evidence with the Task, assignee and Attempt and
+discards stale observations. Missing report text cannot establish what the
+worker did. Inspect the available artifact references and Task details.
+
+### Sending progress to a chat
+
+**Progress chat** defaults to **Off**. Choose an active, interactive text chat
+belonging to the manager and save. Milestones include dispatch, new results,
+items needing attention and acceptance. Routine progress updates only change
+the project view. A newer snapshot may replace an unsent update for the same
+tree. A chat update quotes short report excerpts and starts no model turn.
+
+The manager saves the latest notice and its delivery ID with the tree. Before
+delivery it checks the project, manager and selected chat again. A busy chat
+queues the message durably. The chat receipt distinguishes a queued message
+from a committed one and suppresses duplicates after lost acknowledgements.
+Disabling the destination or archiving the chat stops new submissions. Messages
+already admitted to the chat remain owned by that session.
+
 ## Assigned Task execution
 
 `task.assigned` events commit the device's inbox receipt and Task execution

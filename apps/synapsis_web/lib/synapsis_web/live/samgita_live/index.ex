@@ -9,7 +9,8 @@ defmodule SynapsisWeb.SamgitaLive.Index do
 
   alias Synapsis.SamgitaConfig
   alias Synapsis.Samgita.{Devices, Inbox}
-  alias SynapsisSamgita.{Events, Execution, Inbound}
+  alias SynapsisSamgita.{Coordinator, Events, Execution, Inbound}
+  alias SynapsisSamgita.Coordinator.{Notifications, Progress, Settings}
 
   @event_limit 100
   @secret_labels %{
@@ -42,6 +43,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
        execution_observation: nil,
        execution_error: false,
        coordinations: [],
+       manager: nil,
        coordination_error: false,
        busy: false
      )}
@@ -72,7 +74,13 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   def handle_event("connect", _params, socket) do
     {:noreply,
      socket
-     |> assign(device_id: nil, projects: [], stepping: nil, execution_observation: nil)
+     |> assign(
+       device_id: nil,
+       projects: [],
+       manager: nil,
+       stepping: nil,
+       execution_observation: nil
+     )
      |> load_connection()
      |> run(:connect, fn -> SynapsisSamgita.connect() end)}
   end
@@ -84,6 +92,53 @@ defmodule SynapsisWeb.SamgitaLive.Index do
 
   def handle_event("refresh_executions", _params, socket),
     do: {:noreply, load_connection(socket)}
+
+  def handle_event("manage_project", %{"project" => project_id}, socket) do
+    %{device_id: device_id, projects: projects, busy: busy} = socket.assigns
+
+    if !busy and is_binary(device_id) and Enum.any?(projects, &(&1.id == project_id)) do
+      {:noreply,
+       socket
+       |> assign(manager: nil)
+       |> run({:manager, device_id, :load}, fn ->
+         Settings.options(device_id, project_id)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, "Select a connected manager and project.")}
+    end
+  end
+
+  def handle_event("save_coordination", params, socket) do
+    %{device_id: device_id, manager: manager, busy: busy} = socket.assigns
+    project = params["project_id"]
+
+    if !busy and match?(%{device_id: ^device_id, project_id: ^project}, manager) and
+         params["device_id"] == device_id do
+      ids = params["workers"] |> List.wrap() |> Enum.reject(&(&1 == ""))
+      chat = blank_device(params["chat_id"])
+
+      {:noreply,
+       run(socket, {:manager, device_id, :save}, fn ->
+         Settings.save(device_id, project, ids, chat)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, "Reopen the project settings for this manager.")}
+    end
+  end
+
+  def handle_event("refresh_coordination", %{"id" => id}, socket) do
+    %{device_id: device_id, coordinations: entries, busy: busy} = socket.assigns
+
+    if !busy and is_binary(device_id) and
+         Enum.any?(entries, &(&1["id"] == id and Progress.tracked?(&1))) do
+      {:noreply,
+       run(socket, {:manager, device_id, :refresh}, fn ->
+         Coordinator.refresh(device_id, id)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, "Select this task tree's manager first.")}
+    end
+  end
 
   def handle_event(action, %{"id" => id}, socket)
       when action in ["rebind_attempt", "reconcile_execution"] do
@@ -139,6 +194,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
         |> assign(
           device_id: id,
           projects: [],
+          manager: nil,
           marking: nil,
           stepping: nil,
           execution_observation: nil
@@ -216,6 +272,16 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   end
 
   @impl true
+  def handle_async({:manager, device_id, action}, result, socket) do
+    socket = assign(socket, busy: false)
+
+    if socket.assigns.device_id == device_id do
+      {:noreply, manager_feedback(socket, action, result)}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_async({:execution, device_id, id, action}, result, socket) do
     socket = assign(socket, execution_request: nil)
 
@@ -277,6 +343,14 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   @impl true
   def handle_info({:samgita_inbox_changed, _id}, socket), do: {:noreply, load_events(socket)}
 
+  def handle_info({"done", %{automation_result: _}}, socket),
+    do: handle_info(:check_chat_receipts, socket)
+
+  def handle_info(:check_chat_receipts, socket) do
+    entries = Notifications.with_receipts(socket.assigns.coordinations)
+    {:noreply, show_coordinations(socket, entries)}
+  end
+
   def handle_info({:samgita_status, status}, socket) do
     socket = assign(socket, legacy_status: status)
 
@@ -308,6 +382,38 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   def handle_info(_message, socket), do: {:noreply, socket}
 
   defp run(socket, name, fun), do: socket |> assign(busy: true) |> start_async(name, fun)
+
+  defp manager_feedback(socket, :refresh, {:ok, :ok}),
+    do: socket |> load_events() |> put_flash(:info, "Subtasks refreshed from Samgita.")
+
+  defp manager_feedback(socket, action, {:ok, {:ok, options}}) do
+    socket = assign(socket, manager: options)
+    if action == :save, do: put_flash(socket, :info, "Project coordination saved."), else: socket
+  end
+
+  defp manager_feedback(socket, _, {:ok, {:error, :responsible_manager_required}}),
+    do:
+      put_flash(
+        socket,
+        :error,
+        "This identity must be the project's responsible manager in Samgita."
+      )
+
+  defp manager_feedback(socket, _, {:ok, {:error, :invalid_coordination_settings}}),
+    do:
+      put_flash(
+        socket,
+        :error,
+        "Choose current project workers and an active chat for this Agent."
+      )
+
+  defp manager_feedback(socket, _, _),
+    do:
+      put_flash(
+        socket,
+        :error,
+        "Could not confirm project coordination. Check the selected identity and connection."
+      )
 
   defp recovery_action?(
          action,
@@ -356,16 +462,37 @@ defmodule SynapsisWeb.SamgitaLive.Index do
 
   defp load_events(socket) do
     {coordinations, error} =
-      case SynapsisSamgita.Coordinator.list(socket.assigns.device_id) do
+      case Coordinator.list(socket.assigns.device_id) do
         entries when is_list(entries) -> {entries, false}
         {:error, _} -> {[], true}
       end
 
-    assign(socket,
-      events: Inbox.list(@event_limit),
-      coordinations: coordinations,
-      coordination_error: error
-    )
+    socket
+    |> assign(events: Inbox.list(@event_limit), coordination_error: error)
+    |> show_coordinations(coordinations)
+  end
+
+  defp show_coordinations(socket, entries) do
+    if connected?(socket) do
+      previous = deferred_chats(socket.assigns.coordinations)
+      current = deferred_chats(entries)
+      added = current -- previous
+
+      for id <- previous -- current,
+          do: Phoenix.PubSub.unsubscribe(Synapsis.PubSub, "session:#{id}")
+
+      for id <- added, do: Phoenix.PubSub.subscribe(Synapsis.PubSub, "session:#{id}")
+      # Close the race between the initial receipt read and subscription.
+      if added != [], do: send(self(), :check_chat_receipts)
+    end
+
+    assign(socket, coordinations: entries)
+  end
+
+  defp deferred_chats(entries) do
+    for %{"notification" => %{"status" => "deferred", "chat_id" => id}} <- entries,
+        uniq: true,
+        do: id
   end
 
   defp load_devices(socket) do
@@ -423,8 +550,23 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   defp status_variant("completed"), do: "success"
   defp status_variant("succeeded"), do: "success"
   defp status_variant("running"), do: "info"
+  defp status_variant(s) when s in ["accepted", "children_accepted"], do: "success"
+
+  defp status_variant(s) when s in ["needs_attention", "blocked", "recovery_required"],
+    do: "error"
+
   defp status_variant(s) when s in ["failed", "rejected", "lost"], do: "error"
   defp status_variant(_), do: "warning"
+
+  defp phase_label("children_accepted"), do: "All subtasks accepted"
+  defp phase_label("awaiting_human_review"), do: "Awaiting human review"
+  defp phase_label("deferred"), do: "Queued in chat"
+
+  defp phase_label("no_registered_executor_or_planner"),
+    do: "No eligible worker or manager. Check the project settings and send a new request."
+
+  defp phase_label(nil), do: "Unconfirmed"
+  defp phase_label(value), do: value |> String.replace("_", " ") |> String.capitalize()
 
   defp secret_label(kind), do: Map.fetch!(@secret_labels, kind)
 
@@ -437,6 +579,89 @@ defmodule SynapsisWeb.SamgitaLive.Index do
         Map.values(attempts),
         &(&1.task_id == task_id and &1.state in ["leased", "running"])
       )
+
+  defp manager_settings(assigns) do
+    manager = assigns.manager
+    chats = for {id, title} <- manager.chats, do: {id, "#{title} · #{String.slice(id, 0, 8)}"}
+
+    # A route with no type filter subscribes to all project events.
+    missing =
+      case manager.subscriptions do
+        [] -> []
+        types -> Coordinator.event_types() -- types
+      end
+
+    values = %{
+      "device_id" => manager.device_id,
+      "project_id" => manager.project_id,
+      "workers" => manager.selected,
+      "chat_id" => manager.chat_id || ""
+    }
+
+    assigns = assign(assigns, choices: [{"", "Off"} | chats], missing: missing, values: values)
+
+    ~H"""
+    <div
+      id="samgita-manager-settings"
+      class="space-y-3 rounded border border-outline-variant p-3 text-sm"
+    >
+      <h3 class="font-medium break-words">{@project.name} · {@manager.name}</h3>
+      <p :if={@missing != []} role="status" class="text-warning break-words">
+        Enable these events on the responsible route in Samgita for automatic updates
+        · {Enum.join(@missing, ", ")}
+      </p>
+      <.react_form
+        id="samgita-coordination-form"
+        structure={@manager}
+        values={@values}
+        phx-submit="save_coordination"
+        class="space-y-4"
+      >
+        <input type="hidden" name="device_id" value={@manager.device_id} />
+        <input type="hidden" name="project_id" value={@manager.project_id} />
+        <fieldset class="min-w-0 space-y-2">
+          <legend class="font-medium">Remote project workers</legend>
+          <p class="text-on-surface-variant">
+            {@manager.local |> length()} local workers available. Only selected remote members can
+            receive new assignments. Each worker needs a task.assigned route in Samgita.
+          </p>
+          <p :if={@manager.remote == []}>No other enabled project workers.</p>
+          <input type="checkbox" name="workers[]" value="" hidden checked />
+          <label :for={id <- @manager.remote} class="flex items-start gap-2">
+            <input type="checkbox" name="workers[]" value={id} checked={id in @manager.selected} />
+            <code class="break-all text-xs">{id}</code>
+          </label>
+        </fieldset>
+        <.dm_select
+          id="samgita-manager-chat"
+          name="chat_id"
+          label="Progress chat"
+          value={@values["chat_id"]}
+          options={@choices}
+        />
+        <p class="text-xs text-on-surface-variant">
+          Send assignment, result and review updates to this Agent’s chat.
+          Human acceptance stays in Samgita.
+        </p>
+        <:actions>
+          <.dm_btn type="submit" native_submit variant="primary" size="sm">Save coordination</.dm_btn>
+        </:actions>
+      </.react_form>
+      <.dm_link
+        :if={@manager.chat_id && List.keymember?(@manager.chats, @manager.chat_id, 0)}
+        navigate={~p"/agent/agents/#{@manager.name}/sessions/#{@manager.chat_id}"}
+      >
+        Open progress chat
+      </.dm_link>
+      <p :if={@manager.chat_id && !List.keymember?(@manager.chats, @manager.chat_id, 0)} role="status">
+        Saved chat unavailable. Choose an active chat to resume updates.
+      </p>
+      <.dm_link :if={@manager.chats == []} navigate={~p"/agent/agents/#{@manager.name}/sessions"}>
+        Start a chat with this Agent
+      </.dm_link>
+    </div>
+    """
+  end
 
   @impl true
   def render(assigns) do
@@ -585,7 +810,7 @@ defmodule SynapsisWeb.SamgitaLive.Index do
               <span class="font-medium">{device["name"]}</span>
               <span class="text-on-surface-variant">{device["implementation"]}</span>
               <.dm_badge size="xs" soft>{Map.fetch!(@device_statuses, device["id"]).state}</.dm_badge>
-              <span :if={device["agent_id"]} class="font-mono text-xs">{device["agent_id"]}</span>
+              <span :if={device["agent_id"]} class="font-mono text-xs break-all">{device["agent_id"]}</span>
               <span :if={Map.fetch!(@device_statuses, device["id"]).last_error} class="text-error">
                 {Map.fetch!(@device_statuses, device["id"]).last_error}
               </span>
@@ -646,6 +871,39 @@ defmodule SynapsisWeb.SamgitaLive.Index do
           >
             View server connection tasks
           </.dm_btn>
+        </div>
+      </.dm_card>
+
+      <.dm_card
+        :if={
+          @status.state == :connected and @projects != [] and
+            Enum.any?(@devices, &(&1["id"] == @device_id and &1["source_kind"] == "agent"))
+        }
+        id="samgita-project-settings"
+        variant="bordered"
+      >
+        <:title>Project manager settings</:title>
+        <p class="text-sm text-on-surface-variant">
+          Choose workers and a progress chat for projects managed by this identity.
+        </p>
+        <div :for={project <- @projects} class="space-y-2 py-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="break-words text-sm font-medium">{project.name}</span>
+            <.dm_btn
+              size="sm"
+              variant="ghost"
+              phx-click="manage_project"
+              phx-value-project={project.id}
+              disabled={@busy}
+            >
+              Configure coordination
+            </.dm_btn>
+          </div>
+          <.manager_settings
+            :if={@manager && @manager.project_id == project.id}
+            manager={@manager}
+            project={project}
+          />
         </div>
       </.dm_card>
 
@@ -737,15 +995,38 @@ defmodule SynapsisWeb.SamgitaLive.Index do
         </p>
         <div
           :for={coordination <- @coordinations}
-          class="space-y-2 py-2 text-sm"
+          class="space-y-2 py-2 text-sm break-words"
           data-coordination-event={coordination["event_id"]}
         >
           <div class="flex flex-wrap items-center gap-2">
-            <code>{coordination["project_id"]}</code>
-            <.dm_badge size="xs" soft>{coordination["phase"]}</.dm_badge>
-            <span class="text-xs text-on-surface-variant">Manager device: {coordination["device_id"]}</span>
+            <strong>{get_in(coordination, ["plan", "title"]) || "Project request"}</strong>
+            <.dm_badge size="xs" soft variant={status_variant(coordination["phase"])}>
+              {phase_label(coordination["phase"])}
+            </.dm_badge>
+            <.dm_btn
+              :if={
+                @device_id == coordination["device_id"] and @status.state == :connected and
+                  Progress.tracked?(coordination)
+              }
+              size="xs"
+              variant="ghost"
+              phx-click="refresh_coordination"
+              phx-value-id={coordination["id"]}
+              disabled={@busy}
+            >
+              Refresh progress
+            </.dm_btn>
           </div>
-          <p :if={coordination["last_error"]} class="text-error">{coordination["last_error"]}</p>
+          <% counts = coordination["counts"] %>
+          <p :if={counts.total > 0} data-role="coordination-counts">
+            {counts.total} subtasks · {counts.running} running · {counts.review} awaiting review · {counts.accepted} accepted · {counts.attention} need attention
+          </p>
+          <p :if={coordination["notification"]} class="text-xs text-on-surface-variant">
+            Last chat update · {phase_label(coordination["notification"]["status"])}
+          </p>
+          <p :if={coordination["last_error"]} class="text-error">
+            {phase_label(coordination["last_error"])}
+          </p>
           <p
             :if={coordination["phase"] == "recovery_required"}
             class="text-xs text-on-surface-variant"
@@ -754,24 +1035,34 @@ defmodule SynapsisWeb.SamgitaLive.Index do
           </p>
           <div
             :for={{_key, child} <- Enum.sort(coordination["children"])}
-            class="rounded border border-outline-variant p-2"
+            class="rounded border border-outline-variant p-2 break-words"
             data-coordination-task={child["task_id"]}
           >
-            <p>{child["title"]} · <code>{child["task_id"]}</code></p>
-            <p class="text-xs">
-              Assignee: {child["assignee_agent_id"]} · Task: {child["task_state"]}
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-medium">{child["title"]}</span>
+              <.dm_badge size="xs" soft variant={status_variant(child["task_state"])}>
+                {phase_label(child["task_state"])}
+              </.dm_badge>
+            </div>
+            <p :if={child["progress"]}>{child["progress"]}</p>
+            <p :if={child["execution_hold"]} class="text-warning">Execution on hold in Samgita.</p>
+            <p :if={child["reopened"]} class="text-warning">
+              Reopened in Samgita. Check before reassigning.
             </p>
-            <p :if={child["attempt_id"]} class="text-xs">
-              Attempt: {child["attempt_id"]} · {child["attempt_state"]}
+            <p
+              :if={child["evidence_scope"] == "samgita_execution_report"}
+              class="text-xs text-on-surface-variant"
+            >
+              Samgita execution report
             </p>
             <p :if={child["task_state"] == "awaiting_review"} class="text-xs text-on-surface-variant">
               Execution submitted. Human review and acceptance are still required.
             </p>
             <p :if={child["result"]} class="whitespace-pre-wrap">{child["result"]["summary"]}</p>
-            <code
-              :if={child["result"] && child["result"]["runtime"]}
-              class="block text-xs whitespace-pre-wrap"
-            >{JSON.encode!(child["result"]["runtime"])}</code>
+            <p :if={child["result"] && child["result"]["status"]}>{child["result"]["status"]}</p>
+            <code :if={child["result"] && child["result"]["reference"]} class="text-xs break-all">
+              {child["result"]["reference"]}
+            </code>
             <div :for={artifact <- child["artifact_references"] || []} class="text-xs break-all">
               {artifact["kind"]}: {artifact["locator"]}
               <span :if={artifact["digest"]}> · {artifact["digest"]}</span>
@@ -782,7 +1073,28 @@ defmodule SynapsisWeb.SamgitaLive.Index do
             >
               Only event and Task state are visible; no execution report or artifact is available on this host.
             </p>
+            <details class="mt-1 text-xs text-on-surface-variant break-all">
+              <summary class="cursor-pointer">Task details</summary>
+              <p>Task: {child["task_id"]}</p>
+              <p>Assignee: {child["assignee_agent_id"]}</p>
+              <p :if={child["attempt_id"]}>
+                Attempt: {child["attempt_id"]} · {child["attempt_state"]}
+              </p>
+              <code
+                :if={child["result"] && child["result"]["runtime"]}
+                class="block whitespace-pre-wrap"
+              >
+                {JSON.encode!(child["result"]["runtime"])}
+              </code>
+            </details>
           </div>
+          <details class="text-xs text-on-surface-variant break-all">
+            <summary class="cursor-pointer">Project details</summary>
+            <p>Project: {coordination["project_id"]}</p>
+            <p>Manager device: {coordination["device_id"]}</p>
+            <p :if={coordination["root_task_id"]}>Parent task: {coordination["root_task_id"]}</p>
+            <p>Request: {coordination["event_id"]}</p>
+          </details>
         </div>
       </.dm_card>
 

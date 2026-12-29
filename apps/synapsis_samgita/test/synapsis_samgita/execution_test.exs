@@ -528,7 +528,7 @@ defmodule SynapsisSamgita.ExecutionTest do
       assert {:report, report} = List.last(Process.get(:calls))
       result = report[:result]
       assert result["summary"] =~ "#{implementation} final verification:"
-      assert byte_size(result["summary"]) <= 4_096
+      assert byte_size(result["summary"]) <= 2_000
       assert String.valid?(result["summary"])
       assert String.starts_with?(answer, result["summary"])
       assert result["truncated"]
@@ -739,6 +739,22 @@ defmodule SynapsisSamgita.ExecutionTest do
          type: type,
          data: data
        }}
+
+  test "manager report summaries fit Samgita's projection at UTF-8 boundaries" do
+    alias SynapsisSamgita.Execution.Runtime
+    text = String.duplicate("验", 666)
+
+    assert %{"summary" => ^text, "truncated" => true} =
+             Runtime.result(%{}, "completed", text <> "收")
+
+    full = text <> "ok"
+
+    assert %{"summary" => ^full, "truncated" => false} =
+             Runtime.result(%{}, "completed", full)
+
+    assert %{"summary" => "build�check"} =
+             Runtime.result(%{}, "completed", "build" <> <<0>> <> "check")
+  end
 
   test "a truncated journal cannot authorize disconnect" do
     for number <- 1..1_001, do: enqueue("many", "task-#{number}")

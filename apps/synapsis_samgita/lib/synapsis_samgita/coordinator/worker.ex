@@ -1,8 +1,8 @@
 defmodule SynapsisSamgita.Coordinator.Worker do
   @moduledoc false
-  alias Synapsis.Samgita.{Coordination, Devices, Executions, Inbox}
+  alias Synapsis.Samgita.{Coordination, Devices, Inbox}
   alias SynapsisSamgita.{API, Inbound}
-  alias SynapsisSamgita.Coordinator.Planner
+  alias SynapsisSamgita.Coordinator.{Notifications, Planner, Progress, Settings}
 
   def run(entry, opts \\ []) do
     token = Ecto.UUID.generate()
@@ -16,10 +16,10 @@ defmodule SynapsisSamgita.Coordinator.Worker do
          {:ok, device} <- Devices.get(entry["device_id"]),
          {:ok, conn} <- connection(entry, opts),
          {:ok, context} <- api(opts).project_context(conn, entry["project_id"]),
-         :ok <- authorized(context, conn.agent_id) do
+         :ok <- Settings.authorized(context, conn.agent_id) do
       case entry["event"]["type"] do
         "manual.triggered" -> decompose(entry, device, context, opts)
-        "attempt.reported" -> reported(entry, conn, opts)
+        _ -> observe(entry, conn, opts)
       end
     else
       {:error, :already_processed} ->
@@ -27,27 +27,16 @@ defmodule SynapsisSamgita.Coordinator.Worker do
 
       {:error, reason} ->
         Coordination.owned(entry["id"], token, fn current ->
-          {:ok, Map.merge(current, %{"phase" => "blocked", "last_error" => reason_text(reason)})}
+          {:ok, Map.merge(current, failure(current, reason))}
         end)
     end
-  end
-
-  def authorized(context, agent_id) do
-    member = Enum.find(context["memberships"] || [], &(&1["agent_id"] == agent_id))
-    routing = context["event_routing"] || %{}
-
-    if member && member["enabled"] == true && "manager" in (member["roles"] || []) &&
-         routing["agent_id"] == agent_id && routing["purpose"] == "responsible" &&
-         routing["enabled"] == true && "task.create" in (context["allowed_operations"] || []),
-       do: :ok,
-       else: {:error, :responsible_manager_required}
   end
 
   defp decompose(%{"phase" => "planning"} = entry, _, _, _),
     do: put(entry, %{"phase" => "recovery_required", "last_error" => "planning_interrupted"})
 
   defp decompose(%{"phase" => "queued"} = entry, device, context, opts) do
-    candidates = candidates(device, context)
+    candidates = Settings.candidates(device, entry["project_id"], context)
     planner = Keyword.get(opts, :planner, Planner)
 
     with true <- device["source_kind"] == "agent" and candidates != [],
@@ -75,23 +64,6 @@ defmodule SynapsisSamgita.Coordinator.Worker do
   end
 
   defp decompose(entry, _, _, opts), do: dispatch(entry, opts)
-
-  defp candidates(device, context) do
-    registered =
-      Devices.list()
-      |> Enum.filter(
-        &(&1["base_url"] == device["base_url"] && &1["enabled"] == true && !&1["forgotten"] &&
-            is_binary(&1["agent_id"]))
-      )
-      |> Enum.map(& &1["agent_id"])
-
-    (context["memberships"] || [])
-    |> Enum.filter(
-      &(&1["enabled"] == true && "worker" in (&1["roles"] || []) && &1["agent_id"] in registered)
-    )
-    |> Enum.map(& &1["agent_id"])
-    |> Enum.uniq()
-  end
 
   def validate_plan(%{"title" => title, "tasks" => tasks}, candidates)
       when is_binary(title) and is_list(tasks) and length(tasks) in 1..10 do
@@ -140,17 +112,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
 
   defp finish_dispatch(entry) do
     Coordination.owned(entry["id"], entry["owner_token"], fn current ->
-      children = current["children"]
-
-      ready =
-        map_size(children) == length(current["plan"]["tasks"]) and
-          Enum.all?(children, fn {_, child} -> child["task_state"] == "awaiting_review" end)
-
-      {:ok,
-       Map.merge(current, %{
-         "phase" => if(ready, do: "awaiting_human_review", else: "awaiting_results"),
-         "last_error" => nil
-       })}
+      {:ok, Progress.finish(current)}
     end)
   end
 
@@ -163,8 +125,10 @@ defmodule SynapsisSamgita.Coordinator.Worker do
            {:ok, entry} <- put(entry, %{"root_task_id" => task["id"]}),
            do: {:ok, task, entry}
     else
+      workers = Enum.map(entry["plan"]["tasks"], & &1["assignee_agent_id"])
+
       with {:ok, task, entry} <-
-             command(entry, "root", "create", %{"title" => entry["plan"]["title"]}, opts),
+             command(entry, "root", "create", %{"title" => entry["plan"]["title"]}, workers, opts),
            {:ok, entry} <- put(entry, %{"root_task_id" => task["id"]}),
            do: {:ok, task, entry}
     end
@@ -175,13 +139,15 @@ defmodule SynapsisSamgita.Coordinator.Worker do
     |> Enum.with_index(1)
     |> Enum.reduce_while({:ok, entry}, fn {task, index}, {:ok, entry} ->
       key = "child-#{index}"
+      workers = [task["assignee_agent_id"]]
 
       attrs =
         task
         |> Map.take(~w(title description required_capabilities))
         |> Map.put("parent_task_id", parent)
 
-      with {:ok, created, entry} <- command(entry, key <> ":create", "create", attrs, opts),
+      with {:ok, created, entry} <-
+             command(entry, key <> ":create", "create", attrs, workers, opts),
            {:ok, entry} <-
              put_child(entry, key, %{
                "task_id" => created["id"],
@@ -198,6 +164,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
                  "expected_version" => created["version"],
                  "assignee_agent_id" => task["assignee_agent_id"]
                },
+               workers,
                opts
              ),
            {:ok, entry} <-
@@ -212,7 +179,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
     end)
   end
 
-  defp command(entry, name, operation, payload, opts) do
+  defp command(entry, name, operation, payload, workers, opts) do
     with {:ok, entry} <- reserve(entry, name, operation, payload) do
       command = entry["commands"][name]
 
@@ -224,7 +191,7 @@ defmodule SynapsisSamgita.Coordinator.Worker do
           reconcile(entry, name, command, opts)
 
         "ready" ->
-          with {:ok, conn} <- current_authority(entry, opts),
+          with {:ok, conn} <- current_authority(entry, workers, opts),
                {:ok, entry} <-
                  update_command(entry, name, %{
                    "status" => "requested",
@@ -328,131 +295,71 @@ defmodule SynapsisSamgita.Coordinator.Worker do
     end)
   end
 
+  defp put(%{"event" => %{"type" => "manual.triggered"}} = entry, %{"phase" => phase} = fields)
+       when phase in ~w(recovery_required blocked) do
+    Coordination.owned(entry["id"], entry["owner_token"], fn current ->
+      next = Map.merge(current, fields)
+      {:ok, Notifications.stage(next, Progress.counts(next))}
+    end)
+  end
+
   defp put(entry, fields),
     do: Coordination.owned(entry["id"], entry["owner_token"], &{:ok, Map.merge(&1, fields)})
 
-  defp current_authority(entry, opts) do
+  defp current_authority(entry, workers, opts) do
     with true <- is_nil(opts[:owner]) or Process.alive?(opts[:owner]),
          {:ok, current} <- Coordination.get(entry["id"]),
          true <- current["owner_token"] == entry["owner_token"],
          {:ok, conn} <- connection(entry, opts),
          {:ok, context} <- api(opts).project_context(conn, entry["project_id"]),
-         :ok <- authorized(context, conn.agent_id) do
-      {:ok, conn}
+         :ok <- Settings.authorized(context, conn.agent_id),
+         {:ok, device} <- Devices.get(entry["device_id"]),
+         candidates = Settings.candidates(device, entry["project_id"], context) do
+      if Enum.all?(workers, &(&1 in candidates)),
+        do: {:ok, conn},
+        else: {:error, :assignee_unavailable}
     else
       {:error, _} = error -> error
       _ -> {:error, :ownership_lost}
     end
   end
 
-  defp reported(entry, conn, opts) do
-    event = entry["event"]
-    payload = event["payload"] || %{}
-    attempt_id = payload["resource_id"]
-    task_id = event["task_ref"]
-    data = payload["data"] || %{}
-
-    with true <-
-           payload["resource_type"] == "attempt" and is_binary(attempt_id) and is_binary(task_id),
-         {:ok, task} <- api(opts).get_task(conn, entry["project_id"], task_id),
-         entries when is_list(entries) <- Coordination.list(entry["device_id"]) do
-      refs = Enum.filter(task["artifact_references"] || [], &(&1["attempt_id"] == attempt_id))
-      result = local_result(entry, task_id, attempt_id)
-
-      fields = %{
-        "attempt_id" => attempt_id,
-        "attempt_state" => data["state"],
-        "report_sequence" => payload["sequence"],
-        "task_state" => task["state"],
-        "task_version" => task["version"],
-        "artifact_references" => refs,
-        "result" => result,
-        "evidence_scope" =>
-          if(result,
-            do: "local_execution_report",
-            else:
-              if(refs == [], do: "event_and_task_state_only", else: "task_artifact_references")
+  defp observe(entry, conn, opts) do
+    case Progress.observe(entry, conn, api(opts)) do
+      :ok ->
+        with {:ok, updated} <- put(entry, %{"phase" => "completed", "last_error" => nil}) do
+          Inbox.mark_processed(
+            entry["event_id"],
+            "Project progress observed.",
+            nil,
+            entry["device_id"]
           )
-      }
 
-      case update_reports(entries, entry["project_id"], task_id, fields) do
-        :ok ->
-          put(entry, %{"phase" => "completed"})
+          {:ok, updated}
+        end
 
-        {:error, _} ->
-          put(entry, %{"phase" => "recovering", "last_error" => "report_projection_unconfirmed"})
-      end
-    else
-      _ ->
-        put(entry, %{"phase" => "recovering", "last_error" => "report_observation_unavailable"})
+      :untracked ->
+        put(entry, %{"phase" => "completed"})
+
+      {:error, reason} ->
+        put(entry, failure(entry, reason))
     end
   end
 
-  defp update_reports(entries, project_id, task_id, fields) do
-    targets =
-      for parent <- entries,
-          parent["project_id"] == project_id,
-          {key, child} <- parent["children"],
-          child["task_id"] == task_id,
-          do: {parent, key}
-
-    Enum.reduce_while(targets, :ok, fn {parent, key}, :ok ->
-      result =
-        Coordination.update(parent["id"], fn current ->
-          old = get_in(current, ["children", key])
-
-          if stale_report?(old, fields),
-            do: {:ok, current},
-            else:
-              {:ok,
-               current
-               |> put_in(["children", key], Map.merge(old, fields))
-               |> Map.put("phase", review_phase(current, key, fields))}
-        end)
-
-      case result do
-        {:ok, _} -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
+  # Only a read can be retried without reconciling a command receipt.
+  defp failure(entry, reason) do
+    retryable =
+      case reason do
+        %{status: status} -> status in [nil, 408, 429] or status in 500..599
+        _ -> reason in [:conflict, :timeout]
       end
-    end)
-  end
 
-  defp stale_report?(old, fields) do
-    previous = old["report_sequence"]
-    incoming = fields["report_sequence"]
+    phase =
+      if entry["event"]["type"] != "manual.triggered" and retryable,
+        do: "recovering",
+        else: "blocked"
 
-    older_task =
-      is_integer(old["task_version"]) and is_integer(fields["task_version"]) and
-        fields["task_version"] < old["task_version"]
-
-    older_event = is_integer(previous) and (!is_integer(incoming) or incoming <= previous)
-    older_task or older_event
-  end
-
-  defp review_phase(current, key, fields) do
-    children = Map.put(current["children"], key, Map.merge(current["children"][key], fields))
-
-    if map_size(children) == length(current["plan"]["tasks"]) and
-         Enum.all?(children, fn {_, child} -> child["task_state"] == "awaiting_review" end),
-       do: "awaiting_human_review",
-       else: current["phase"]
-  end
-
-  defp local_result(entry, task_id, attempt_id) do
-    with {:ok, manager} <- Devices.get(entry["device_id"]),
-         executions when is_list(executions) <- Executions.list() do
-      Enum.find_value(executions, fn execution ->
-        with true <-
-               execution["project_id"] == entry["project_id"] and execution["task_id"] == task_id and
-                 execution["attempt_id"] == attempt_id,
-             {:ok, device} <- Devices.get(execution["device_id"]),
-             true <- device["base_url"] == manager["base_url"],
-             do: get_in(execution, ["report", "result"]),
-             else: (_ -> nil)
-      end)
-    else
-      _ -> nil
-    end
+    %{"phase" => phase, "last_error" => reason_text(reason)}
   end
 
   defp connection(entry, opts),

@@ -3,7 +3,8 @@ defmodule SynapsisSamgita.Execution.Runtime do
   alias Synapsis.{AgentConfigs, Sessions}
   alias SynapsisLocalAgents.Event
 
-  @summary_bytes 4_096
+  # Samgita's manager projection omits oversized or NUL-containing fields.
+  @summary_bytes 2_000
 
   def prepare(device, task, opts \\ [])
 
@@ -184,7 +185,7 @@ defmodule SynapsisSamgita.Execution.Runtime do
         do: text,
         else: "Observed runtime terminal status: #{status}. No public text was available."
 
-    {summary, truncated} = bounded(text)
+    {summary, truncated} = bounded(String.replace(text, <<0>>, "�"))
 
     %{
       "summary" => summary,

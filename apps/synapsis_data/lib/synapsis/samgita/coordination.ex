@@ -49,6 +49,14 @@ defmodule Synapsis.Samgita.Coordination do
     pages(prefix, [prefix: prefix], [])
   end
 
+  def list(device_id, project_id) when is_binary(device_id) and is_binary(project_id) do
+    prefix =
+      @prefix <>
+        Enum.map_join([device_id, project_id], "/", &Base.url_encode64(&1, padding: false)) <> "/"
+
+    pages(prefix, [prefix: prefix], [])
+  end
+
   # Descending pages continue below the previous last key. Prepending each
   # record preserves the ascending key order returned to callers.
   defp pages(prefix, selection, acc) do

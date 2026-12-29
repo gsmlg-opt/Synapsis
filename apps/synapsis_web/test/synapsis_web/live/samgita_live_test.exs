@@ -458,6 +458,8 @@ defmodule SynapsisWeb.SamgitaLiveTest do
 
     {:ok, view, html} = live(conn, ~p"/samgita")
     assert has_element?(view, "#samgita-coordination", "Manager device: manager-device")
+    assert has_element?(view, "[data-role=coordination-counts]", "2 awaiting review")
+    refute has_element?(view, "[phx-click='refresh_coordination']")
     assert has_element?(view, "[data-coordination-task='task-one']", "worker-device")
     assert has_element?(view, "[data-coordination-task='task-one']", "Verified two checks")
     assert has_element?(view, "[data-coordination-task='task-one']", "session-one")
@@ -475,5 +477,174 @@ defmodule SynapsisWeb.SamgitaLiveTest do
            )
 
     refute html =~ "private-coordinator-token"
+  end
+
+  test "a busy chat's committed receipt updates the visible project without a refresh", %{
+    conn: conn
+  } do
+    alias Synapsis.Samgita.Coordination
+    alias Synapsis.Session.{PendingInputStore, Store}
+    chat = Ecto.UUID.generate()
+    notice = Ecto.UUID.generate()
+
+    on_exit(fn ->
+      Store.delete_session(chat)
+      Synapsis.DataCase.clear_coord("coord/samgita/coordination/")
+    end)
+
+    :ok = Store.put_meta(chat, %{id: chat, title: "Updates", updated_at: DateTime.utc_now()})
+
+    {:ok, input} =
+      PendingInputStore.append_assistant(chat, "Verified", "#{chat}/#{notice}/announce")
+
+    {:ok, :new, entry} =
+      Coordination.enqueue("manager-device", Map.put(@event, "type", "manual.triggered"))
+
+    receipt = %{
+      "status" => "deferred",
+      "chat_id" => chat,
+      "id" => notice,
+      "message_id" => input.id
+    }
+
+    {:ok, _} = Coordination.update(entry["id"], &{:ok, Map.put(&1, "notification", receipt)})
+    {:ok, view, _} = live(conn, ~p"/samgita")
+    assert has_element?(view, "#samgita-coordination", "Queued in chat")
+    turn = %{id: input.id, role: "assistant", parts: [%{type: "text", text: "Verified"}]}
+    assert {:ok, 0, _} = PendingInputStore.complete_assistant(chat, input.id, turn)
+
+    Phoenix.PubSub.broadcast(
+      Synapsis.PubSub,
+      "session:#{chat}",
+      {"done", %{automation_result: input.id}}
+    )
+
+    assert has_element?(view, "#samgita-coordination", "Last chat update · Delivered")
+    refute has_element?(view, "#samgita-coordination", "Queued in chat")
+  end
+
+  test "only the selected responsible manager can save remote workers and an active chat",
+       %{conn: conn} do
+    alias Synapsis.Session.Store
+    alias SynapsisSamgita.{Events, Inbound}
+    alias SynapsisSamgita.Test.SamgitaStub
+
+    server = Gaoxy.Test.open()
+    {:ok, manager} = Synapsis.AgentConfigs.create(%{name: "coordination-manager"})
+
+    {:ok, device} =
+      Devices.select("agent", manager.id, manager.name, "synapsis", Gaoxy.Test.url(server))
+
+    id = device["id"]
+    chat = Ecto.UUID.generate()
+    foreign = Ecto.UUID.generate()
+
+    for {session_id, name} <- [{chat, manager.name}, {foreign, "foreign"}] do
+      assert :ok =
+               Store.put_meta(session_id, %{
+                 id: session_id,
+                 agent: name,
+                 title: "Updates for " <> name,
+                 config: %{"interactive" => true}
+               })
+    end
+
+    on_exit(fn ->
+      Inbound.disconnect(id)
+      Synapsis.AgentConfigs.delete(manager)
+      for session <- [chat, foreign], do: Store.delete_session(session)
+    end)
+
+    Gaoxy.Test.expect_once(
+      server,
+      "GET",
+      "/app-server",
+      &Gaoxy.Test.WebSocket.upgrade(&1, echo: false)
+    )
+
+    Gaoxy.Test.stub(server, "GET", "/api/agent/projects", fn c ->
+      SamgitaStub.json(c, 200, %{"data" => [%{"id" => "project-1", "name" => "Release"}]})
+    end)
+
+    Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/tasks", fn c ->
+      SamgitaStub.json(c, 200, %{"data" => []})
+    end)
+
+    Gaoxy.Test.stub(server, "GET", "/api/agent/projects/project-1/context", fn c ->
+      assert Plug.Conn.get_req_header(c, "x-agent-connection") == ["current"]
+
+      SamgitaStub.json(c, 200, %{
+        "data" => %{
+          "memberships" => [
+            %{"agent_id" => "agent-1", "enabled" => true, "roles" => ["manager"]},
+            %{"agent_id" => "remote", "enabled" => true, "roles" => ["worker"]},
+            %{"agent_id" => "disabled", "enabled" => false, "roles" => ["worker"]}
+          ],
+          "event_routing" => %{
+            "purpose" => "responsible",
+            "agent_id" => "agent-1",
+            "enabled" => true,
+            "types" => ["manual.triggered"]
+          },
+          "allowed_operations" => ["task.create"]
+        }
+      })
+    end)
+
+    Events.subscribe_devices()
+    {:ok, _} = Inbound.connect(id)
+    socket = confirm_recovery_device(server)
+    assert_receive {:samgita_device_status, %{state: :connected, device_id: ^id}}, 3_000
+    {:ok, view, _} = live(conn, ~p"/samgita")
+    refute has_element?(view, "#samgita-project-settings")
+    view |> element("#samgita-device-#{id} [phx-click='use_device']") |> render_click()
+    render_async(view, 3_000)
+    view |> element("[phx-click='manage_project']") |> render_click()
+    render_async(view, 3_000)
+    assert has_element?(view, "#samgita-manager-settings", "task.decision_recorded")
+    assert has_element?(view, "#samgita-manager-settings input[value='remote']")
+    refute has_element?(view, "#samgita-manager-settings input[value='disabled']")
+    refute has_element?(view, "#samgita-manager-chat option[value='#{foreign}']")
+
+    for bad <- [
+          %{"workers" => ["disabled"]},
+          %{"chat_id" => foreign},
+          %{"device_id" => "another"}
+        ] do
+      react_form_submit(view, "samgita-coordination-form", bad)
+      render_async(view, 3_000)
+      assert Devices.coordination(id, "project-1") == %{}
+    end
+
+    react_form_submit(view, "samgita-coordination-form", %{
+      "workers" => ["", "remote"],
+      "chat_id" => chat
+    })
+
+    render_async(view, 3_000)
+
+    assert Devices.coordination(id, "project-1") == %{
+             "remote_worker_ids" => ["remote"],
+             "chat_id" => chat
+           }
+
+    assert has_element?(
+             view,
+             "#samgita-manager-settings a[href$='/#{chat}']",
+             "Open progress chat"
+           )
+
+    assert :ok = Store.set_archived(chat, true)
+    react_form_submit(view, "samgita-coordination-form", %{"workers" => [], "chat_id" => chat})
+    render_async(view, 3_000)
+    assert Devices.coordination(id, "project-1")["remote_worker_ids"] == ["remote"]
+    react_form_submit(view, "samgita-coordination-form", %{"workers" => [""], "chat_id" => ""})
+    render_async(view, 3_000)
+    assert Devices.coordination(id, "project-1") == %{"remote_worker_ids" => []}
+    view |> element("[phx-click='use_device'][phx-value-id='']") |> render_click()
+    render_async(view, 3_000)
+    refute has_element?(view, "#samgita-manager-settings")
+    Gaoxy.Test.WebSocket.close(socket, 1008, "test complete")
+    assert_receive {:samgita_device_status, %{state: :error, device_id: ^id}}, 3_000
   end
 end

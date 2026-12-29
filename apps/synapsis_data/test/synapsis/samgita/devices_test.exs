@@ -54,6 +54,33 @@ defmodule Synapsis.Samgita.DevicesTest do
              Devices.record_connection(device["id"], %{conn | "agent_id" => "other"})
   end
 
+  test "coordination choices survive reload and reconnect only for their device and project" do
+    {:ok, first} = Devices.select("agent", "a", "First", "synapsis", "https://one.example")
+    {:ok, other} = Devices.select("agent", "a", "First", "synapsis", "https://two.example")
+    id = first["id"]
+    {:ok, token} = Devices.resolve_token(id)
+    assert Devices.coordination(id, "project") == %{}
+    assert {:ok, ^first} = Devices.put_coordination(id, "project", ["worker", "worker"], "chat")
+    assert {:ok, _} = Devices.put_coordination(id, "separate", [], nil)
+
+    assert {:ok, _} =
+             Devices.record_connection(id, %{"id" => "c1", "agent_id" => "a1", "generation" => 1})
+
+    assert :ok = Store.reload(:samgita)
+    assert {:ok, ^token} = Devices.resolve_token(id)
+
+    assert %{"remote_worker_ids" => ["worker"], "chat_id" => "chat"} =
+             Devices.coordination(id, "project")
+
+    assert Devices.coordination(id, "separate") == %{"remote_worker_ids" => []}
+    assert Devices.coordination(other["id"], "project") == %{}
+    refute inspect(Devices.list()) =~ "chat"
+    assert {:ok, _} = Devices.disable(id)
+    assert {:error, :device_unavailable} = Devices.put_coordination(id, "project", [], nil)
+    assert {:ok, _} = Devices.forget(id)
+    assert Devices.coordination(id, "project") == %{}
+  end
+
   test "base URLs reject credentials, query strings and non-root paths" do
     for url <- [
           "http://secret@localhost",
