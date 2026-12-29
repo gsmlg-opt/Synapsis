@@ -16,7 +16,8 @@ defmodule SynapsisSamgita.Execution.Runtime do
         %{pilot_checkout: path},
         _opts
       ) do
-    with %{kind: "sigma", repository: ^path, url: url} = cfg <- Synapsis.LocalAgentConfigs.get(id),
+    with %{kind: "sigma", repository: ^path, url: url} = cfg <-
+           Synapsis.LocalAgentConfigs.get(id),
          %URI{scheme: scheme, host: host}
          when scheme in ["ws", "wss"] and host in ["127.0.0.1", "::1", "localhost"] <-
            URI.parse(url),

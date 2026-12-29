@@ -100,7 +100,8 @@ defmodule Synapsis.Samgita.Inbox do
   end
 
   defp reservation(%{"type" => "task.assigned", "task_ref" => task, "project_ref" => project})
-       when is_binary(task) and is_binary(project), do: Executions
+       when is_binary(task) and is_binary(project),
+       do: Executions
 
   defp reservation(event), do: if(Coordination.tracked?(event), do: Coordination)
 

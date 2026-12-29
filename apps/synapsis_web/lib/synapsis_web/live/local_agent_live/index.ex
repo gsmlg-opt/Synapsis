@@ -413,10 +413,17 @@ defmodule SynapsisWeb.LocalAgentLive.Index do
               <div class="flex items-center justify-between gap-2">
                 <span data-role="token-status">
                   token {cond do
-                    SecretHub.sigma_configured?(agent.config.id, agent.config.url) -> "managed by SecretHub"
-                    SecretHub.managed?(:sigma) -> "missing matching SecretHub reference"
-                    agent.config.token_encrypted -> "configured"
-                    true -> "not set"
+                    SecretHub.sigma_configured?(agent.config.id, agent.config.url) ->
+                      "managed by SecretHub"
+
+                    SecretHub.managed?(:sigma) ->
+                      "missing matching SecretHub reference"
+
+                    agent.config.token_encrypted ->
+                      "configured"
+
+                    true ->
+                      "not set"
                   end}
                 </span>
                 <.dm_btn

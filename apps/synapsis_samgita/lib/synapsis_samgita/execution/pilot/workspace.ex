@@ -160,7 +160,9 @@ defmodule SynapsisSamgita.Execution.Pilot.Workspace do
 
          _ ->
            false
-       end), do: :ok, else: {:error, :protected_path}
+       end),
+       do: :ok,
+       else: {:error, :protected_path}
   end
 
   defp staged(path, cfg) do

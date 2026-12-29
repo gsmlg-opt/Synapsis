@@ -57,9 +57,14 @@ defmodule SynapsisWeb.SamgitaLive.Index do
   @impl true
   def handle_event("save_base_url", %{"base_url" => url}, socket) do
     case SamgitaConfig.put_base_url(url) do
-      :ok -> {:noreply, socket |> load_config() |> put_flash(:info, "Samgita URL saved")}
-      {:error, :managed_by_secrethub} -> {:noreply, put_flash(socket, :error, "URL pinned by service configuration")}
-      {:error, _} -> {:noreply, put_flash(socket, :error, "Enter an http(s) URL with a host")}
+      :ok ->
+        {:noreply, socket |> load_config() |> put_flash(:info, "Samgita URL saved")}
+
+      {:error, :managed_by_secrethub} ->
+        {:noreply, put_flash(socket, :error, "URL pinned by service configuration")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Enter an http(s) URL with a host")}
     end
   end
 
@@ -692,7 +697,9 @@ defmodule SynapsisWeb.SamgitaLive.Index do
             {@config.base_url} · Pinned by service configuration
           </p>
           <p :if={SecretHub.managed?(:devices)} class="text-sm">SecretHub manages device tokens.</p>
-          <p :if={SecretHub.managed?(:github)} class="text-sm">SecretHub manages the pilot GitHub publisher credential.</p>
+          <p :if={SecretHub.managed?(:github)} class="text-sm">
+            SecretHub manages the pilot GitHub publisher credential.
+          </p>
           <.react_form
             :if={!SecretHub.managed?(:base_url)}
             for={%{}}

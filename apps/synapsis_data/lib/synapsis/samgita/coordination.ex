@@ -25,7 +25,8 @@ defmodule Synapsis.Samgita.Coordination do
           }
         }
       })
-      when is_binary(ref) and is_binary(source) and is_binary(mapping), do: true
+      when is_binary(ref) and is_binary(source) and is_binary(mapping),
+      do: true
 
   def request?(_), do: false
 
