@@ -2,7 +2,7 @@ defmodule Synapsis.SamgitaConfig do
   @moduledoc """
   The single Samgita connection entry (`samgita.toml`, id `"default"`).
 
-  Holds the Samgita base URL plus two generated secrets, stored encrypted:
+  Uses SecretHub references or the locally configured URL and encrypted secrets.
 
     * `:app_server_token` — the Bearer token Samgita presents to Synapsis `/app-server`
     * `:agent_credential` — the Bearer credential Synapsis presents to the Samgita agent API
@@ -11,6 +11,7 @@ defmodule Synapsis.SamgitaConfig do
   and `resolve_secret/1` (for runtime use). `get/0` reports only whether each is set.
   """
 
+  alias Synapsis.Samgita.SecretHub
   alias Synapsis.Config.Store
   alias Synapsis.Encrypted.Binary, as: EncryptedBinary
 
@@ -31,21 +32,29 @@ defmodule Synapsis.SamgitaConfig do
     raw = raw()
 
     %{
-      base_url: raw["base_url"],
-      app_server_token?: is_binary(raw[@fields.app_server_token]),
-      agent_credential?: is_binary(raw[@fields.agent_credential])
+      base_url: SecretHub.base_url(raw["base_url"]),
+      app_server_token?:
+        SecretHub.managed?(:app_server_token) or is_binary(raw[@fields.app_server_token]),
+      agent_credential?:
+        SecretHub.managed?(:agent_credential) or is_binary(raw[@fields.agent_credential])
     }
   end
 
   @spec put_base_url(String.t()) :: :ok | {:error, :invalid_url | term}
   def put_base_url(url) when is_binary(url) do
     with {:ok, url} <- validate_url(String.trim(url)) do
-      update(&Map.put(&1, "base_url", url))
+      if SecretHub.managed?(:base_url),
+        do: {:error, :managed_by_secrethub},
+        else: update(&Map.put(&1, "base_url", url))
     end
   end
 
   @spec rotate_secret(secret) :: {:ok, String.t()} | {:error, term}
   def rotate_secret(kind) when is_map_key(@fields, kind) do
+    if SecretHub.managed?(kind), do: {:error, :managed_by_secrethub}, else: rotate_local(kind)
+  end
+
+  defp rotate_local(kind) do
     secret = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
 
     with :ok <- update(&Map.put(&1, Map.fetch!(@fields, kind), encrypt(secret))) do
@@ -56,7 +65,17 @@ defmodule Synapsis.SamgitaConfig do
   @spec resolve_secret(secret) ::
           {:ok, String.t()} | {:error, :not_configured | :credential_unavailable}
   def resolve_secret(kind) when is_map_key(@fields, kind) do
-    case raw()[Map.fetch!(@fields, kind)] do
+    entry = raw()
+
+    if SecretHub.managed?(kind) do
+      SecretHub.service(kind, SecretHub.base_url(entry["base_url"]))
+    else
+      local_secret(entry[Map.fetch!(@fields, kind)])
+    end
+  end
+
+  defp local_secret(value) do
+    case value do
       nil -> {:error, :not_configured}
       encrypted -> decrypt(encrypted)
     end

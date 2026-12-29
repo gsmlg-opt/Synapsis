@@ -137,3 +137,57 @@ config :synapsis_agent,
          port: diffs_port,
          path: diffs_url[:path] || ""
        })
+
+if raw = System.get_env("SYNAPSIS_SECRETHUB_REFS") do
+  valid_url = fn url ->
+    is_binary(url) and
+      match?(
+        %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}
+        when scheme in ["http", "https"] and is_binary(host) and host != "",
+        URI.parse(url)
+      ) and
+      not String.ends_with?(url, "/")
+  end
+
+  valid_ref = fn
+    %{"path" => path, "field" => field} = ref ->
+      is_binary(path) and path != "" and is_binary(field) and field != "" and
+        Enum.all?(Map.keys(ref), &(&1 in ~w(path field version))) and
+        (not Map.has_key?(ref, "version") or (is_integer(ref["version"]) and ref["version"] > 0))
+
+    _ ->
+      false
+  end
+
+  with {:ok, refs} when is_map(refs) and map_size(refs) > 0 <- JSON.decode(raw),
+       true <-
+         Enum.all?(refs, fn
+           {"base_url", url} ->
+             valid_url.(url)
+
+           {"sigma", agents} ->
+             is_map(agents) and map_size(agents) > 0 and
+               Enum.all?(agents, fn
+                 {_, %{"url" => url, "ref" => ref}} ->
+                   is_binary(url) and url != "" and valid_ref.(ref)
+
+                 _ ->
+                   false
+               end)
+
+           {"devices", devices} ->
+             is_map(devices) and map_size(devices) > 0 and
+               Enum.all?(devices, fn {_, ref} -> valid_ref.(ref) end)
+
+           {k, ref} when k in ~w(app_server_token agent_credential github) ->
+             valid_ref.(ref)
+
+           _ ->
+             false
+         end),
+       true <- Enum.all?(Map.keys(refs), &(&1 in ~w(github sigma))) or is_binary(refs["base_url"]) do
+    config :synapsis_data, :samgita_secrethub, refs
+  else
+    _ -> raise "SYNAPSIS_SECRETHUB_REFS requires a pinned base URL and valid SecretHub references"
+  end
+end
