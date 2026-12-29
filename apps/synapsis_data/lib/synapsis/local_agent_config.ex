@@ -7,8 +7,8 @@ defmodule Synapsis.LocalAgentConfig do
 
     * `"codex"` — a Codex app-server Synapsis spawns (`executable`, `args`, `cwd`, `codex_home`)
     * `"sigma"` — a running Sigma samgita_protocol host Synapsis connects to (`url`,
-      `repository` for new threads). Its Bearer token is stored encrypted
-      (`token_encrypted`) and set only through `Synapsis.LocalAgentConfigs.rotate_token/1`.
+      `repository` for new threads). Its bearer comes from a URL-bound SecretHub
+      reference or local encrypted storage (`token_encrypted`).
   """
   use Ecto.Schema
   import Ecto.Changeset

@@ -15,8 +15,9 @@ after the inbound handshake, which would replace the socket's generation.
 ## Identity and connection lifetime
 
 `Synapsis.Samgita.Devices` owns the persistent configuration through
-`Synapsis.Config.Store`. A device token is generated and encrypted before the
-first connection. Each device binds a server address and a configured local
+`Synapsis.Config.Store`. By default each device generates and encrypts its token before
+the first connection. With managed devices, the SecretHub Agent supplies
+the token at connection time and no local token is generated. Each device binds a server address and a configured local
 identity to one Samgita Agent UUID. Reconnect reuses the token and accepts a new
 connection generation while retaining that Agent UUID. Public device projections,
 UI state and logs exclude the plaintext token.
@@ -192,7 +193,7 @@ execution. These require a running supported Samgita deployment and the configur
 local runtimes. Connection restoration must never be used as evidence that an
 uncertain Task or mutation may safely be replayed.
 
-### Pilot workspace and service credentials
+## Pilot workspace and service credentials
 
 Set `SYNAPSIS_ISSUE_WORKSPACES` to a JSON map keyed by the exact GitHub
 owner and repository. The worker requires a dedicated, clean clone with a

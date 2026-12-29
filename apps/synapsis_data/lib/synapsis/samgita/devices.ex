@@ -1,6 +1,6 @@
 defmodule Synapsis.Samgita.Devices do
   @moduledoc """
-  Selected execution identities and encrypted, persistent Samgita device tokens.
+  Selected execution identities with SecretHub or encrypted local device tokens.
 
   Each identity owns a separate token and server Agent mapping. Disabling preserves
   its token; forgetting retires it permanently until the operator explicitly removes
@@ -127,10 +127,17 @@ defmodule Synapsis.Samgita.Devices do
 
   def resolve_token(id) do
     case Store.get(:samgita, id) do
-      {:ok, %{"kind" => "device", "forgotten" => false, "enabled" => true} = entry} ->
-        if SecretHub.managed?(:devices) or entry["secret_provider"] == "secrethub",
-          do: SecretHub.device(entry),
-          else: local_token(entry)
+      {:ok, %{"kind" => "device", "forgotten" => false} = entry} ->
+        cond do
+          not SecretHub.managed?(:devices) and entry["secret_provider"] != "secrethub" ->
+            local_token(entry)
+
+          entry["enabled"] == true ->
+            SecretHub.device(entry)
+
+          true ->
+            {:error, :credential_unavailable}
+        end
 
       _ ->
         {:error, :credential_unavailable}
